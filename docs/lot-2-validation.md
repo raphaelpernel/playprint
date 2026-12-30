@@ -18,7 +18,7 @@ Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with the optimized `.test`
 | Ignorer during a session, then Ne plus ignorer | session ended, hours kept, game shown apart, then counted again; keyboard focus follows the row |
 | A window whose process refuses to be opened | "Jeu non identifiable", nothing counted, no trace in the data files, the other game goes on in the same session |
 
-`scripts/validate-windows.ps1`, the lot 1 scenario, was run again five times and **never reached its end**: the PC was in use and another window took the foreground each time, at a different step. Seen to pass before the interruptions: association through the file picker, hidden window, count while hidden (18.3 s played, 16.0 s counted), suspension, same file name elsewhere, same session on return (34.4 s played, 32.0 s counted), single instance, Quitter. Not reached: its checks after the restart and the image copy.
+`scripts/validate-windows.ps1`, the lot 1 scenario, was started seven times and **never reached its end**: another window took the foreground each time. Seen to pass before the interruptions: association through the file picker, hidden window, count while hidden (18.3 s played, 16.0 s counted), suspension, same file name elsewhere, same session on return (34.3 s played, 32.0 s counted), single instance, Quitter. Not reached: its checks after the restart and the image copy. The PC was in use during several runs, but the three runs that got as far as Quitter all stopped just after it, so the script itself may lose the foreground there. This was not investigated.
 
 ## Simulated only
 
