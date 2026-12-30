@@ -17,7 +17,7 @@ export function FileList(props: {
       <legend>{props.legend}</legend>
       <div className="scroll">
         {props.choices.map((choice) => (
-          <label key={choice.value} title={choice.detail}>
+          <label key={choice.value} title={choice.value}>
             <input
               type="radio"
               name={props.name}

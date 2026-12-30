@@ -63,9 +63,14 @@ function Install-WithPages([string]$setup) {
   Check 'The assistant sees the older version' ([bool]$default)
   Push-Control $dialog 'Ne pas désinstaller*'
   [Win]::Shot($dialog, "$Out\assistant-mise-a-jour.png")
-  Push-Control $dialog 'Suivant*'
-  Push-Control $dialog 'Suivant*'
-  Push-Control $dialog 'Installer'
+  # Folder, installation: each page has one button to go on, once it is ready.
+  $limit = (Get-Date).AddSeconds(30)
+  while (-not (Find-Control $dialog 'Lancer*') -and (Get-Date) -lt $limit) {
+    $next = Find-Control $dialog 'Installer'
+    if (-not $next) { $next = Find-Control $dialog 'Suivant*' }
+    if ($next -and $next.Current.IsEnabled) { [void][Win]::PostMessage([IntPtr]$next.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) }
+    Start-Sleep -Milliseconds 700
+  }
   # The last page offers to start the app: not here, it would lose its test stores.
   Push-Control $dialog 'Lancer*'
   Push-Control $dialog 'Fermer'

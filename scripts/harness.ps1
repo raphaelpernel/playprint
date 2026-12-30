@@ -1,6 +1,8 @@
 ﻿# Shared by the real Windows validations: drives the "Playprint Test" build and
 # the test window. Dot-source it with $Out and $Port already set.
 $ErrorActionPreference = 'Stop'
+# Node answers in UTF-8: accents would be lost with the console's own encoding.
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System; using System.Drawing; using System.Runtime.InteropServices; using System.Text;
@@ -96,7 +98,8 @@ function Hold([IntPtr]$target, [double]$seconds) {
   while ($clock.Elapsed.TotalSeconds -lt $seconds) {
     if ([Win]::GetForegroundWindow() -ne $target) {
       if ([Win]::Owner([Win]::GetForegroundWindow()) -eq $process.Id) { throw 'FAIL: Playprint took the foreground by itself.' }
-      throw ('INCONCLUSIVE: another window took the foreground after {0:n1} s. Run again without touching the PC.' -f $clock.Elapsed.TotalSeconds)
+      $other = (Get-Process -Id ([Win]::Owner([Win]::GetForegroundWindow())) -ErrorAction SilentlyContinue).ProcessName
+      throw ('INCONCLUSIVE: another window ({1}) took the foreground after {0:n1} s. Run again without touching the PC.' -f $clock.Elapsed.TotalSeconds, $other)
     }
     Start-Sleep -Milliseconds 100
   }
@@ -150,6 +153,20 @@ function Invoke-TrayMenu([int]$processId, [string]$entry, [string]$shot) {
   if ($shot) { [Win]::Shot($popup, $shot) }
   [Win]::Click(($rect.L + $rect.R) / 2, ($rect.T + $rect.B) / 2, $false)
   [void][Win]::SetCursorPos($mouse.X, $mouse.Y)
+  Wait-Settled
+}
+# An icon behind the arrow opens a panel of Windows' own. When Quitter ends the
+# process that owns the menu, Windows gives the foreground back to that panel a
+# moment later: a window focused before that would lose it again.
+function Wait-Settled {
+  $limit = (Get-Date).AddSeconds(4)
+  $since = Get-Date
+  $front = [Win]::GetForegroundWindow()
+  while ((Get-Date) -lt $limit -and ((Get-Date) - $since).TotalMilliseconds -lt 600) {
+    Start-Sleep -Milliseconds 30
+    $now = [Win]::GetForegroundWindow()
+    if ($now -ne $front) { $front = $now; $since = Get-Date }
+  }
 }
 # Answers the Windows file picker that Playprint has just opened.
 function Submit-FilePicker([string]$file) {

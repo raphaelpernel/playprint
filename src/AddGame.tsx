@@ -107,7 +107,8 @@ export function AddGame({ games }: { games: Game[] }) {
                   title: window.helper
                     ? `${window.title} (lanceur ou boutique)`
                     : window.title,
-                  detail: window.path,
+                  // The file first: the end of a long path is cut.
+                  detail: `${nameFromPath(window.path)}.exe · ${window.path}`,
                 }))}
                 chosen={path}
                 onChoose={chooseWindow}
