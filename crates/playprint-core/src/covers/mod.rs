@@ -68,6 +68,8 @@ pub enum Origin {
     SteamCache,
     BattleNetCache,
     SteamOnline,
+    /// Kept earlier, and what was remembered about it was lost.
+    Forgotten,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,7 +213,7 @@ impl Covers {
             .then(|| self.shelf.image(game, PLAYER, Origin::Player))
             .flatten();
         player.or_else(|| {
-            let origin = state.slot(kind).origin?;
+            let origin = state.slot(kind).origin.unwrap_or(Origin::Forgotten);
             self.shelf.image(game, shelf::name(kind), origin)
         })
     }

@@ -61,7 +61,7 @@ pub(super) enum Search {
 /// The AppID of the game whose title is identical to `title`.
 pub(super) fn search(network: &dyn Transport, title: &str, cancel: &Cancel) -> Search {
     let wanted = title_key(title);
-    let address = format!("{SEARCH}{}", encoded(title));
+    let address = format!("{SEARCH}{}", encoded(plain(title).trim()));
     let Download::Body(body) = follow(network, address, MAX_SEARCH_BYTES, cancel) else {
         return Search::Failed;
     };
@@ -81,8 +81,11 @@ pub(super) fn search(network: &dyn Transport, title: &str, cancel: &Cancel) -> S
 
 /// Two titles are the same when only case, `®` and `™` differ.
 pub(super) fn title_key(title: &str) -> String {
-    let plain: String = title.chars().filter(|c| !matches!(c, '®' | '™')).collect();
-    plain.trim().to_lowercase()
+    plain(title).trim().to_lowercase()
+}
+
+fn plain(title: &str) -> String {
+    title.chars().filter(|c| !matches!(c, '®' | '™')).collect()
 }
 
 fn encoded(text: &str) -> String {
@@ -206,7 +209,7 @@ pub(super) mod tests {
     #[test]
     fn the_title_is_the_only_thing_that_changes_in_the_address() {
         let network = Fake::new(|_| Ok(Reply::Body(results(&[]))));
-        search(&network, "Éclat & Co #2?", &Cancel::default());
+        search(&network, "Éclat® & Co™ #2?", &Cancel::default());
         assert_eq!(
             *network.asked.lock().unwrap(),
             [

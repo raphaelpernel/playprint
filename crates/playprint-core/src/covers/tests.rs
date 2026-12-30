@@ -348,6 +348,15 @@ fn a_damaged_memory_is_an_empty_one() {
     assert_eq!(size(&covers.kept(1).cover), Some((30, 40, Origin::Player)));
     let art = fetch(&covers, &steam("10"), NOW);
     assert!(art.cover.is_some() && art.wide.is_some());
+    // What was found is still shown, and not downloaded again.
+    write(&pc.folder(), r"1\state.json", "{broken");
+    covers.remove_player_image(1).unwrap();
+    let asked = network.count();
+    let kept = covers.kept(1);
+    assert_eq!(size(&kept.wide), Some((96, 31, Origin::Forgotten)));
+    assert_eq!(fetch(&covers, &steam("10"), NOW).wide, kept.wide);
+    // The cover alone, never downloaded while the player's image was there.
+    assert_eq!(network.count(), asked + 1);
 }
 
 #[test]
