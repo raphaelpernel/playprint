@@ -18,6 +18,30 @@ export interface Game {
   ignored: boolean;
   totalMs: number;
   sessions: number;
+  /** Store that has this game; null if it was only added by hand. */
+  source: SourceRow["source"] | null;
+  sourceId: string | null;
+  state: "ready" | "confirm" | "shared" | "uninstalled";
+}
+
+export interface SourceRow {
+  source: "steam" | "epic" | "battlenet";
+  state: "ready" | "missing" | "partial" | "unreadable" | "unsaved";
+  found: number;
+  unread: number;
+  /** Places on the network, which were not opened. */
+  network: number;
+}
+
+export interface OpenWindow {
+  title: string;
+  path: string;
+  helper: boolean;
+}
+
+export interface OpenWindows {
+  windows: OpenWindow[];
+  refused: number;
 }
 
 export interface Overview {
@@ -26,6 +50,8 @@ export interface Overview {
   deniedUtcMs: number | null;
   totalMs: number;
   games: Game[];
+  sources: SourceRow[];
+  detecting: boolean;
   recent: {
     id: number;
     game: string;
@@ -39,8 +65,19 @@ export interface Overview {
 
 export const readOverview = () => invoke<Overview>("overview");
 
+/** True if the file answers for a game that was already detected. */
 export const addGame = (name: string, path: string) =>
-  invoke("add_game", { name, path });
+  invoke<boolean>("add_game", { name, path });
+
+export const refreshGames = () => invoke("refresh_games");
+
+export const readGameFiles = (game: number) =>
+  invoke<string[]>("game_files", { game });
+
+export const chooseGameFile = (game: number, file: string) =>
+  invoke("choose_game_file", { game, file });
+
+export const readOpenWindows = () => invoke<OpenWindows>("open_windows");
 
 export const changeFile = (game: number, path: string) =>
   invoke("change_file", { game, path });

@@ -6,16 +6,23 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use playprint_core::engine::Change;
 use playprint_core::report::report;
+use playprint_core::rules::Rules;
 use playprint_core::store::{Store, StoreError};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
 const LOT_1: &[u8] = include_bytes!("data/lot-1.db");
+/// Written by the code of commit 4cbc7ac, also with fictional games.
+const LOT_2A: &[u8] = include_bytes!("data/lot-2a.db");
 
 fn lot_1() -> (TempDir, PathBuf) {
+    saved(LOT_1)
+}
+
+fn saved(database: &[u8]) -> (TempDir, PathBuf) {
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("playprint.db");
-    std::fs::write(&path, LOT_1).unwrap();
+    std::fs::write(&path, database).unwrap();
     (folder, path)
 }
 
@@ -72,7 +79,7 @@ fn lot_1_data_opens_with_the_same_games_sessions_and_totals() {
     assert_eq!(report.by_game[&2].duration_ms, 3_600_123);
 
     // It still counts, and opening it again changes nothing.
-    let rules = store.rules().unwrap();
+    let rules = Rules::build(&store.claims().unwrap());
     assert_eq!(rules.find(r"e:\hollow quest\hollow.exe"), Some(1));
     drop(store);
     assert_eq!(rows(&path), before);
@@ -92,7 +99,7 @@ fn the_database_is_copied_before_its_schema_changes() {
     std::fs::write(&partial, "half a copy").unwrap();
 
     drop(Store::open(&path).unwrap());
-    assert_eq!((version(&path), version(&copy)), (2, 1));
+    assert_eq!((version(&path), version(&copy)), (3, 1));
     assert_eq!(rows(&copy), before);
     assert!(!partial.exists());
 
@@ -123,4 +130,47 @@ fn a_new_database_needs_no_copy() {
         let name = file.unwrap().file_name();
         assert!(!name.to_string_lossy().contains("bak"), "{name:?}");
     }
+}
+
+#[test]
+fn lot_2a_data_opens_with_the_same_games_sessions_pause_and_ignored_games() {
+    let (folder, path) = saved(LOT_2A);
+    assert_eq!(version(&path), 2);
+    let before = rows(&path);
+    assert_eq!(before.len(), 4 + 4 + 5 + 6);
+
+    let store = Store::open(&path).unwrap();
+    assert!(store.paused().unwrap());
+    let games = store.games().unwrap();
+    let ignored: Vec<_> = games.iter().filter(|game| game.ignored).collect();
+    assert_eq!(games.len(), 4);
+    assert_eq!(
+        (ignored.len(), ignored[0].name.as_str()),
+        (1, "Vieux Donjon")
+    );
+    assert!(games.iter().all(|game| game.title.is_none()));
+
+    let sessions = store.sessions().unwrap();
+    assert!(sessions.iter().all(|session| session.closed));
+    let report = report(&sessions, &Utc);
+    assert_eq!((report.total_ms, report.sessions), (6_944_123, 4));
+    assert_eq!(report.by_game[&2].duration_ms, 4_244_123);
+    assert_eq!(report.by_game[&3].duration_ms, 900_000);
+
+    let rules = Rules::build(&store.claims().unwrap());
+    assert_eq!(rules.find(r"d:\jeux\etoile\etoile.exe"), Some(1));
+    assert_eq!(rules.find(r"d:\jeux\donjon\donjon.exe"), None);
+    drop(store);
+    let copy = folder.path().join("playprint.v2.bak");
+    assert_eq!((version(&path), version(&copy)), (3, 2));
+    assert_eq!((rows(&path), rows(&copy)), (before.clone(), before));
+}
+
+#[test]
+fn without_a_copy_lot_2a_data_stays_as_it_was() {
+    let (folder, path) = saved(LOT_2A);
+    let before = rows(&path);
+    std::fs::create_dir(folder.path().join("playprint.v2.bak.tmp")).unwrap();
+    assert!(matches!(Store::open(&path), Err(StoreError::Backup(_))));
+    assert_eq!((version(&path), rows(&path)), (2, before));
 }

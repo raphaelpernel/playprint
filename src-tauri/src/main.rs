@@ -2,10 +2,14 @@
 
 mod clipboard;
 mod commands;
+mod detection;
 mod tracking;
 mod tray;
 mod window;
 
+use std::sync::Arc;
+
+use playprint_core::detection::Detection;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::tracking::Tracking;
@@ -23,6 +27,10 @@ fn main() {
             commands::change_file,
             commands::set_ignored,
             commands::set_paused,
+            commands::refresh_games,
+            commands::game_files,
+            commands::choose_game_file,
+            commands::open_windows,
             commands::copy_test_image
         ])
         .on_window_event(|window, event| {
@@ -37,6 +45,8 @@ fn main() {
             window::prepare(app.handle())?;
             let tray = tray::create(app.handle())?;
             tracking::start(app.handle().clone(), tray);
+            app.manage(Arc::new(Detection::default()));
+            detection::start(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

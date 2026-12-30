@@ -168,17 +168,17 @@ function Test-Games {
   $script:process = Start-App
   Add-TestGame 'Jeu de test' $game
   Add-TestGame 'Second jeu' $second
-  [void](Wait-For { Invoke-Page "document.querySelectorAll('.actions').length === 2" })
+  [void](Wait-For { Invoke-Page "document.querySelectorAll('[id^=change-]').length === 2" })
   $old = Start-Game $game
   Hold $old 7
   $before = Get-Overview
 
-  Click '.actions button'
+  Click '[id^=change-]'
   Submit-FilePicker $second
   [void](Wait-For { (Get-Text 'li .error') -ne '' })
   Check 'A file of another game is refused' ((Get-Text 'li .error') -match 'Second jeu') (Get-Text 'li .error')
   & node "$PSScriptRoot\page.mjs" $Port shot "$Out\fichier-refuse.png"
-  Click '.actions button'
+  Click '[id^=change-]'
   Submit-FilePicker $moved
   $changed = Wait-For { Get-Overview | Where-Object { $_.games[0].path -eq $moved } }
   Check 'The file is changed, name and hours kept' ($changed.games[0].id -eq $before.games[0].id -and $changed.games[0].name -eq 'Jeu de test' -and (Get-Played $changed) -ge (Get-Played $before))

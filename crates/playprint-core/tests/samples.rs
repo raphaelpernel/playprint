@@ -26,7 +26,7 @@ fn load(json: &str) -> (Value, HashMap<String, GameId>, Vec<SessionRecord>) {
                 0,
             )
             .unwrap();
-        games.insert(key.clone(), id);
+        games.insert(key.clone(), id.game);
     }
     let utc = |value: &Value| {
         DateTime::parse_from_rfc3339(value.as_str().unwrap())

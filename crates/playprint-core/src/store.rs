@@ -1,13 +1,16 @@
 //! Local SQLite storage.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::engine::{Change, GameId};
+use crate::path::is_inside;
 use crate::report::{Segment, SessionRecord};
-use crate::rules::Rules;
+use crate::rules::{Claim, TitleClaim};
+use crate::sources::SourceId;
 
 /// One entry per version, applied in order. Never edit a released entry.
 const MIGRATIONS: &[&str] = &[
@@ -44,6 +47,24 @@ const MIGRATIONS: &[&str] = &[
         value TEXT NOT NULL
     ) STRICT;
 ",
+    "
+    CREATE TABLE titles (
+        source TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        game_id INTEGER NOT NULL UNIQUE REFERENCES games(id),
+        folder TEXT NOT NULL,
+        folder_key TEXT NOT NULL,
+        file TEXT,
+        known INTEGER NOT NULL CHECK (known IN (0, 1)),
+        installed INTEGER NOT NULL CHECK (installed IN (0, 1)),
+        PRIMARY KEY (source, source_id)
+    ) STRICT;
+    CREATE TABLE title_files (
+        game_id INTEGER NOT NULL REFERENCES titles(game_id),
+        path_key TEXT NOT NULL,
+        PRIMARY KEY (game_id, path_key)
+    ) STRICT;
+",
 ];
 
 const PAUSED: &str = "paused";
@@ -57,6 +78,10 @@ pub enum StoreError {
     AlreadyAssociated(String),
     #[error("Ce fichier est déjà associé à « {0} », un jeu que tu ignores.")]
     AlreadyIgnored(String),
+    #[error(
+        "Ce fichier est dans le dossier de plusieurs jeux détectés. Dans la liste des jeux, utilise « Choisir le fichier » sur le bon jeu, ou ignore l'autre."
+    )]
+    SeveralGames,
     #[error("Ce jeu n'existe plus.")]
     UnknownGame,
     #[error(
@@ -77,8 +102,44 @@ pub enum StoreError {
 pub struct Game {
     pub id: GameId,
     pub name: String,
+    /// File the player chose. Empty for a detected game without an answer.
     pub path: String,
     pub ignored: bool,
+    /// The store title behind this game, installed or not.
+    pub title: Option<TitleRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitleRecord {
+    pub source: SourceId,
+    pub id: String,
+    pub folder: String,
+    /// File decided without the player.
+    pub file: Option<String>,
+    pub installed: bool,
+}
+
+/// An installed title, once it is decided which of its files is the game.
+#[derive(Debug, Clone)]
+pub struct FoundTitle {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub folder_key: String,
+    /// To show, and its keys. Both empty when the player has to choose.
+    pub file: Option<String>,
+    pub file_keys: Vec<String>,
+    pub known: bool,
+    /// Every program of the folder, relative to it.
+    pub programs: Vec<String>,
+}
+
+/// Where a file added by hand went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Added {
+    pub game: GameId,
+    /// It answers for a game that was already detected.
+    pub detected: bool,
 }
 
 pub struct Store {
@@ -122,17 +183,95 @@ impl Store {
         path: &str,
         keys: &[String],
         now_utc_ms: i64,
-    ) -> Result<GameId, StoreError> {
+    ) -> Result<Added, StoreError> {
         let transaction = self.connection.transaction()?;
         check_free(&transaction, keys, None)?;
-        transaction.execute(
-            "INSERT INTO games (name, path, created_utc_ms) VALUES (?1, ?2, ?3)",
-            params![name, path, now_utc_ms],
-        )?;
-        let id = transaction.last_insert_rowid();
-        add_rules(&transaction, id, keys)?;
+        let detected = title_waiting_for(&transaction, keys)?;
+        let game = if let Some(game) = detected {
+            transaction.execute(
+                "UPDATE games SET name = ?1, path = ?2 WHERE id = ?3",
+                params![name, path, game],
+            )?;
+            game
+        } else {
+            insert_game(&transaction, name, path, now_utc_ms)?
+        };
+        add_rules(&transaction, game, keys)?;
         transaction.commit()?;
-        Ok(id)
+        Ok(Added {
+            game,
+            detected: detected.is_some(),
+        })
+    }
+
+    /// Records what one source found. A title joins the game it already is, or
+    /// the game the player had associated in its folder; names, choices, hours
+    /// and ignored games are never touched. `complete` says that a title that
+    /// is not in `found` is no longer installed.
+    pub fn apply_titles(
+        &mut self,
+        source: SourceId,
+        found: &[FoundTitle],
+        complete: bool,
+        now_utc_ms: i64,
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        // The deepest folder first: a file belongs to the closest title.
+        let mut found: Vec<_> = found.iter().collect();
+        found.sort_by_key(|title| std::cmp::Reverse(title.folder_key.len()));
+        if complete {
+            transaction.execute(
+                "UPDATE titles SET installed = 0 WHERE source = ?1",
+                [source.key()],
+            )?;
+        }
+        for title in found {
+            let linked: Option<(GameId, String)> = transaction
+                .query_row(
+                    "SELECT game_id, folder_key FROM titles WHERE source = ?1 AND source_id = ?2",
+                    [source.key(), &title.id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let game = match linked {
+                Some((game, folder)) => {
+                    if folder != title.folder_key {
+                        move_choice(&transaction, game, &folder, title)?;
+                    }
+                    game
+                }
+                None => match game_chosen_in(&transaction, title)? {
+                    Some(game) => game,
+                    None => insert_game(&transaction, &title.name, "", now_utc_ms)?,
+                },
+            };
+            transaction.execute(
+                "INSERT INTO titles
+                     (source, source_id, game_id, folder, folder_key, file, known, installed)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+                 ON CONFLICT (source, source_id) DO UPDATE SET
+                     folder = excluded.folder, folder_key = excluded.folder_key,
+                     file = excluded.file, known = excluded.known, installed = 1",
+                params![
+                    source.key(),
+                    title.id,
+                    game,
+                    title.folder,
+                    title.folder_key,
+                    title.file,
+                    title.known
+                ],
+            )?;
+            transaction.execute("DELETE FROM title_files WHERE game_id = ?1", [game])?;
+            for key in &title.file_keys {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO title_files (game_id, path_key) VALUES (?1, ?2)",
+                    params![game, key],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     /// The game keeps its name and its sessions; only `keys` count from now
@@ -145,6 +284,7 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let transaction = self.connection.transaction()?;
         check_free(&transaction, keys, Some(game))?;
+        check_not_decided(&transaction, keys, game)?;
         if transaction.execute(
             "UPDATE games SET path = ?1 WHERE id = ?2",
             params![path, game],
@@ -202,33 +342,72 @@ impl Store {
 
     pub fn games(&self) -> Result<Vec<Game>, StoreError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, name, path, ignored FROM games ORDER BY name COLLATE NOCASE, id",
+            "SELECT id, name, path, ignored, source, source_id, folder, file, installed
+             FROM games LEFT JOIN titles ON game_id = id
+             ORDER BY name COLLATE NOCASE, id",
         )?;
         let games = statement.query_map([], |row| {
+            let source: Option<String> = row.get(4)?;
+            let title = match source.as_deref().and_then(SourceId::from_key) {
+                None => None,
+                Some(source) => Some(TitleRecord {
+                    source,
+                    id: row.get(5)?,
+                    folder: row.get(6)?,
+                    file: row.get(7)?,
+                    installed: row.get(8)?,
+                }),
+            };
             Ok(Game {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 path: row.get(2)?,
                 ignored: row.get(3)?,
+                title,
             })
         })?;
         Ok(games.collect::<Result<_, _>>()?)
     }
 
-    pub fn rules(&self) -> Result<Rules, StoreError> {
+    /// What every game says about files, for `rules` to compare.
+    pub fn claims(&self) -> Result<Vec<Claim>, StoreError> {
+        let mut chosen = self.keys("SELECT game_id, path_key FROM rules")?;
+        let mut files = self.keys("SELECT game_id, path_key FROM title_files")?;
         let mut statement = self.connection.prepare_cached(
-            "SELECT path_key, game_id, ignored FROM rules JOIN games ON id = game_id",
+            "SELECT id, ignored, folder_key, known
+             FROM games LEFT JOIN titles ON game_id = id AND installed = 1",
         )?;
         let mut rows = statement.query([])?;
-        let mut rules = Rules::default();
+        let mut claims = Vec::new();
         while let Some(row) = rows.next()? {
-            if row.get(2)? {
-                rules.ignored.insert(row.get(0)?);
-            } else {
-                rules.exact.insert(row.get(0)?, row.get(1)?);
-            }
+            let game = row.get(0)?;
+            let folder: Option<String> = row.get(2)?;
+            let title = match folder {
+                None => None,
+                Some(folder) => Some(TitleClaim {
+                    folder,
+                    files: files.remove(&game).unwrap_or_default(),
+                    known: row.get(3)?,
+                }),
+            };
+            claims.push(Claim {
+                game,
+                ignored: row.get(1)?,
+                chosen: chosen.remove(&game).unwrap_or_default(),
+                title,
+            });
         }
-        Ok(rules)
+        Ok(claims)
+    }
+
+    fn keys(&self, query: &str) -> Result<HashMap<GameId, Vec<String>>, StoreError> {
+        let mut statement = self.connection.prepare_cached(query)?;
+        let mut rows = statement.query([])?;
+        let mut keys: HashMap<GameId, Vec<String>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            keys.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        Ok(keys)
     }
 
     /// Applies every change, or none of them.
@@ -293,6 +472,124 @@ fn back_up(connection: &Connection, path: &Path, version: usize) -> Result<(), S
     Ok(())
 }
 
+fn insert_game(
+    transaction: &Transaction,
+    name: &str,
+    path: &str,
+    now_utc_ms: i64,
+) -> rusqlite::Result<GameId> {
+    transaction.execute(
+        "INSERT INTO games (name, path, created_utc_ms) VALUES (?1, ?2, ?3)",
+        params![name, path, now_utc_ms],
+    )?;
+    Ok(transaction.last_insert_rowid())
+}
+
+/// The detected game that a file added by hand answers for: the installed
+/// title around it, if the player has not chosen its file yet.
+fn title_waiting_for(
+    transaction: &Transaction,
+    keys: &[String],
+) -> Result<Option<GameId>, StoreError> {
+    let mut statement = transaction.prepare(
+        "SELECT id, name, ignored, folder_key FROM games JOIN titles ON game_id = id
+         WHERE installed = 1 AND NOT EXISTS (SELECT 1 FROM rules WHERE rules.game_id = id)
+         ORDER BY id",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut waiting = Vec::new();
+    let mut ignored = None;
+    while let Some(row) = rows.next()? {
+        let folder: String = row.get(3)?;
+        if !keys.iter().any(|key| is_inside(key, &folder)) {
+            continue;
+        }
+        if row.get(2)? {
+            ignored = Some(row.get(1)?);
+        } else {
+            waiting.push(row.get(0)?);
+        }
+    }
+    match (&waiting[..], ignored) {
+        ([game], _) => Ok(Some(*game)),
+        ([], Some(name)) => Err(StoreError::AlreadyIgnored(name)),
+        ([], None) => Ok(None),
+        _ => Err(StoreError::SeveralGames),
+    }
+}
+
+/// The game the player had associated by hand in the folder of a new title.
+/// Of several: the one with the decided file, else the one with the same name,
+/// else the oldest.
+fn game_chosen_in(
+    transaction: &Transaction,
+    title: &FoundTitle,
+) -> rusqlite::Result<Option<GameId>> {
+    let mut statement = transaction.prepare(
+        "SELECT id, name, path_key FROM games JOIN rules ON rules.game_id = id
+         WHERE NOT EXISTS (SELECT 1 FROM titles WHERE titles.game_id = id)
+         ORDER BY id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, GameId>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut inside = Vec::new();
+    for row in rows {
+        let row = row?;
+        if is_inside(&row.2, &title.folder_key) {
+            inside.push(row);
+        }
+    }
+    let name = title.name.to_lowercase();
+    let best = inside
+        .iter()
+        .find(|(_, _, key)| title.file_keys.contains(key))
+        .or_else(|| inside.iter().find(|(_, own, _)| own.to_lowercase() == name))
+        .or(inside.first());
+    Ok(best.map(|(game, _, _)| *game))
+}
+
+/// The store moved this title: the file the player chose is now in the new
+/// folder, if it is there at all.
+fn move_choice(
+    transaction: &Transaction,
+    game: GameId,
+    old_folder: &str,
+    title: &FoundTitle,
+) -> rusqlite::Result<()> {
+    let keys: Vec<String> = transaction
+        .prepare("SELECT path_key FROM rules WHERE game_id = ?1")?
+        .query_map([game], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for key in keys.iter().filter(|key| is_inside(key, old_folder)) {
+        let relative = &key[old_folder.len() + 1..];
+        let Some(program) = title
+            .programs
+            .iter()
+            .find(|program| program.to_lowercase() == relative)
+        else {
+            continue;
+        };
+        let moved = format!("{}\\{relative}", title.folder_key);
+        // Another game may already own the file at its new place.
+        if transaction.execute(
+            "UPDATE OR IGNORE rules SET path_key = ?1 WHERE path_key = ?2",
+            [&moved, key],
+        )? == 1
+        {
+            transaction.execute(
+                "UPDATE games SET path = ?1 WHERE id = ?2",
+                params![format!("{}\\{program}", title.folder), game],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Refuses keys that belong to a game other than `except`.
 fn check_free(
     transaction: &Transaction,
@@ -317,6 +614,43 @@ fn check_free(
                 });
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a file that already counts for another detected game. A file that
+/// is in question between two titles is free: this is the answer.
+fn check_not_decided(
+    transaction: &Transaction,
+    keys: &[String],
+    game: GameId,
+) -> Result<(), StoreError> {
+    for key in keys {
+        let mut statement = transaction.prepare(
+            "SELECT id, name, ignored FROM title_files f
+             JOIN titles t ON t.game_id = f.game_id AND installed = 1
+             JOIN games ON id = f.game_id
+             WHERE path_key = ?1
+               AND (known = 1 OR NOT EXISTS (SELECT 1 FROM rules WHERE rules.game_id = id))",
+        )?;
+        let owners = statement
+            .query_map([key], |row| {
+                Ok((
+                    row.get::<_, GameId>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        if let [(owner, name, ignored)] = &owners[..]
+            && *owner != game
+        {
+            return Err(if *ignored {
+                StoreError::AlreadyIgnored(name.clone())
+            } else {
+                StoreError::AlreadyAssociated(name.clone())
+            });
         }
     }
     Ok(())
@@ -379,7 +713,8 @@ mod tests {
     }
 
     fn add(store: &mut Store, name: &str, key: &str) -> Result<GameId, StoreError> {
-        store.add_game(name, key, &[key.to_owned()], 0)
+        let added = store.add_game(name, key, &[key.to_owned()], 0)?;
+        Ok(added.game)
     }
 
     fn play(game: GameId) -> [Change; 3] {

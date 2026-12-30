@@ -9,14 +9,18 @@ publish.workspace = true
 chrono = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true
+serde_json = "1"
 thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
   "Win32_System_LibraryLoader",
   "Win32_System_Power",
+  "Win32_System_Registry",
   "Win32_System_RemoteDesktop",
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
@@ -24,5 +28,7 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 chrono-tz = "0.10"
-serde_json = "1"
 tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_IO", "Win32_System_Ioctl"] }

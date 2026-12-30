@@ -44,6 +44,13 @@ pub fn keys_for(path: &Path) -> io::Result<Vec<String>> {
     Ok(keys)
 }
 
+/// Whether a file or folder lies in `folder`. Both are normalized paths, and
+/// `Game` does not contain `Game 2`.
+pub fn is_inside(key: &str, folder: &str) -> bool {
+    key.strip_prefix(folder)
+        .is_some_and(|rest| rest.len() > 1 && rest.starts_with('\\'))
+}
+
 fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let head = text.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
@@ -91,6 +98,17 @@ mod tests {
     fn accents_fold_case_and_parents_stop_at_the_drive() {
         assert_eq!(normalize(r"C:\ÉPÉE\Été.exe"), r"c:\épée\été.exe");
         assert_eq!(normalize(r"C:\..\..\a.exe"), r"c:\a.exe");
+    }
+
+    #[test]
+    fn a_folder_ends_at_its_boundary() {
+        let folder = normalize(r"D:\Games\Game\");
+        let inside = |path| is_inside(&normalize(path), &folder);
+        assert!(inside(r"d:\games\GAME\bin\a.exe"));
+        assert!(!inside(r"D:\Games\Game 2\a.exe"));
+        assert!(!inside(r"D:\Games\Game"));
+        assert!(!inside(r"D:\Games\Game\..\a.exe"));
+        assert!(!inside(r"E:\Games\Game\a.exe"));
     }
 
     #[test]

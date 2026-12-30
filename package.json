@@ -1,7 +1,7 @@
 {
   "name": "playprint",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -12,6 +12,7 @@
     "app:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "app:build": "tauri build",
     "app:build:test": "tauri build --no-bundle --config src-tauri/tauri.test.conf.json",
+    "app:setup:test": "tauri build --config src-tauri/tauri.test.conf.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings",
     "test": "vitest run && cargo test --workspace",

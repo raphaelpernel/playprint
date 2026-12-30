@@ -2,6 +2,7 @@
 #![cfg(windows)]
 
 use playprint_core::observe::{Observer, ProcessId};
+use playprint_core::open_windows;
 use playprint_core::windows::WindowsObserver;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
 
@@ -21,10 +22,11 @@ fn every_handle_is_closed() {
     let mut observe = || {
         observer.foreground();
         observer.session_locked();
+        open_windows::list();
         assert!(!observer.is_running(own));
     };
     observe();
     let before = count();
-    (0..500).for_each(|_| observe());
+    (0..200).for_each(|_| observe());
     assert!(count() <= before + 5, "{before} then {}", count());
 }

@@ -1,5 +1,8 @@
 {
   "productName": "Playprint Test",
   "mainBinaryName": "playprint-test",
-  "identifier": "fr.playprint.desktop.test"
+  "identifier": "fr.playprint.desktop.test",
+  "bundle": {
+    "publisher": "Playprint Test"
+  }
 }

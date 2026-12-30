@@ -23,7 +23,7 @@ try {
   Check 'Playprint is not elevated' (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))
 
   # Association through the real Windows file picker.
-  [void](Invoke-Page "document.querySelector('form button').click()")
+  [void](Invoke-Page "document.querySelector('#add-file').click()")
   Submit-FilePicker $game
   [void](Wait-For { Invoke-Page "document.querySelector('#name') !== null" })
   [void](Invoke-Page "(() => { const f = document.querySelector('#name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(f, 'Jeu de test'); f.dispatchEvent(new Event('input', { bubbles: true })); })()")
@@ -94,7 +94,11 @@ try {
   $formats = if ($clipboard) { $clipboard.GetFormats() } else { @() }
   $copiedText = if ([System.Windows.Forms.Clipboard]::ContainsText()) { [System.Windows.Forms.Clipboard]::GetText() }
   if ($formats.Count -and $null -eq $copiedText) {
-    Check 'Image copy' $false 'skipped: the clipboard holds something other than text'
+    # Not ours to replace. The page draws the image and stops before the copy;
+    # the copy itself is tested on a private clipboard by src-tauri/src/clipboard.rs.
+    [void](Invoke-Page "(() => { HTMLCanvasElement.prototype.toBlob = function (done) { window.drawn = this.width + ' x ' + this.height; done(null); }; document.querySelector('section:last-of-type button').click(); })()")
+    $drawn = Wait-For { Invoke-Page 'window.drawn' }
+    Check 'The page draws the image, not copied: the clipboard holds something other than text' ($drawn -eq '1600 x 900') $drawn
   } else {
     [void](Invoke-Page "document.querySelector('section:last-of-type button').click()")
     [void](Wait-For { Invoke-Page "document.querySelector('section:last-of-type .done').textContent !== ''" })

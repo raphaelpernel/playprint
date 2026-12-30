@@ -23,7 +23,7 @@ export function statusDetail(status: Status): string {
     case "waiting":
       return status.suspended
         ? `${status.suspended} est suspendu. La session continue si tu y reviens dans les 2 minutes.`
-        : "Lance un jeu associé : le temps se compte quand il est au premier plan.";
+        : "Lance un de tes jeux : le temps se compte quand il est au premier plan.";
     case "inGame":
       return "Le temps s’arrête quand tu passes sur une autre application.";
     case "paused":
