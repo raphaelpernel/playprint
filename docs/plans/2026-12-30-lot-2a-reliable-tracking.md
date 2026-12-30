@@ -99,6 +99,23 @@ A hidden top-level window, because message-only windows receive no broadcast. `W
 
 - [ ] `docs/lot-2-validation.md`: real, simulated, not verified. `README.md`, `AGENTS.md` where the change touches them. Commit.
 
+### Task 8: Recover from a missed event (review, round 1)
+
+**Defect:** a lock or suspend message whose counterpart never comes stops the tracking for good, while the state still reads "En attente".
+
+**Means:** events make the reaction immediate; the state itself is checked at every tick, even while paused.
+
+- **Lock:** `Observer::session_locked() -> Option<bool>` asks Windows (`WTSQuerySessionInformationW`, `WTSSessionInfoEx`). Locked: stop, and if no event had said so, end the session at the last observation, so no locked time is added. Unlocked while we believe it locked: recover after two answers in a row, because the answer may trail the event. No answer: keep what the events said.
+- **Sleep:** Windows has no such question. A PC that sleeps does not keep a 2 s rhythm, so 30 s of ticks without an abnormal gap prove it is awake. A gap starts the 30 s again: on modern standby the loop may run in short bursts. This also covers a suspend that was announced and then cancelled.
+- **Coming back** only clears the reason: two new observations are still needed, and a manual pause is not touched.
+- **Registrations:** both are retried every 5 s until they succeed, and the window itself every 30 s. The first failure of each is written to the standard error with its Windows error code only; there is still no log file. Meanwhile the check above covers locks, and the gap rule covers sleep.
+- **States:** `Status::{Locked, Asleep}`, shown on the screen and in the icon menu. A pause and an error come first.
+
+**Files:** `observe.rs`, `engine.rs` (`stop_at_last_observation`), `tracker.rs`, `windows.rs`, `windows_events.rs`, `src-tauri/src/{tracking,tray}.rs`, `src/{api,status}.ts`, `scripts/validate-tracking.ps1` (scenario `system`), docs.
+
+- [ ] Tests first: missed unlock, missed resume, both missed, no event at all (failed registration), a lock of 8 h with every event, a pause before a missed unlock, no answer from Windows, an answer that trails the event, a gap during the 30 s, retry of each registration.
+- [ ] `npm run check` as one command; scenario `system` on real Windows; commit.
+
 ## Risks
 
 - Real lock and sleep cannot be tried here: only messages sent to our own window. Listed as not verified for the owner.
