@@ -10,7 +10,8 @@
 # Playprint is only looked at from outside, to prove it did not move.
 # The old one is made from commit 088b122, with "bundle": { "publisher":
 # "Playprint Test" } added to its tauri.test.conf.json.
-param([Parameter(Mandatory)][string]$Old, [string]$New, [string]$Out, [int]$Port = 9334)
+param([Parameter(Mandatory)][string]$Old, [string]$New, [string]$Out, [int]$Port = 9334,
+  [ValidateSet('closed', 'assistant', 'running')][string[]]$State = @('closed', 'assistant', 'running'))
 if (-not $Out) { $Out = "$PSScriptRoot\..\.validation" }
 if (-not $New) { $New = (Get-Item "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_*_x64-setup.exe" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
 . "$PSScriptRoot\harness.ps1"
@@ -73,8 +74,15 @@ function Install-WithPages([string]$setup) {
   }
   # The last page offers to start the app: not here, it would lose its test stores.
   Push-Control $dialog 'Lancer*'
-  Push-Control $dialog 'Fermer'
-  if (-not $run.WaitForExit(10000)) { throw 'The assistant is still open.' }
+  # A click message is ignored while the assistant is not the active window: this
+  # is the command its main button (1) sends.
+  if (-not (Find-Control $dialog 'Fermer')) { throw "Assistant: no 'Fermer'" }
+  [void][Win]::PostMessage($dialog, 0x111, [IntPtr]1, [IntPtr]::Zero)
+  if (-not $run.WaitForExit(10000)) {
+    [Win]::Shot($dialog, "$Out\assistant-bloque.png")
+    $controls = $automation::FromHandle($dialog).FindAll('Descendants', $everything) | ForEach-Object { "$($_.Current.ClassName) [$($_.Current.Name)] $($_.Current.AutomationId) $($_.Current.IsEnabled)" }
+    throw "The assistant is still open: $($controls -join '; ')"
+  }
 }
 function Uninstall-App([string[]]$options) {
   Start-Process "$install\uninstall.exe" $options -Wait
@@ -90,8 +98,8 @@ function Get-Kept($overview) {
 Initialize-Test
 $own = Get-Installed
 try {
-  foreach ($state in 'closed', 'assistant', 'running') {
-    "--- update with the app $state"
+  foreach ($current in $State) {
+    "--- update with the app $current"
     Install-Setup $Old
     Check 'The old version is installed' ((Get-ItemProperty $entry).DisplayVersion -eq '0.1.0')
     New-Item -ItemType Directory -Force $data | Out-Null
@@ -100,11 +108,11 @@ try {
     [void](Invoke-Page "window.__TAURI_INTERNALS__.invoke('add_game', { name: 'Jeu de test', path: '$($game -replace '\\', '\\')' })")
     $before = Get-Overview
     Check 'It holds games and hours' ($before.games.Count -eq 4 -and $before.totalMs -gt 0) "$($before.games.Count) games, $($before.recent.Count) sessions, $($before.totalMs) ms"
-    if ($state -ne 'running') { $process | Stop-Process -Force; $process.WaitForExit() }
+    if ($current -ne 'running') { $process | Stop-Process -Force; $process.WaitForExit() }
 
-    if ($state -eq 'assistant') { Install-WithPages $New } else { Install-Setup $New }
+    if ($current -eq 'assistant') { Install-WithPages $New } else { Install-Setup $New }
     $process.Refresh()
-    if ($state -eq 'running') { Check 'The app is closed by the setup' $process.HasExited }
+    if ($current -eq 'running') { Check 'The app is closed by the setup' $process.HasExited }
     $version = (Get-ItemProperty $entry).DisplayVersion
     $entries = @(Get-ChildItem "HKCU:\$uninstall" | Where-Object PSChildName -like "$name*").Count
     Check 'One installation, updated in place' ($version -ne '0.1.0' -and $entries -eq 1 -and (Get-Shortcuts).Count -le 2) $version
@@ -112,12 +120,12 @@ try {
     $after = Get-Overview
     Check 'Same games, sessions and hours' ((Get-Kept $after) -eq (Get-Kept $before)) "$($after.games.Count) games, $($after.recent.Count) sessions, $($after.totalMs) ms"
     Check 'The data was copied before it changed' (Test-Path "$data\playprint.v1.bak")
-    & node "$PSScriptRoot\page.mjs" $Port shot "$Out\mise-a-jour-$state.png"
+    & node "$PSScriptRoot\page.mjs" $Port shot "$Out\mise-a-jour-$current.png"
     $process | Stop-Process -Force
     $process.WaitForExit()
     Start-Sleep 2
 
-    if ($state -ne 'running') {
+    if ($current -ne 'running') {
       Uninstall-App '/S'
       Check 'Uninstalled, the data stays' (-not (Test-Path $install) -and -not (Test-Path $entry) -and (Get-Shortcuts).Count -eq 0 -and (Test-Path "$data\playprint.db"))
       Remove-TestData
