@@ -471,19 +471,26 @@ mod tests {
 
     /// The simulated computer, shared by the clock, the observer and the test.
     #[derive(Clone)]
-    struct Computer(Arc<Mutex<(Moment, Option<String>, bool, Option<bool>)>>);
+    struct Computer(Arc<Mutex<Pc>>);
+
+    struct Pc {
+        now: Moment,
+        foreground: Option<String>,
+        denied: bool,
+        locked: Option<bool>,
+    }
 
     impl Clock for Computer {
         fn now(&self) -> Moment {
-            self.0.lock().unwrap().0
+            self.0.lock().unwrap().now
         }
     }
 
     impl Observer for Computer {
         fn foreground(&mut self) -> Foreground {
             let state = self.0.lock().unwrap();
-            match &state.1 {
-                _ if state.2 => Foreground::Denied,
+            match &state.foreground {
+                _ if state.denied => Foreground::Denied,
                 None => Foreground::None,
                 Some(path) => Foreground::Process {
                     id: ProcessId { pid: 1, created: 1 },
@@ -495,7 +502,7 @@ mod tests {
             true
         }
         fn session_locked(&mut self) -> Option<bool> {
-            self.0.lock().unwrap().3
+            self.0.lock().unwrap().locked
         }
     }
 
@@ -508,15 +515,15 @@ mod tests {
     impl Bench {
         fn new() -> Self {
             let folder = TempDir::new().unwrap();
-            let computer = Computer(Arc::new(Mutex::new((
-                Moment {
+            let computer = Computer(Arc::new(Mutex::new(Pc {
+                now: Moment {
                     mono_ms: 0,
                     utc_ms: 1_800_000_000_000,
                 },
-                None,
-                false,
-                Some(false),
-            ))));
+                foreground: None,
+                denied: false,
+                locked: Some(false),
+            })));
             let tracker = start(&folder, &computer);
             Self {
                 folder,
@@ -533,10 +540,11 @@ mod tests {
         }
 
         fn show(&mut self, path: Option<&Path>, seconds: u64) {
-            self.computer.0.lock().unwrap().1 = path.map(|path| path.to_string_lossy().into());
+            self.computer.0.lock().unwrap().foreground =
+                path.map(|path| path.to_string_lossy().into());
             for _ in 0..seconds / 2 {
                 self.tracker.tick();
-                let moment = &mut self.computer.0.lock().unwrap().0;
+                let moment = &mut self.computer.0.lock().unwrap().now;
                 moment.mono_ms += 2_000;
                 moment.utc_ms += 2_000;
             }
@@ -544,14 +552,14 @@ mod tests {
 
         /// Time goes by without any observation.
         fn sleep(&mut self, seconds: u64) {
-            let moment = &mut self.computer.0.lock().unwrap().0;
+            let moment = &mut self.computer.0.lock().unwrap().now;
             moment.mono_ms += seconds * 1_000;
             moment.utc_ms += seconds as i64 * 1_000;
         }
 
         /// What Windows answers when asked about the lock.
         fn answer(&mut self, locked: Option<bool>) {
-            self.computer.0.lock().unwrap().3 = locked;
+            self.computer.0.lock().unwrap().locked = locked;
         }
 
         /// Associates a game and plays it for a minute.
@@ -650,7 +658,7 @@ mod tests {
     #[test]
     fn a_denied_application_is_told_and_counts_nothing() {
         let (mut bench, game) = Bench::playing();
-        bench.computer.0.lock().unwrap().2 = true;
+        bench.computer.0.lock().unwrap().denied = true;
         bench.show(Some(Path::new(r"C:\Secret\protected.exe")), 60);
         assert_eq!(bench.tracker.status(), Status::Unidentified);
         let overview = bench.tracker.overview(&Utc).unwrap();
@@ -658,7 +666,7 @@ mod tests {
         assert_eq!(overview.recent.len(), 1);
 
         // The other game is not affected: same session, back within 2 min.
-        bench.computer.0.lock().unwrap().2 = false;
+        bench.computer.0.lock().unwrap().denied = false;
         bench.show(Some(&game), 60);
         let in_game = Status::InGame {
             game: "Game".into(),
