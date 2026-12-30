@@ -26,6 +26,8 @@ export function sourceLine(row: SourceRow): string {
       return `${name} : ${found}. ${plural(row.unread, "élément n’a pas pu être lu", "éléments n’ont pas pu être lus")} (fichier abîmé, en cours d’écriture ou disque absent). Les jeux déjà connus restent suivis. Réessaie avec « Actualiser ».`;
     case "unreadable":
       return `${name} : ses fichiers ne peuvent pas être lus pour l’instant. Les jeux déjà connus restent suivis. Réessaie avec « Actualiser ».`;
+    case "unsaved":
+      return `${name} : les jeux trouvés n’ont pas pu être enregistrés. Réessaie avec « Actualiser ».`;
   }
 }
 

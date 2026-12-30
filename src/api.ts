@@ -26,7 +26,7 @@ export interface Game {
 
 export interface SourceRow {
   source: "steam" | "epic" | "battlenet";
-  state: "ready" | "missing" | "partial" | "unreadable";
+  state: "ready" | "missing" | "partial" | "unreadable" | "unsaved";
   found: number;
   unread: number;
 }

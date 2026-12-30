@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 2, part A (reliable tracking), with a deliberately plain screen until lot 3.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 2 (reliable tracking and game detection), with a deliberately plain screen until lot 3.
 
 ## Stack
 
@@ -26,12 +26,16 @@ Install the tools listed in `README.md`, then `npm ci`.
   - Tests: `npm test` (Vitest, then cargo)
 - Core tests only, fastest loop: `cargo test -p playprint-core`
 - Setup: `npm run app:build` gives `target/release/bundle/nsis/Playprint_<version>_x64-setup.exe`
+- Setup of the test identity, which can be installed beside the real one: `npm run app:setup:test`
+- What the detection finds on this PC, counts only: `cargo run --release -p playprint-core --example detect`
 
 ## How to see the result
 
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
 - Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`.
 - Same, for pause, lock, sleep, crash and associations: `scripts/validate-tracking.ps1 -Scenario pause`, then `system`, `crash` and `games`, one at a time. Lock and sleep are messages sent to the test build's own hidden window: report them as simulated. Shared helpers are in `scripts/harness.ps1`.
+- Same, for the detection, with invented stores: `scripts/validate-detection.ps1 -Scenario stores`, then `open`. The scripts start the test build with `PLAYPRINT_TEST_STORES`, a folder of invented stores: only the `.test` identity reads it. Without it, the test build reads this PC's real stores.
+- Update from 0.1.0, with the test identity only: `scripts/validate-update.ps1 -Old <0.1.0 test setup>`. Its header says how to make the old setup.
 - Setup: `scripts/validate-setup.ps1`, launched the same way. It refuses to run where Playprint is installed or has data.
 - Use at rest: `scripts/measure-idle.ps1`, launched the same way (10 minutes).
 
@@ -55,7 +59,9 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Local data only: no account, server, telemetry or remote collection. The app works offline once installed.
 - The app publishes nothing, to Discord or anywhere else. The player shares images themselves.
 - No injection into games, no driver, no memory reading, no screen capture, no keyboard or mouse input collection. Never bypass game protection.
-- Never store or log unknown applications or window titles.
+- Never store or log unknown applications or window titles. The list of open windows is read on demand, for the screen only.
+- Store files are read only, at start and on demand. Never list a whole drive.
+- Test fixtures use invented game libraries, never a copy of a real one.
 - A shared card carries no file path, Windows identifier or precise connection time.
 - This repository is public: never commit secrets, personal data or paths from a developer's machine.
 
@@ -83,5 +89,6 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Product reference: the Playprint MVP brief (`Playprint-MVP.md`, in French). It is not stored in this repository.
 - Specs go in `docs/specs`, plans in `docs/plans`.
 - Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`. Reasons not to observe (pause, lock, sleep) live in `tracker.rs`.
-- Which file stands for which game is decided in `rules.rs` only, ignored games first. New sources go there.
-- Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db` was created by lot 1's own code: never regenerate it.
+- Which file stands for which game is decided in `rules.rs` only, ignored games first. The readers in `sources/` only say what is installed, each on its own.
+- A detected title and its game record are linked in `store.rs` (`apply_titles`): a refresh never renames, duplicates, resets or un-ignores a game.
+- Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db` and `lot-2a.db` were created by the code of those lots: never regenerate them.

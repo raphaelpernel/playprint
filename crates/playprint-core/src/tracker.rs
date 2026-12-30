@@ -11,7 +11,7 @@ use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, report};
 use crate::rules::{Decision, Rules, decide};
-use crate::sources::{Files, Scan, SourceState, Title};
+use crate::sources::{Files, Scan, SourceId, SourceState, Title};
 use crate::store::{Added, FoundTitle, Store, StoreError};
 
 const RECENT_SESSIONS: usize = 10;
@@ -326,41 +326,20 @@ impl Tracker {
 
     /// Records what the stores have. It never creates time: only the next
     /// observations do. A source that fails does not stop the others.
-    pub fn apply_scans(&mut self, scans: &[Scan]) -> Result<(), GameError> {
+    pub fn apply_detection(&mut self, detected: Vec<Detected>) -> Result<(), GameError> {
         let now = self.clock.now().utc_ms;
         let mut result = Ok(());
         self.sources.clear();
-        for scan in scans {
-            let mut unread = match scan.state {
-                SourceState::Partial { unread } => unread,
-                _ => 0,
-            };
-            let mut found = Vec::new();
-            for title in &scan.titles {
-                if let Some(hint) = &title.hint {
-                    let key = (scan.source.key(), title.id.clone());
-                    self.hints.insert(key, hint.clone());
-                }
-                match found_title(title) {
-                    Some(title) => found.push(title),
-                    None => unread += 1,
-                }
-            }
-            let complete = scan.state.is_complete() && unread == 0;
-            if let Err(error) = self.store.apply_titles(scan.source, &found, complete, now) {
+        for mut source in detected {
+            let applied =
+                self.store
+                    .apply_titles(source.source, &source.found, source.complete, now);
+            if let Err(error) = applied {
                 result = Err(error.into());
+                source.row.state = "unsaved";
             }
-            self.sources.push(SourceRow {
-                source: scan.source.key(),
-                state: match scan.state {
-                    SourceState::Missing => "missing",
-                    SourceState::Unreadable => "unreadable",
-                    _ if unread > 0 => "partial",
-                    _ => "ready",
-                },
-                found: found.len(),
-                unread,
-            });
+            self.hints.extend(source.hints);
+            self.sources.push(source.row);
         }
         self.load_games()?;
         result
@@ -564,6 +543,54 @@ impl Tracker {
 
     fn name(&self, game: GameId) -> String {
         self.names.get(&game).cloned().unwrap_or_default()
+    }
+}
+
+/// What one source has, once the rules were applied and its folders resolved.
+pub struct Detected {
+    source: SourceId,
+    found: Vec<FoundTitle>,
+    complete: bool,
+    hints: Vec<((&'static str, String), String)>,
+    row: SourceRow,
+}
+
+impl Detected {
+    /// Reads the disk, so call it without holding the tracker: a drive that
+    /// wakes up must not delay an observation.
+    pub fn from_scan(scan: &Scan) -> Self {
+        let mut unread = match scan.state {
+            SourceState::Partial { unread } => unread,
+            _ => 0,
+        };
+        let mut found = Vec::new();
+        let mut hints = Vec::new();
+        for title in &scan.titles {
+            if let Some(hint) = &title.hint {
+                hints.push(((scan.source.key(), title.id.clone()), hint.clone()));
+            }
+            match found_title(title) {
+                Some(title) => found.push(title),
+                None => unread += 1,
+            }
+        }
+        Self {
+            source: scan.source,
+            complete: scan.state.is_complete() && unread == 0,
+            hints,
+            row: SourceRow {
+                source: scan.source.key(),
+                state: match scan.state {
+                    SourceState::Missing => "missing",
+                    SourceState::Unreadable => "unreadable",
+                    _ if unread > 0 => "partial",
+                    _ => "ready",
+                },
+                found: found.len(),
+                unread,
+            },
+            found,
+        }
     }
 }
 
@@ -1319,7 +1346,8 @@ mod tests {
         fn refresh(&mut self) {
             self.steam();
             let scans = scan_all(&Places::under(self.folder.path()));
-            self.tracker.apply_scans(&scans).unwrap();
+            let detected = scans.iter().map(Detected::from_scan).collect();
+            self.tracker.apply_detection(detected).unwrap();
         }
 
         fn games(&self) -> Vec<GameRow> {
@@ -1489,6 +1517,26 @@ mod tests {
         bench.show(Some(&files[0]), 60);
         bench.tracker.stop();
         assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn a_detection_that_cannot_be_saved_is_told() {
+        let mut bench = Bench::new();
+        bench.install(10, "Étoile", "Etoile", &["a.exe"]);
+        let database = bench.folder.path().join("db").join("playprint.db");
+        let blocker = rusqlite::Connection::open(database).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let scans = scan_all(&Places::under(bench.folder.path()));
+        let detected = scans.iter().map(Detected::from_scan).collect();
+        assert!(bench.tracker.apply_detection(detected).is_err());
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!(
+            (overview.sources[0].state, overview.games.len()),
+            ("unsaved", 0)
+        );
+        blocker.execute_batch("COMMIT").unwrap();
+        bench.refresh();
+        assert_eq!(bench.games().len(), 1);
     }
 
     #[test]

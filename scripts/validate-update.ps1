@@ -1,5 +1,6 @@
-﻿# Updates a test installation of lot 1 (0.1.0) to the current version, closed
-# then running, and checks that nothing is lost. Under a minute, no mouse.
+﻿# Updates a test installation of lot 1 (0.1.0) to the current version, with the
+# app closed, running, and through the pages of the assistant, and checks that
+# nothing is lost. About a minute, no mouse.
 #
 #   npm run app:setup:test
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-update.ps1 -Old <0.1.0 test setup>
@@ -43,6 +44,33 @@ function Install-Setup([string]$setup) {
   $run = Start-Process $setup '/S' -PassThru -Wait
   if ($run.ExitCode) { throw "Setup: exit code $($run.ExitCode)" }
 }
+# The pages a player sees, answered through messages to their own buttons.
+function Find-Control([IntPtr]$dialog, [string]$text) {
+  $automation::FromHandle($dialog).FindAll('Descendants', $everything) |
+    Where-Object { $_.Current.Name.Replace('&', '') -like $text -and $_.Current.NativeWindowHandle } | Select-Object -First 1
+}
+function Push-Control([IntPtr]$dialog, [string]$text) {
+  $control = Wait-For { Find-Control $dialog $text } 15
+  if (-not $control) { throw "Assistant: no '$text'" }
+  [void][Win]::PostMessage([IntPtr]$control.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)
+  Start-Sleep -Milliseconds 700
+}
+function Install-WithPages([string]$setup) {
+  $run = Start-Process $setup -PassThru
+  $dialog = Wait-For { [Win]::Find($run.Id, '#32770', $true) } 15
+  Push-Control $dialog 'Suivant*'
+  $default = Wait-For { Find-Control $dialog 'Désinstaller avant*' }
+  Check 'The assistant sees the older version' ([bool]$default)
+  Push-Control $dialog 'Ne pas désinstaller*'
+  [Win]::Shot($dialog, "$Out\assistant-mise-a-jour.png")
+  Push-Control $dialog 'Suivant*'
+  Push-Control $dialog 'Suivant*'
+  Push-Control $dialog 'Installer'
+  # The last page offers to start the app: not here, it would lose its test stores.
+  Push-Control $dialog 'Lancer*'
+  Push-Control $dialog 'Fermer'
+  if (-not $run.WaitForExit(10000)) { throw 'The assistant is still open.' }
+}
 function Uninstall-App([string[]]$options) {
   Start-Process "$install\uninstall.exe" $options -Wait
   # The uninstaller goes on from a copy of itself.
@@ -57,7 +85,7 @@ function Get-Kept($overview) {
 Initialize-Test
 $own = Get-Installed
 try {
-  foreach ($state in 'closed', 'running') {
+  foreach ($state in 'closed', 'assistant', 'running') {
     "--- update with the app $state"
     Install-Setup $Old
     Check 'The old version is installed' ((Get-ItemProperty $entry).DisplayVersion -eq '0.1.0')
@@ -67,11 +95,11 @@ try {
     [void](Invoke-Page "window.__TAURI_INTERNALS__.invoke('add_game', { name: 'Jeu de test', path: '$($game -replace '\\', '\\')' })")
     $before = Get-Overview
     Check 'It holds games and hours' ($before.games.Count -eq 4 -and $before.totalMs -gt 0) "$($before.games.Count) games, $($before.recent.Count) sessions, $($before.totalMs) ms"
-    if ($state -eq 'closed') { $process | Stop-Process -Force; $process.WaitForExit() }
+    if ($state -ne 'running') { $process | Stop-Process -Force; $process.WaitForExit() }
 
-    Install-Setup $New
+    if ($state -eq 'assistant') { Install-WithPages $New } else { Install-Setup $New }
     $process.Refresh()
-    Check 'The app is closed by the setup' $process.HasExited
+    if ($state -eq 'running') { Check 'The app is closed by the setup' $process.HasExited }
     $version = (Get-ItemProperty $entry).DisplayVersion
     $entries = @(Get-ChildItem "HKCU:\$uninstall" | Where-Object PSChildName -like "$name*").Count
     Check 'One installation, updated in place' ($version -ne '0.1.0' -and $entries -eq 1 -and (Get-Shortcuts).Count -le 2) $version
@@ -84,7 +112,7 @@ try {
     $process.WaitForExit()
     Start-Sleep 2
 
-    if ($state -eq 'closed') {
+    if ($state -ne 'running') {
       Uninstall-App '/S'
       Check 'Uninstalled, the data stays' (-not (Test-Path $install) -and -not (Test-Path $entry) -and (Get-Shortcuts).Count -eq 0 -and (Test-Path "$data\playprint.db"))
       Remove-TestData
@@ -94,6 +122,7 @@ try {
     }
   }
 } finally {
+  Get-Process | Where-Object { $_.Path -eq (Resolve-Path $New).Path } | Stop-Process -Force
   Stop-Test
   Start-Sleep 1
   if (Test-Path "$install\uninstall.exe") { Uninstall-App '/S', '/DELETEAPPDATA' }

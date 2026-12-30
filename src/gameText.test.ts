@@ -26,6 +26,7 @@ test("every state of a store has its own words", () => {
     /2 jeux trouvés\. 1 élément n’a pas pu être lu .*restent suivis/,
   );
   expect(line({ state: "unreadable" })).toMatch(/ne peuvent pas être lus/);
+  expect(line({ state: "unsaved" })).toMatch(/pas pu être enregistrés/);
 });
 
 test("a game is told apart by words, not only by its place", () => {

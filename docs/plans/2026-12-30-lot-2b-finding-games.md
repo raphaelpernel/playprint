@@ -98,7 +98,7 @@ World of Warcraft: `Wow*.exe` client names, directly in a `_flavour_` folder, it
 
 **Files:** Modify `store.rs`, `tracker.rs`.
 
-**Interfaces:** `Store::apply_scan(&Scan, now) -> Result<(), StoreError>` in one transaction; `Tracker::apply_scans(&[Scan])`; `Tracker::add_game(name, path) -> Result<Added, GameError>` (`Added { name, joined: bool }`); `Tracker::files_of(game) -> folder to list`; `GameRow { source, state: Ready | Confirm | Shared | Uninstalled, folder, app_id }`.
+**Interfaces:** `Store::apply_scan(&Scan, now) -> Result<(), StoreError>` in one transaction; `Detected::from_scan(&Scan)` (reads the disk, no lock) then `Tracker::apply_detection(Vec<Detected>)`; `Tracker::add_game(name, path) -> Result<Added, GameError>` (`Added { name, joined: bool }`); `Tracker::files_of(game) -> folder to list`; `GameRow { source, state: Ready | Confirm | Shared | Uninstalled, folder, app_id }`.
 
 - [ ] Failing tests: Review Focus 3 and 4; a game chosen in lot 1 then detected keeps id, name, hours; ten refreshes change nothing; ignored stays ignored; uninstalled and back; moved with its answer; add by hand in every case above; a scan alone creates no session; launcher in front of a detected game counts nothing.
 - [ ] Implement; commit.

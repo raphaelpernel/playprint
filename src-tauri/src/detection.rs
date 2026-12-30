@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use playprint_core::sources::{Places, scan_all};
+use playprint_core::tracker::Detected;
 use tauri::{AppHandle, Manager};
 
 use crate::tracking::{self, Tracking};
@@ -23,9 +24,13 @@ pub fn start(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
         let scans = scan_all(&places(&app));
-        let _ = app
+        let detected = scans.iter().map(Detected::from_scan).collect();
+        let applied = app
             .state::<Tracking>()
-            .with(|tracker| tracker.apply_scans(&scans));
+            .with(|tracker| tracker.apply_detection(detected));
+        if let Ok(Err(error)) = applied {
+            eprintln!("The detected games were not saved ({error})");
+        }
         app.state::<Detection>().0.store(false, Ordering::Release);
         tell(&app, false);
     });

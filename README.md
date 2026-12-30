@@ -3,9 +3,11 @@ A lightweight Windows app that automatically tracks your playtime across all lau
 
 ## Current state
 
-Lot 2, part A: reliable daily tracking, still with a deliberately plain screen, in French. It can:
+Lot 2: finds the games and tracks them every day, still with a deliberately plain screen, in French. It can:
 
-- associate a game with its `.exe`, whatever launcher or shortcut starts it;
+- find the games installed by Steam and Epic, World of Warcraft and Diablo IV, from their local files;
+- add any other game from its open window or its `.exe`, whatever launcher or shortcut starts it;
+- leave launchers, updaters and other helpers out, and ask which file is the game when it is not sure;
 - count the time that game spends in the foreground, with Playprint's window closed;
 - keep sessions in a local database and show totals and recent sessions;
 - pause and resume, from the screen or the notification icon; a pause lasts until you resume, even after a restart;
@@ -14,7 +16,7 @@ Lot 2, part A: reliable daily tracking, still with a deliberately plain screen, 
 - show its real state in a notification icon, with Ouvrir, Mettre en pause / Reprendre and Quitter;
 - copy a test image to the clipboard.
 
-Nothing leaves the PC. There is no account, telemetry or log file, and unknown applications are never recorded.
+Nothing leaves the PC. There is no account, telemetry or log file, and unknown applications are never recorded. The stores' files are only read, at start and when you ask for it.
 
 ## Build it (Windows 11 x64)
 
@@ -33,7 +35,7 @@ Then, from the repository root:
 npm ci              # dependencies
 npm run app:dev     # run in development, with its own data
 npm run check       # typecheck, page build, lint and all tests
-npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.1.0_x64-setup.exe
+npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.2.0_x64-setup.exe
 ```
 
 The setup is not signed, so Windows SmartScreen may warn before running it.
@@ -42,10 +44,13 @@ The setup is not signed, so Windows SmartScreen may warn before running it.
 
 Sessions live in `%LOCALAPPDATA%\fr.playprint.desktop\playprint.db`, outside the install folder. Uninstalling keeps them unless you tick the option that deletes them. Development and validation builds use separate folders (`.dev` and `.test`).
 
+To update, quit Playprint and run the new setup. In its assistant, choose "Ne pas désinstaller".
+
 When a new version changes the structure of the database, it first copies it next to the original as `playprint.v<old version>.bak`. An older Playprint refuses to open a database updated by a newer one.
 
 ## More
 
-- [Lot 2A: what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)
+- [Lot 2: how a game is recognised, what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)
+- [Update and try lot 2 step by step, in French](docs/lot-2-verification.md)
 - [Lot 1: what was checked on real Windows, and the known limits](docs/lot-1-validation.md)
 - [Try lot 1 step by step, in French](docs/lot-1-verification.md)
