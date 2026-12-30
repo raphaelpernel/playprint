@@ -8,6 +8,9 @@ import {
 import { AddGame } from "./AddGame";
 import { CopyTestImage } from "./CopyTestImage";
 import { formatDateTime, formatDuration, formatTime } from "./format";
+import { Games } from "./Games";
+import { PauseButton } from "./PauseButton";
+import { statusDetail, statusTitle } from "./status";
 
 export function App() {
   const [overview, setOverview] = useState<Overview>();
@@ -38,15 +41,18 @@ export function App() {
     <main>
       <h1>Playprint</h1>
       {status && <StatusLine status={status} />}
+      {overview && !error && <PauseButton paused={overview.paused} />}
       {overview?.deniedUtcMs != null && (
         <p className="notice">
-          Jeu non identifiable : à {formatTime(overview.deniedUtcMs)}, Windows a
-          refusé d’indiquer quelle application était au premier plan. Si
-          c’était un jeu, ce temps n’est pas compté.
+          <strong>Jeu non identifiable.</strong> À{" "}
+          {formatTime(overview.deniedUtcMs)}, Windows a refusé d’indiquer quel
+          programme était au premier plan. Si c’était un jeu, ce temps n’est pas
+          compté : vérifie son fichier dans « Jeux associés », avec « Modifier
+          le fichier ». Un jeu protégé peut rester incompatible.
         </p>
       )}
       <AddGame />
-      {overview && <Games overview={overview} />}
+      {overview && <Games games={overview.games} />}
       {overview && <Sessions recent={overview.recent} />}
       <CopyTestImage />
     </main>
@@ -59,58 +65,6 @@ function StatusLine({ status }: { status: Status }) {
       <strong>{statusTitle(status)}</strong>
       <span>{statusDetail(status)}</span>
     </div>
-  );
-}
-
-function statusTitle(status: Status): string {
-  switch (status.kind) {
-    case "waiting":
-      return "En attente";
-    case "inGame":
-      return `En jeu · ${status.game}`;
-    case "error":
-      return "Erreur";
-  }
-}
-
-function statusDetail(status: Status): string {
-  switch (status.kind) {
-    case "waiting":
-      return status.suspended
-        ? `${status.suspended} est suspendu. La session continue si tu y reviens dans les 2 minutes.`
-        : "Lance un jeu associé : le temps se compte quand il est au premier plan.";
-    case "inGame":
-      return "Le temps s’arrête quand tu passes sur une autre application.";
-    case "error":
-      return status.message;
-  }
-}
-
-function Games({ overview }: { overview: Overview }) {
-  return (
-    <section aria-labelledby="games">
-      <h2 id="games">Jeux associés</h2>
-      {overview.games.length === 0 ? (
-        <p>Aucun jeu pour l’instant. Choisis un fichier .exe ci-dessus.</p>
-      ) : (
-        <ul>
-          {overview.games.map((game) => (
-            <li key={game.id}>
-              <div className="what">
-                <strong>{game.name}</strong>
-                <small title={game.path}>{game.path}</small>
-              </div>
-              <div className="amount">
-                <strong>{formatDuration(game.totalMs)}</strong>
-                <small>
-                  {game.sessions} {game.sessions > 1 ? "sessions" : "session"}
-                </small>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   );
 }
 

@@ -68,6 +68,22 @@ small {
   border-color: var(--bad);
 }
 
+.status.paused,
+.status.unidentified {
+  border-left-style: dashed;
+}
+
+.pause {
+  margin-top: 12px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 8px;
+}
+
 .notice {
   margin-top: 12px;
 }
@@ -80,7 +96,8 @@ ul {
 
 li {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   justify-content: space-between;
   padding: 10px 0;
   border-top: 1px solid var(--line);
@@ -92,6 +109,7 @@ li {
 }
 
 .what {
+  flex: 1;
   min-width: 0;
 }
 
