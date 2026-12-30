@@ -1,7 +1,7 @@
 //! Joins observation, engine and store. Runs without any window.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::TimeZone;
 use serde::Serialize;
@@ -10,8 +10,9 @@ use crate::engine::{Change, Engine, EngineState, GameId, Seen, is_discontinuous}
 use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, report};
-use crate::rules::Rules;
-use crate::store::{Store, StoreError};
+use crate::rules::{Decision, Rules, decide};
+use crate::sources::{Files, Scan, SourceState, Title};
+use crate::store::{Added, FoundTitle, Store, StoreError};
 
 const RECENT_SESSIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 80;
@@ -52,10 +53,40 @@ pub enum Status {
 pub struct GameRow {
     pub id: GameId,
     pub name: String,
+    /// File that counts, or the folder of the game while it is not known.
     pub path: String,
     pub ignored: bool,
     pub total_ms: u64,
     pub sessions: usize,
+    /// Store that has this game, or none if it was only added by hand.
+    pub source: Option<&'static str>,
+    /// The store's own identifier: the AppID for Steam.
+    pub source_id: Option<String>,
+    pub state: GameState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GameState {
+    /// Its file is known: it counts when it is played.
+    Ready,
+    /// The player has to say which file of its folder is the game.
+    Confirm,
+    /// Its file also belongs to another detected game.
+    Shared,
+    /// Its store no longer has it on this PC. Its hours stay.
+    Uninstalled,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRow {
+    pub source: &'static str,
+    pub state: &'static str,
+    /// Installed games found.
+    pub found: usize,
+    /// Entries that could not be read.
+    pub unread: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,6 +111,9 @@ pub struct Overview {
     pub denied_utc_ms: Option<i64>,
     pub total_ms: u64,
     pub games: Vec<GameRow>,
+    /// What the last detection found. Empty before the first one.
+    pub sources: Vec<SourceRow>,
+    pub detecting: bool,
     pub recent: Vec<SessionRow>,
 }
 
@@ -103,6 +137,10 @@ pub struct Tracker {
     clock: Box<dyn Clock>,
     observer: Box<dyn Observer>,
     rules: Rules,
+    sources: Vec<SourceRow>,
+    /// Program started by the store, by source and identifier.
+    hints: HashMap<(&'static str, String), String>,
+    detecting: bool,
     names: HashMap<GameId, String>,
     /// Changes the store refused so far, in order.
     unsaved: Vec<Change>,
@@ -136,6 +174,9 @@ impl Tracker {
             clock,
             observer,
             rules: Rules::default(),
+            sources: Vec::new(),
+            hints: HashMap::new(),
+            detecting: false,
             names: HashMap::new(),
             unsaved: Vec::new(),
             save_error: None,
@@ -259,7 +300,9 @@ impl Tracker {
         }
     }
 
-    pub fn add_game(&mut self, name: &str, path: &Path) -> Result<GameId, GameError> {
+    /// The file answers for the detected game it belongs to, if there is one
+    /// that waits for it. Otherwise it is a new game.
+    pub fn add_game(&mut self, name: &str, path: &Path) -> Result<Added, GameError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(GameError::EmptyName);
@@ -269,12 +312,71 @@ impl Tracker {
         }
         let keys = keys_of_exe(path)?;
         let now = self.clock.now().utc_ms;
-        let id = self
+        let added = self
             .store
             .add_game(name, &path.to_string_lossy(), &keys, now)?;
         self.denied_utc_ms = None;
         self.load_games()?;
-        Ok(id)
+        Ok(added)
+    }
+
+    pub fn set_detecting(&mut self, detecting: bool) {
+        self.detecting = detecting;
+    }
+
+    /// Records what the stores have. It never creates time: only the next
+    /// observations do. A source that fails does not stop the others.
+    pub fn apply_scans(&mut self, scans: &[Scan]) -> Result<(), GameError> {
+        let now = self.clock.now().utc_ms;
+        let mut result = Ok(());
+        self.sources.clear();
+        for scan in scans {
+            let mut unread = match scan.state {
+                SourceState::Partial { unread } => unread,
+                _ => 0,
+            };
+            let mut found = Vec::new();
+            for title in &scan.titles {
+                if let Some(hint) = &title.hint {
+                    let key = (scan.source.key(), title.id.clone());
+                    self.hints.insert(key, hint.clone());
+                }
+                match found_title(title) {
+                    Some(title) => found.push(title),
+                    None => unread += 1,
+                }
+            }
+            let complete = scan.state.is_complete() && unread == 0;
+            if let Err(error) = self.store.apply_titles(scan.source, &found, complete, now) {
+                result = Err(error.into());
+            }
+            self.sources.push(SourceRow {
+                source: scan.source.key(),
+                state: match scan.state {
+                    SourceState::Missing => "missing",
+                    SourceState::Unreadable => "unreadable",
+                    _ if unread > 0 => "partial",
+                    _ => "ready",
+                },
+                found: found.len(),
+                unread,
+            });
+        }
+        self.load_games()?;
+        result
+    }
+
+    /// Where to look for the file of a detected game, and the program its
+    /// store starts, relative to that folder.
+    pub fn folder_of(&self, game: GameId) -> Result<(PathBuf, Option<String>), GameError> {
+        let games = self.store.games()?;
+        let title = games
+            .into_iter()
+            .find(|known| known.id == game)
+            .and_then(|known| known.title)
+            .ok_or(StoreError::UnknownGame)?;
+        let hint = self.hints.get(&(title.source.key(), title.id)).cloned();
+        Ok((PathBuf::from(title.folder), hint))
     }
 
     /// The game was moved, or the wrong file was chosen. Its name and its
@@ -340,13 +442,31 @@ impl Tracker {
             .into_iter()
             .map(|game| {
                 let total = report.by_game.get(&game.id).copied().unwrap_or_default();
+                let title = game.title.as_ref();
+                let state = match title {
+                    Some(title) if !title.installed => GameState::Uninstalled,
+                    Some(_) if self.rules.shared.contains(&game.id) => GameState::Shared,
+                    Some(title) if title.file.is_none() && game.path.is_empty() => {
+                        GameState::Confirm
+                    }
+                    _ => GameState::Ready,
+                };
+                let path = match title {
+                    Some(title) if game.path.is_empty() => {
+                        title.file.clone().unwrap_or_else(|| title.folder.clone())
+                    }
+                    _ => game.path,
+                };
                 GameRow {
                     id: game.id,
                     name: game.name,
-                    path: game.path,
+                    path,
                     ignored: game.ignored,
                     total_ms: total.duration_ms,
                     sessions: total.sessions,
+                    source: title.map(|title| title.source.key()),
+                    source_id: title.map(|title| title.id.clone()),
+                    state,
                 }
             })
             .collect();
@@ -362,6 +482,8 @@ impl Tracker {
             denied_utc_ms: self.denied_utc_ms,
             total_ms: report.total_ms,
             games,
+            sources: self.sources.clone(),
+            detecting: self.detecting,
             recent,
         })
     }
@@ -430,7 +552,7 @@ impl Tracker {
     }
 
     fn load_games(&mut self) -> Result<(), StoreError> {
-        self.rules = self.store.rules()?;
+        self.rules = Rules::build(&self.store.claims()?);
         self.names = self
             .store
             .games()?
@@ -443,6 +565,40 @@ impl Tracker {
     fn name(&self, game: GameId) -> String {
         self.names.get(&game).cloned().unwrap_or_default()
     }
+}
+
+/// Applies the rules to one title. `None` if its folder just disappeared.
+fn found_title(title: &Title) -> Option<FoundTitle> {
+    let folder_keys = keys_for(&title.folder).ok()?;
+    let (file, file_keys, known, programs) = match &title.files {
+        Files::Known(files) => {
+            let keys = files.iter().filter_map(|file| keys_for(file).ok());
+            let first = files.first()?.to_string_lossy().into_owned();
+            (Some(first), keys.flatten().collect(), true, Vec::new())
+        }
+        Files::Folder(listing) => {
+            let programs = listing.files.iter().map(|file| file.path.clone()).collect();
+            match decide(listing, title.hint.as_deref()) {
+                Decision::Ask(_) => (None, Vec::new(), false, programs),
+                Decision::Game(file) => {
+                    let relative = file.to_lowercase();
+                    let keys = folder_keys.iter().map(|key| format!("{key}\\{relative}"));
+                    let shown = title.folder.join(&file).to_string_lossy().into_owned();
+                    (Some(shown), keys.collect(), false, programs)
+                }
+            }
+        }
+    };
+    Some(FoundTitle {
+        id: title.id.clone(),
+        name: title.name.clone(),
+        folder: title.folder.to_string_lossy().into_owned(),
+        folder_key: folder_keys.into_iter().next()?,
+        file,
+        file_keys,
+        known,
+        programs,
+    })
 }
 
 fn keys_of_exe(path: &Path) -> Result<Vec<String>, GameError> {
@@ -468,6 +624,7 @@ mod tests {
 
     use super::*;
     use crate::observe::ProcessId;
+    use crate::sources::{Places, scan_all};
 
     /// The simulated computer, shared by the clock, the observer and the test.
     #[derive(Clone)]
@@ -555,6 +712,10 @@ mod tests {
             let moment = &mut self.computer.0.lock().unwrap().now;
             moment.mono_ms += seconds * 1_000;
             moment.utc_ms += seconds as i64 * 1_000;
+        }
+
+        fn add(&mut self, name: &str, path: &Path) -> GameId {
+            self.tracker.add_game(name, path).unwrap().game
         }
 
         /// What Windows answers when asked about the lock.
@@ -1017,7 +1178,7 @@ mod tests {
     fn a_corrected_file_keeps_the_game_and_its_hours() {
         let mut bench = Bench::new();
         let (old, new) = (bench.exe(r"Old\game.exe"), bench.exe(r"New\game.exe"));
-        let game = bench.tracker.add_game("Game", &old).unwrap();
+        let game = bench.add("Game", &old);
         bench.show(Some(&old), 60);
         bench.tracker.change_file(game, &new).unwrap();
         assert!(!bench.tracker.overview(&Utc).unwrap().recent[0].open);
@@ -1038,7 +1199,7 @@ mod tests {
     fn an_observation_through_the_old_file_does_not_count() {
         let mut bench = Bench::new();
         let (old, new) = (bench.exe(r"Old\game.exe"), bench.exe(r"New\game.exe"));
-        let game = bench.tracker.add_game("Game", &old).unwrap();
+        let game = bench.add("Game", &old);
         bench.show(Some(&old), 2);
         bench.tracker.change_file(game, &new).unwrap();
         bench.show(Some(&new), 2);
@@ -1049,8 +1210,8 @@ mod tests {
     fn a_file_of_another_game_is_refused_and_nothing_changes() {
         let mut bench = Bench::new();
         let (a, b) = (bench.exe("a.exe"), bench.exe("b.exe"));
-        let game = bench.tracker.add_game("A", &a).unwrap();
-        let other = bench.tracker.add_game("B", &b).unwrap();
+        let game = bench.add("A", &a);
+        let other = bench.add("B", &b);
         bench.show(Some(&a), 30);
         let mut refused = |path: &Path| {
             let error = bench.tracker.change_file(game, path).unwrap_err();
@@ -1078,7 +1239,7 @@ mod tests {
     fn choosing_the_same_file_keeps_the_session() {
         let mut bench = Bench::new();
         let file = bench.exe("game.exe");
-        let game = bench.tracker.add_game("Game", &file).unwrap();
+        let game = bench.add("Game", &file);
         bench.show(Some(&file), 30);
         bench.tracker.change_file(game, &file).unwrap();
         bench.show(Some(&file), 30);
@@ -1091,7 +1252,7 @@ mod tests {
     fn an_ignored_game_stops_counting_and_can_be_restored() {
         let mut bench = Bench::new();
         let (file, other) = (bench.exe("game.exe"), bench.exe("other.exe"));
-        let game = bench.tracker.add_game("Game", &file).unwrap();
+        let game = bench.add("Game", &file);
         bench.tracker.add_game("Other", &other).unwrap();
         bench.show(Some(&file), 60);
         bench.tracker.set_ignored(game, true).unwrap();
@@ -1125,5 +1286,314 @@ mod tests {
         assert!(bench.tracker.change_file(9, &file).is_err());
         // The refused change left no rule behind.
         bench.tracker.add_game("Game", &file).unwrap();
+    }
+
+    /// Invented stores in the folder of the bench.
+    impl Bench {
+        fn steam(&self) -> PathBuf {
+            let steam = self.folder.path().join("Steam");
+            let list = steam.join(r"steamapps\libraryfolders.vdf");
+            if !list.exists() {
+                std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+                std::fs::write(list, "\"libraryfolders\" { }").unwrap();
+            }
+            steam
+        }
+
+        fn manifest(&self, id: u32) -> PathBuf {
+            let name = format!(r"steamapps\appmanifest_{id}.acf");
+            self.steam().join(name)
+        }
+
+        fn install(&self, id: u32, name: &str, folder: &str, files: &[&str]) -> Vec<PathBuf> {
+            let text = format!(
+                "\"AppState\" {{ \"appid\" \"{id}\" \"name\" \"{name}\" \"StateFlags\" \"4\" \"installdir\" \"{folder}\" }}"
+            );
+            std::fs::write(self.manifest(id), text).unwrap();
+            let files = files.iter();
+            files
+                .map(|file| self.exe(&format!(r"Steam\steamapps\common\{folder}\{file}")))
+                .collect()
+        }
+
+        fn refresh(&mut self) {
+            self.steam();
+            let scans = scan_all(&Places::under(self.folder.path()));
+            self.tracker.apply_scans(&scans).unwrap();
+        }
+
+        fn games(&self) -> Vec<GameRow> {
+            self.tracker.overview(&Utc).unwrap().games
+        }
+    }
+
+    #[test]
+    fn a_detected_game_counts_and_detecting_it_does_not() {
+        let mut bench = Bench::new();
+        let game = bench.install(10, "Étoile", "Etoile", &["Etoile.exe", "Launcher.exe"]);
+        bench.refresh();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!((overview.total_ms, overview.recent.len()), (0, 0));
+        assert_eq!(overview.games[0].state, GameState::Ready);
+        assert_eq!(overview.games[0].source, Some("steam"));
+        assert_eq!(overview.games[0].source_id.as_deref(), Some("10"));
+
+        // Its launcher and the store itself, in front for ten minutes.
+        bench.show(Some(&game[1]), 600);
+        let store = bench.steam().join("steam.exe");
+        bench.show(Some(&store), 600);
+        assert!(bench.tracker.overview(&Utc).unwrap().recent.is_empty());
+
+        bench.show(Some(&game[0]), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn a_refresh_changes_nothing_for_a_game_in_progress() {
+        let mut bench = Bench::new();
+        let game = bench.install(10, "Étoile", "Etoile", &["Etoile.exe"]);
+        bench.refresh();
+        let before = bench.games()[0].id;
+        for _ in 0..10 {
+            bench.show(Some(&game[0]), 20);
+            bench.refresh();
+        }
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![200], false));
+        assert_eq!(bench.games().len(), 1);
+        assert_eq!(bench.games()[0].id, before);
+    }
+
+    #[test]
+    fn a_game_associated_by_hand_then_detected_is_one_game() {
+        let mut bench = Bench::new();
+        // The store would have asked: two programs are plausible.
+        let files = bench.install(
+            10,
+            "Étoile & Épée",
+            "Etoile",
+            &["etoile.exe", "etoile_gl.exe"],
+        );
+        let game = bench.add("Mon étoile", &files[1]);
+        bench.show(Some(&files[1]), 60);
+        for _ in 0..3 {
+            bench.refresh();
+            bench.show(Some(&files[1]), 60);
+            bench.restart();
+        }
+        let games = bench.games();
+        let [row] = &games[..] else {
+            panic!("one game expected: {games:?}");
+        };
+        assert_eq!((row.id, row.name.as_str()), (game, "Mon étoile"));
+        assert_eq!((row.source, row.state), (Some("steam"), GameState::Ready));
+        assert_eq!(row.path, files[1].to_string_lossy());
+        assert!(row.total_ms >= 200_000);
+        // The other program does not count: the player chose.
+        let total = bench.total();
+        bench.show(Some(&files[0]), 60);
+        assert_eq!(bench.total(), total);
+    }
+
+    #[test]
+    fn a_question_is_answered_once() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Etoile", &["a.exe", "b.exe"]);
+        bench.refresh();
+        assert_eq!(bench.games()[0].state, GameState::Confirm);
+        bench.show(Some(&files[0]), 60);
+        bench.show(Some(&files[1]), 60);
+        assert!(bench.sessions().0.is_empty());
+
+        let game = bench.games()[0].id;
+        bench.tracker.change_file(game, &files[1]).unwrap();
+        bench.refresh();
+        bench.restart();
+        bench.refresh();
+        assert_eq!(bench.games()[0].state, GameState::Ready);
+        bench.show(Some(&files[1]), 60);
+        bench.show(Some(&files[0]), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn an_ignored_game_stays_ignored() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Etoile", &["a.exe"]);
+        bench.refresh();
+        let game = bench.games()[0].id;
+        bench.show(Some(&files[0]), 60);
+        bench.tracker.set_ignored(game, true).unwrap();
+        for _ in 0..3 {
+            bench.refresh();
+            bench.show(Some(&files[0]), 60);
+            bench.restart();
+        }
+        assert_eq!(bench.games().len(), 1);
+        assert!(bench.games()[0].ignored);
+        assert_eq!(bench.total(), 60);
+        // By hand, it is refused with the reason, as for any ignored game.
+        let error = bench.tracker.add_game("Autre", &files[0]).unwrap_err();
+        assert!(error.to_string().contains("que tu ignores"));
+        bench.tracker.set_ignored(game, false).unwrap();
+        bench.show(Some(&files[0]), 60);
+        assert!(bench.total() > 60);
+    }
+
+    #[test]
+    fn an_uninstalled_game_keeps_its_hours_and_comes_back() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Etoile", &["a.exe"]);
+        bench.refresh();
+        let game = bench.games()[0].id;
+        bench.show(Some(&files[0]), 60);
+        bench.show(None, 200);
+        std::fs::remove_file(bench.manifest(10)).unwrap();
+        bench.refresh();
+        let row = &bench.games()[0];
+        assert_eq!((row.id, row.state), (game, GameState::Uninstalled));
+        assert_eq!((row.total_ms, row.sessions), (60_000, 1));
+
+        bench.install(10, "Étoile, nouveau nom", "Etoile", &["a.exe"]);
+        bench.refresh();
+        bench.show(Some(&files[0]), 60);
+        bench.tracker.stop();
+        let row = &bench.games()[0];
+        assert_eq!((row.id, row.name.as_str()), (game, "Étoile"));
+        assert_eq!((row.total_ms, row.sessions), (120_000, 2));
+        assert_eq!(bench.games().len(), 1);
+    }
+
+    #[test]
+    fn a_damaged_file_does_not_uninstall_anything() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Etoile", &["a.exe"]);
+        bench.install(20, "Lune", "Lune", &["b.exe"]);
+        bench.refresh();
+        // Steam is writing this file at that moment.
+        std::fs::write(bench.manifest(10), "\"AppState\" { \"app").unwrap();
+        bench.refresh();
+        bench.restart();
+        bench.refresh();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert!(
+            overview
+                .games
+                .iter()
+                .all(|game| game.state == GameState::Ready)
+        );
+        let steam = &overview.sources[0];
+        assert_eq!((steam.state, steam.found, steam.unread), ("partial", 1, 1));
+        bench.show(Some(&files[0]), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn a_file_added_by_hand_answers_for_the_detected_game() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Etoile", &["a.exe", "b.exe", "Launcher.exe"]);
+        bench.refresh();
+        let game = bench.games()[0].id;
+        // Even a file that is never counted by itself.
+        let added = bench.tracker.add_game("Mon étoile", &files[2]).unwrap();
+        assert_eq!(
+            added,
+            Added {
+                game,
+                detected: true
+            }
+        );
+        bench.show(Some(&files[2]), 60);
+        assert_eq!(bench.games()[0].name, "Mon étoile");
+        // Already answered: another file is another game.
+        let added = bench.tracker.add_game("Éditeur", &files[0]).unwrap();
+        assert!(!added.detected && added.game != game);
+        bench.refresh();
+        assert_eq!(bench.games().len(), 2);
+        assert_eq!(bench.total(), 58);
+    }
+
+    #[test]
+    fn two_titles_in_one_folder_wait_for_an_answer() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Commun", &["a.exe"]);
+        bench.install(20, "Lune", "Commun", &["a.exe"]);
+        bench.refresh();
+        assert!(
+            bench
+                .games()
+                .iter()
+                .all(|game| game.state == GameState::Shared)
+        );
+        bench.show(Some(&files[0]), 60);
+        assert!(bench.sessions().0.is_empty());
+        let error = bench.tracker.add_game("Autre", &files[0]).unwrap_err();
+        assert!(error.to_string().contains("plusieurs jeux"));
+
+        let moon = bench.games()[0].id;
+        bench.tracker.change_file(moon, &files[0]).unwrap();
+        bench.show(Some(&files[0]), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60], false));
+        assert_eq!(
+            bench
+                .games()
+                .iter()
+                .find(|g| g.id == moon)
+                .unwrap()
+                .total_ms,
+            60_000
+        );
+    }
+
+    #[test]
+    fn a_game_moved_by_its_store_keeps_the_answer() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Avant", &["a.exe", r"Bin\B.exe"]);
+        bench.refresh();
+        let game = bench.games()[0].id;
+        bench.tracker.change_file(game, &files[1]).unwrap();
+        std::fs::remove_dir_all(files[0].parent().unwrap()).unwrap();
+        let moved = bench.install(10, "Étoile", "Après", &["a.exe", r"Bin\B.exe"]);
+        bench.refresh();
+        assert_eq!(bench.games()[0].path, moved[1].to_string_lossy());
+        bench.show(Some(&moved[1]), 60);
+        bench.show(Some(&moved[0]), 4);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn a_file_that_already_counts_for_a_detected_game_is_refused_to_another() {
+        let mut bench = Bench::new();
+        let files = bench.install(10, "Étoile", "Etoile", &["a.exe"]);
+        let own = bench.exe("own.exe");
+        bench.refresh();
+        let other = bench.add("Autre", &own);
+        let error = bench.tracker.change_file(other, &files[0]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Ce fichier est déjà associé à « Étoile »."
+        );
+    }
+
+    #[test]
+    fn world_of_warcraft_counts_in_every_flavour_even_after_a_choice() {
+        let mut bench = Bench::new();
+        let retail = bench.exe(r"Programs\World of Warcraft\_retail_\Wow.exe");
+        let classic = bench.exe(r"Programs\World of Warcraft\_classic_\WowClassic.exe");
+        let elsewhere = bench.exe(r"Copie\Wow.exe");
+        bench.refresh();
+        bench.add("WoW", &retail);
+        bench.refresh();
+        bench.show(Some(&retail), 60);
+        bench.show(Some(&classic), 60);
+        bench.show(Some(&elsewhere), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.games().len(), 1);
+        assert_eq!(bench.total(), 120);
     }
 }

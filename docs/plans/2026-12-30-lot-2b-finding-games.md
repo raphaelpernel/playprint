@@ -23,7 +23,7 @@
 
 Order at each observation (`Rules::find`): files of ignored games, files the player chose, known executables (Battle.net), files decided in a game's folder. Anything else counts nothing.
 
-A title whose file the player chose uses that file only. Otherwise, at each refresh, the `.exe` files of its folder are listed (8 levels, 50 000 entries at most, links not followed), then:
+A title whose file the player chose uses that file only. Otherwise, at each refresh, the `.exe` files of its folder are listed (16 levels, 50 000 entries at most, links not followed), then:
 
 1. **Never a game:** stores, launchers, updaters, installers, crash reporters, anti-cheat, helpers, by file name; anything in a redistributable, installer or anti-cheat folder; anything inside `X_Data` when `X.exe` is beside it (Unity).
 2. **Tools** (server, editor, settings, benchmark, Java runtime...) are dropped only if another file remains.

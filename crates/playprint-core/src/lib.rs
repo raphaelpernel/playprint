@@ -3,8 +3,11 @@
 pub mod engine;
 pub mod observe;
 pub mod path;
+#[cfg(windows)]
+mod registry;
 pub mod report;
 pub mod rules;
+pub mod sources;
 pub mod store;
 pub mod tracker;
 #[cfg(windows)]
