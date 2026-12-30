@@ -114,7 +114,7 @@ World of Warcraft: `Wow*.exe` client names, directly in a `_flavour_` folder, it
 
 ### Task 7: Screen
 
-**Files:** Create `src/AddOpenGame.tsx`, `src/Sources.tsx`, `src/ChooseFile.tsx`, `src/games.ts` + test. Modify `Games.tsx`, `App.tsx`, `AddGame.tsx`, `api.ts`, `styles.css`.
+**Files:** Create `src/AddOpenGame.tsx`, `src/Sources.tsx`, `src/ChooseFile.tsx`, `src/gameText.ts` + test. Modify `Games.tsx`, `App.tsx`, `AddGame.tsx`, `api.ts`, `styles.css`.
 
 - [ ] "Actualiser" with the state of each source in words; games to confirm first, with their question; source and state of each game; list of open windows with name and confirmation. `npm run check`; commit.
 

@@ -66,6 +66,9 @@ $release = (Resolve-Path "$PSScriptRoot\..\target\release").Path
 $app = "$release\playprint-test.exe"
 $game = "$release\playprint-test-window.exe"
 $data = "$env:LOCALAPPDATA\fr.playprint.desktop.test"
+# Invented stores, empty unless a script fills them: the real libraries of this
+# PC never enter a validation. Only the test identity reads this variable.
+$stores = $null
 $windowClass = 'Tauri Window'
 $failures = 0
 $automation = [System.Windows.Automation.AutomationElement]
@@ -106,6 +109,7 @@ function Invoke-Page([string]$expression) {
 function Get-Overview { Invoke-Page "window.__TAURI_INTERNALS__.invoke('overview')" }
 function Start-App {
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+  $env:PLAYPRINT_TEST_STORES = $script:stores
   $process = Start-Process $app -PassThru
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
   $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) }
@@ -168,6 +172,9 @@ function Initialize-Test {
   if (Get-Process playprint-test -ErrorAction SilentlyContinue) { throw 'Playprint Test is already running.' }
   New-Item -ItemType Directory -Force $Out | Out-Null
   $script:Out = (Resolve-Path $Out).Path
+  $script:stores = "$($script:Out)\magasins"
+  if (Test-Path $script:stores) { Remove-Item -Recurse -Force $script:stores }
+  New-Item -ItemType Directory $script:stores | Out-Null
   Remove-TestData
 }
 function Remove-TestData {

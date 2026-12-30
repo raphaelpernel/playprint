@@ -1,8 +1,18 @@
 import { useState, type FormEvent } from "react";
-import { addGame, chooseExe } from "./api";
+import {
+  addGame,
+  chooseExe,
+  readOpenWindows,
+  type Game,
+  type OpenWindows,
+} from "./api";
+import { FileList } from "./FileList";
 import { nameFromPath } from "./format";
+import { proposeName } from "./gameText";
 
-export function AddGame() {
+export function AddGame({ games }: { games: Game[] }) {
+  /** Only while the player chooses: it is forgotten right after. */
+  const [open, setOpen] = useState<OpenWindows>();
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -10,6 +20,7 @@ export function AddGame() {
   const [added, setAdded] = useState("");
 
   async function run(action: () => Promise<void>) {
+    if (busy) return;
     setBusy(true);
     setError("");
     setAdded("");
@@ -22,22 +33,44 @@ export function AddGame() {
     }
   }
 
-  const choose = () =>
+  const clear = () => {
+    setOpen(undefined);
+    setPath("");
+    setName("");
+  };
+
+  const chooseFile = () =>
     run(async () => {
       const chosen = await chooseExe();
-      if (chosen) {
-        setPath(chosen);
-        setName(nameFromPath(chosen));
-      }
+      if (!chosen) return;
+      setOpen(undefined);
+      setPath(chosen);
+      setName(nameFromPath(chosen));
     });
+
+  const listWindows = () =>
+    run(async () => {
+      clear();
+      setOpen(await readOpenWindows());
+    });
+
+  const chooseWindow = (chosen: string) => {
+    const window = open?.windows.find((window) => window.path === chosen);
+    if (!window) return;
+    setPath(chosen);
+    setName(proposeName(window, games));
+  };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     void run(async () => {
-      await addGame(name, path);
-      setAdded(name.trim());
-      setPath("");
-      setName("");
+      const detected = await addGame(name, path);
+      setAdded(
+        detected
+          ? `${name.trim()} était déjà détecté : ce fichier est maintenant le sien.`
+          : `${name.trim()} est ajouté.`,
+      );
+      clear();
     });
   };
 
@@ -45,9 +78,55 @@ export function AddGame() {
     <section aria-labelledby="add">
       <h2 id="add">Ajouter un jeu</h2>
       <form onSubmit={submit}>
-        <button type="button" onClick={() => void choose()} disabled={busy}>
-          Choisir un fichier .exe
-        </button>
+        <div className="actions">
+          <button
+            type="button"
+            id="add-open"
+            aria-expanded={open !== undefined}
+            onClick={() => void listWindows()}
+          >
+            Ajouter un jeu ouvert
+          </button>
+          <button type="button" id="add-file" onClick={() => void chooseFile()}>
+            Choisir un fichier .exe
+          </button>
+          {(open || path) && (
+            <button type="button" onClick={clear}>
+              Annuler
+            </button>
+          )}
+        </div>
+        {open && (
+          <>
+            {open.windows.length > 0 ? (
+              <FileList
+                legend="Quelle fenêtre est ton jeu ?"
+                name="window"
+                choices={open.windows.map((window) => ({
+                  value: window.path,
+                  title: window.helper
+                    ? `${window.title} (lanceur ou boutique)`
+                    : window.title,
+                  detail: window.path,
+                }))}
+                chosen={path}
+                onChoose={chooseWindow}
+              />
+            ) : (
+              <p className="after">
+                Aucune fenêtre à proposer. Lance ton jeu, reviens ici, puis
+                réessaie.
+              </p>
+            )}
+            {open.refused > 0 && (
+              <p className="after">
+                Windows refuse d’identifier {open.refused}{" "}
+                {open.refused > 1 ? "fenêtres" : "fenêtre"}. Si ton jeu manque,
+                utilise « Choisir un fichier .exe ».
+              </p>
+            )}
+          </>
+        )}
         {path && (
           <>
             <p className="path">{path}</p>
@@ -72,7 +151,7 @@ export function AddGame() {
           {error}
         </p>
         <p className="done" role="status">
-          {added && `${added} est ajouté.`}
+          {added}
         </p>
       </form>
     </section>

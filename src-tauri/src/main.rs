@@ -2,12 +2,14 @@
 
 mod clipboard;
 mod commands;
+mod detection;
 mod tracking;
 mod tray;
 mod window;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
+use crate::detection::Detection;
 use crate::tracking::Tracking;
 
 fn main() {
@@ -23,6 +25,10 @@ fn main() {
             commands::change_file,
             commands::set_ignored,
             commands::set_paused,
+            commands::refresh_games,
+            commands::game_files,
+            commands::choose_game_file,
+            commands::open_windows,
             commands::copy_test_image
         ])
         .on_window_event(|window, event| {
@@ -37,6 +43,8 @@ fn main() {
             window::prepare(app.handle())?;
             let tray = tray::create(app.handle())?;
             tracking::start(app.handle().clone(), tray);
+            app.manage(Detection::default());
+            detection::start(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

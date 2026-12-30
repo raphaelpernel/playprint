@@ -10,6 +10,7 @@ import { CopyTestImage } from "./CopyTestImage";
 import { formatDateTime, formatDuration, formatTime } from "./format";
 import { Games } from "./Games";
 import { PauseButton } from "./PauseButton";
+import { Sources } from "./Sources";
 import { statusDetail, statusTitle } from "./status";
 
 export function App() {
@@ -47,11 +48,14 @@ export function App() {
           <strong>Jeu non identifiable.</strong> À{" "}
           {formatTime(overview.deniedUtcMs)}, Windows a refusé d’indiquer quel
           programme était au premier plan. Si c’était un jeu, ce temps n’est pas
-          compté : vérifie son fichier dans « Jeux associés », avec « Modifier
-          le fichier ». Un jeu protégé peut rester incompatible.
+          compté : vérifie son fichier dans « Mes jeux », avec « Modifier le
+          fichier ». Un jeu protégé peut rester incompatible.
         </p>
       )}
-      <AddGame />
+      {overview && (
+        <Sources sources={overview.sources} detecting={overview.detecting} />
+      )}
+      <AddGame games={overview?.games ?? []} />
       {overview && <Games games={overview.games} />}
       {overview && <Sessions recent={overview.recent} />}
       <CopyTestImage />
@@ -73,7 +77,7 @@ function Sessions({ recent }: { recent: Overview["recent"] }) {
     <section aria-labelledby="sessions">
       <h2 id="sessions">Sessions récentes</h2>
       {recent.length === 0 ? (
-        <p>Lance un jeu associé pour voir ta première session.</p>
+        <p>Lance un de tes jeux pour voir ta première session.</p>
       ) : (
         <ul>
           {recent.map((session) => (

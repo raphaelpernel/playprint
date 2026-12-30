@@ -23,7 +23,7 @@ try {
   Check 'Playprint is not elevated' (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators'))
 
   # Association through the real Windows file picker.
-  [void](Invoke-Page "document.querySelector('form button').click()")
+  [void](Invoke-Page "document.querySelector('#add-file').click()")
   Submit-FilePicker $game
   [void](Wait-For { Invoke-Page "document.querySelector('#name') !== null" })
   [void](Invoke-Page "(() => { const f = document.querySelector('#name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(f, 'Jeu de test'); f.dispatchEvent(new Event('input', { bubbles: true })); })()")

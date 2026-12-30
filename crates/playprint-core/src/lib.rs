@@ -2,6 +2,8 @@
 
 pub mod engine;
 pub mod observe;
+#[cfg(windows)]
+pub mod open_windows;
 pub mod path;
 #[cfg(windows)]
 mod registry;

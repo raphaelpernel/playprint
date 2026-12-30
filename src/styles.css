@@ -86,6 +86,67 @@ small {
   gap: 8px;
 }
 
+.after,
+.question,
+.choices {
+  margin-top: 12px;
+}
+
+.question {
+  flex-basis: 100%;
+}
+
+.question > * + * {
+  margin-top: 8px;
+}
+
+.lines li {
+  display: block;
+}
+
+.choices {
+  min-width: 0;
+  margin-inline: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.choices .scroll {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.choices label {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px;
+  cursor: pointer;
+}
+
+.choices label:hover {
+  background: #f3f5f7;
+}
+
+.choices input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+}
+
+.choices input:focus-visible {
+  outline-offset: 0;
+}
+
+button[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .notice {
   margin-top: 12px;
 }

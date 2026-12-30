@@ -2,7 +2,7 @@
 //!
 //! Only four facts are read: which process owns the foreground window, its
 //! executable path, whether it still runs, and whether the session is locked.
-//! Window titles are never read.
+//! No window title is read here, see `open_windows`.
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, STILL_ACTIVE,
@@ -86,7 +86,7 @@ fn session_flags() -> Option<i32> {
     flags
 }
 
-fn identify(pid: u32) -> Foreground {
+pub(crate) fn identify(pid: u32) -> Foreground {
     let read = || -> windows::core::Result<Foreground> {
         let process = Process::open(pid)?;
         Ok(Foreground::Process {
