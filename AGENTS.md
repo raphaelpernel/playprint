@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 part A (shell, light and dark themes, overview) and the covers engine, not connected to the app yet: the page shows initials. The games are still on the plain screen of the first lots.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 part C (shell, light and dark themes, overview, games, page of a game, covers). First launch and settings come next.
 
 ## Stack
 
@@ -10,7 +10,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 - Main folders:
   - `crates/playprint-core`: tracking engine, store, totals, Windows observation and game covers (`covers/`). No window, no Tauri.
   - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
-  - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `styles`, and `preview` (invented data, never built).
+  - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `games`, `game` (page of one), `ui` (dialog, menu, select), `styles`, and `preview` (invented data, never built).
   - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
   - `scripts`: real Windows validations.
 
@@ -34,7 +34,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 ## How to see the result
 
-- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
+- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. The page of a game is `screen=game&game=2` (its place in the list of the state), and `file=slow`, `unreachable`, `missing` or `used` is what choosing a file gives. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
 - The real window is only needed for what a browser cannot show (snap layouts, edges, notification icon, first paint): `docs/lot-3a-verification.md`.
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
 - Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`. Never start one of these scripts while the owner is playing, even after minutes without input: check that no game is running first.
@@ -62,7 +62,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 ### Privacy and safety
 
 - Local data only: no account, server, telemetry or remote collection. The app works offline once installed.
-- The only network requests allowed fetch a cover from Steam (`covers/online.rs`), and only when the player has allowed downloading and has confirmed that game; both default to no. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
+- The only network requests allowed fetch a cover from Steam (`covers/online.rs`), and only when downloading is allowed (a preference, on by default) and the player has confirmed that game: file chosen by hand, or a session that counts. A detected game is not confirmed. The engine itself defaults both to no (`Consent`): the shell gives them. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
 - Game images are never committed: tests make their own.
 - The app publishes nothing, to Discord or anywhere else. The player shares images themselves.
 - No injection into games, no driver, no memory reading, no screen capture, no keyboard or mouse input collection. Never bypass game protection.
@@ -78,6 +78,9 @@ Install the tools listed in `README.md`, then `npm ci`.
 - One single calculation feeds every total: overview, Rewind and export. It is `report_between` in `report.rs`; `stats.rs` cuts it into the figures of a period. `src/preview/history.ts` only imitates its shape.
 - Colours only come from the roles in `src/styles/tokens.css`, light and dark on the same line. `src/contrast.test.ts` checks every pair: add a pair there with every new use.
 - Values that exist twice must change together: `--canvas` and `src-tauri/src/window.rs`; the size of the window buttons in `shell.css` and `src-tauri/src/snap.rs`.
+- What is written on a picture is on a solid colour or on a veil of `tokens.css` (`--veil-*`), computed against white and black in `src/contrast.test.ts`.
+- Covers are cropped from their top edge, so that a printed title is whole or out of sight. Only `Cover.tsx` shows a picture, and it falls back to the initials.
+- The timer comes from Rust (`session-time`, each second, only while the window is seen) and is what stopping now would save (`live_at`). The page never counts.
 - Icons come from Appica, imported one by one in `src/icons.tsx`: filled for what is selected or running, outline elsewhere.
 
 ### Data and reporting
@@ -100,6 +103,8 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Specs go in `docs/specs`, plans in `docs/plans`.
 - Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`. Reasons not to observe (pause, lock, sleep) live in `tracker.rs`.
 - Which file stands for which game is decided in `rules.rs` only, ignored games first. The readers in `sources/` only say what is installed, each on its own.
-- Covers are not connected to the app yet. `Covers::fetch` may wait for the network: call it from a thread of its own, never from the tracking thread. The rules are at the top of `covers/mod.rs`.
+- `src-tauri/src/covers.rs` owns the covers engine on a thread of its own, never the tracking one: `Covers::fetch` may wait for the network. The page gets pictures from `cover:` addresses (`<game>-<cover or wide>-<version>`), never a path. The rules are at the top of `covers/mod.rs`.
+- A file the player chooses is checked in `chosen.rs`, outside the tracking thread, with a time limit. `add_game` and `change_file` only take a checked `GameFile`.
+- The history of a game is `history.rs`. Deleting a session is `Store::delete_session`, one transaction, never the running one.
 - A detected title and its game record are linked in `store.rs` (`apply_titles`): a refresh never renames, duplicates, resets or un-ignores a game.
 - Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db` and `lot-2a.db` were created by the code of those lots: never regenerate them.

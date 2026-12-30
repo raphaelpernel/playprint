@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use chrono::Local;
+use playprint_core::chosen::{Checks, GameFile};
 use playprint_core::engine::GameId;
+use playprint_core::history::{History, Span};
 use playprint_core::open_windows::{self, OpenWindows};
 use playprint_core::rules::{Decision, decide};
 use playprint_core::sources::folder;
@@ -14,6 +16,7 @@ use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, State};
 
 use crate::clipboard;
+use crate::covers::{self, Gallery, Row};
 use crate::detection;
 use crate::tracking::{self, Tracking};
 use crate::window;
@@ -45,17 +48,31 @@ pub fn set_theme(
     Ok(())
 }
 
+/// Asks the drive outside the tracker: it may never answer.
+fn checked(checks: &Checks, path: &Path) -> Result<GameFile, String> {
+    checks.game_file(path).map_err(|error| error.to_string())
+}
+
+/// Tells about a file as soon as it is chosen, before its game has a name.
+#[tauri::command(async)]
+pub fn check_file(checks: State<'_, Checks>, path: String) -> Result<(), String> {
+    checked(&checks, Path::new(&path)).map(|_| ())
+}
+
 #[tauri::command(async)]
 pub fn add_game(
     app: AppHandle,
     tracking: State<'_, Tracking>,
+    checks: State<'_, Checks>,
     name: String,
     path: String,
 ) -> Result<bool, String> {
+    let file = checked(&checks, Path::new(&path))?;
     let added = tracking
-        .with(|tracker| tracker.add_game(&name, Path::new(&path)))?
+        .with(|tracker| tracker.add_game(&name, &file))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
+    covers::wake(&app);
     // True if the file answers for a game that was already detected.
     Ok(added.detected)
 }
@@ -64,11 +81,55 @@ pub fn add_game(
 pub fn change_file(
     app: AppHandle,
     tracking: State<'_, Tracking>,
+    checks: State<'_, Checks>,
     game: GameId,
     path: String,
 ) -> Result<(), String> {
+    let file = checked(&checks, Path::new(&path))?;
     tracking
-        .with(|tracker| tracker.change_file(game, Path::new(&path)))?
+        .with(|tracker| tracker.change_file(game, &file))?
+        .map_err(|error| error.to_string())?;
+    tracking::refresh(&app);
+    covers::wake(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn rename_game(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    game: GameId,
+    name: String,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.rename(game, &name))?
+        .map_err(|error| error.to_string())?;
+    tracking::refresh(&app);
+    covers::wake(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn history(
+    tracking: State<'_, Tracking>,
+    game: GameId,
+    span: Span,
+    offset: usize,
+    limit: usize,
+) -> Result<History, String> {
+    tracking
+        .with(|tracker| tracker.history(game, span, offset, limit, &Local))?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn delete_session(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    session: i64,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.delete_session(session))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
     Ok(())
@@ -85,6 +146,7 @@ pub fn set_ignored(
         .with(|tracker| tracker.set_ignored(game, ignored))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
+    covers::wake(&app);
     Ok(())
 }
 
@@ -122,16 +184,65 @@ pub fn game_files(tracking: State<'_, Tracking>, game: GameId) -> Result<Vec<Str
 pub fn choose_game_file(
     app: AppHandle,
     tracking: State<'_, Tracking>,
+    checks: State<'_, Checks>,
     game: GameId,
     file: String,
 ) -> Result<(), String> {
-    tracking
-        .with(|tracker| {
-            let (folder, _) = tracker.folder_of(game)?;
-            tracker.change_file(game, &folder.join(&file))
-        })?
+    let (folder, _) = tracking
+        .with(|tracker| tracker.folder_of(game))?
         .map_err(|error| error.to_string())?;
-    tracking::refresh(&app);
+    let path = folder.join(&file).to_string_lossy().into_owned();
+    change_file(app, tracking, checks, game, path)
+}
+
+#[tauri::command(async)]
+pub fn covers(gallery: State<'_, Gallery>) -> Vec<Row> {
+    gallery.rows()
+}
+
+#[tauri::command(async)]
+pub fn set_cover(
+    app: AppHandle,
+    gallery: State<'_, Gallery>,
+    checks: State<'_, Checks>,
+    game: GameId,
+    path: String,
+) -> Result<(), String> {
+    gallery.set(&checks, game, Path::new(&path))?;
+    window::tell_covers(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn remove_cover(
+    app: AppHandle,
+    gallery: State<'_, Gallery>,
+    game: GameId,
+) -> Result<(), String> {
+    gallery.remove(game)?;
+    window::tell_covers(&app);
+    covers::wake(&app);
+    Ok(())
+}
+
+/// For the settings screen, which comes later.
+#[tauri::command(async)]
+pub fn cover_download(tracking: State<'_, Tracking>) -> Result<bool, String> {
+    tracking
+        .with(|tracker| tracker.cover_download())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn set_cover_download(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    allowed: bool,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.set_cover_download(allowed))?
+        .map_err(|error| error.to_string())?;
+    covers::wake(&app);
     Ok(())
 }
 

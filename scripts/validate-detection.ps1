@@ -40,6 +40,12 @@ function Click([string]$selector) { [void](Invoke-Page "document.querySelector('
 function Get-Text([string]$selector) { Invoke-Page "document.querySelector('$selector')?.textContent ?? ''" }
 function Get-Game([string]$name) { (Get-Overview).games | Where-Object name -eq $name }
 function Update-Games {
+  if (-not (Invoke-Page "document.querySelector('#refresh') !== null")) {
+    if (Invoke-Page "document.querySelector('#back') !== null") { Click '#back' }
+    [void](Wait-For { Invoke-Page "document.querySelector('#stores') !== null" })
+    Click '#stores'
+    [void](Wait-For { Invoke-Page "document.querySelector('#refresh') !== null" })
+  }
   Click '#refresh'
   Start-Sleep -Milliseconds 300
   [void](Wait-For { -not (Get-Overview).detecting })
@@ -99,14 +105,16 @@ function Test-Stores {
   Hold $front 5
   Check 'Two plausible files count nothing' ((Get-Overview).recent.Count -eq 1 -and (Get-Game 'Lune rousse').state -eq 'confirm')
   $id = (Get-Game 'Lune rousse').id
-  [void](Invoke-Page "[...document.querySelectorAll('.question button')].find(b => b.ariaLabel === 'Choisir le fichier de Lune rousse').click()")
+  # The panel of the stores is still open.
+  [void](Invoke-Page "document.querySelector('.dialog-end .button')?.click()")
+  [void](Invoke-Page "[...document.querySelectorAll('.questions button')].find(b => b.ariaLabel === 'Choisir le fichier de Lune rousse').click()")
   [void](Wait-For { Invoke-Page "document.querySelectorAll('input[name=file-$id]').length === 2" })
   [void](Invoke-Page "[...document.querySelectorAll('.choices label')].find(l => l.textContent === 'lune_dx12.exe').querySelector('input').click()")
   Save-Page 'detection-question'
-  [void](Invoke-Page "[...document.querySelectorAll('.question button')].find(b => b.textContent === 'C’est ce fichier').click()")
+  [void](Invoke-Page "[...document.querySelectorAll('.dialog button')].find(b => b.textContent === 'C’est ce fichier').click()")
   [void](Wait-For { (Get-Game 'Lune rousse').state -eq 'ready' })
   Start-Sleep -Milliseconds 300
-  Check 'The keyboard focus follows the game to its new list' ((Invoke-Page 'document.activeElement.getAttribute("aria-label")') -eq 'Ignorer Lune rousse')
+  Check 'The keyboard focus is not lost with the question' (Invoke-Page "document.activeElement !== document.body")
   Hold $front 6
   Check 'Once answered, the game counts' ((Get-Overview).status.game -eq 'Lune rousse')
 
@@ -123,13 +131,13 @@ function Test-Stores {
 
   # Ignored, damaged, uninstalled: then everything read again.
   $wowId = (Get-Game 'World of Warcraft').id
-  Click "#ignore-$wowId"
+  Use-GameMenu $wowId "#ignore-$wowId"
   Write-Store 'Autre disque\steamapps\appmanifest_20.acf' '"AppState" { "app'
   Remove-Item "$stores\Steam\steamapps\appmanifest_10.acf"
   Update-Games
   $after = Get-Overview
   Check 'Refreshing un-ignores nothing and adds nothing' ($after.games.Count -eq 4 -and ($after.games | Where-Object id -eq $wowId).ignored)
-  Check 'A damaged file is told and its game stays' ($after.sources[0].state -eq 'partial' -and ($after.games | Where-Object name -eq 'Lune rousse').state -eq 'ready') (Get-Text '.lines li')
+  Check 'A damaged file is told and its game stays' ($after.sources[0].state -eq 'partial' -and ($after.games | Where-Object name -eq 'Lune rousse').state -eq 'ready') (Get-Text '.stores li')
   Check 'Epic is not affected' ($after.sources[1].state -eq 'ready' -and $after.sources[1].found -eq 1)
   Remove-Item "$stores\Autre disque\steamapps\appmanifest_20.acf"
   Update-Games
@@ -145,6 +153,8 @@ function Test-Open {
   $script:process = Start-App
   [void](Start-Game $other)
   $front = Start-Game $wanted
+  Click '#add'
+  [void](Wait-For { Invoke-Page "document.querySelector('#add-open') !== null" })
   Click '#add-open'
   [void](Wait-For { Invoke-Page "document.querySelectorAll('input[name=window]').length > 0" })
   $list = Invoke-Page "window.__TAURI_INTERNALS__.invoke('open_windows')"

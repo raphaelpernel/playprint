@@ -2514,10 +2514,12 @@ dependencies = [
  "chrono",
  "image",
  "playprint-core",
+ "serde",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
  "windows 0.101.0",
 ]
 

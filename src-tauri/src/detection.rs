@@ -7,6 +7,7 @@ use playprint_core::detection::Detection;
 use playprint_core::sources::{Places, scan_all};
 use tauri::{AppHandle, Manager};
 
+use crate::covers;
 use crate::tracking::{self, Tracking};
 
 /// Returns at once. The tracker is only held to hand over the result, so an
@@ -24,6 +25,7 @@ pub fn start(app: &AppHandle) {
                 eprintln!("The detected games were not saved ({error})");
             }
             tell(&applier, false);
+            covers::wake(&applier);
         },
     );
 }
@@ -37,9 +39,10 @@ fn tell(app: &AppHandle, detecting: bool) {
 
 /// The test identity can be given invented stores. No other one listens.
 fn places(app: &AppHandle) -> Places {
-    let invented = std::env::var_os("PLAYPRINT_TEST_STORES").map(PathBuf::from);
-    match invented {
-        Some(root) if app.config().identifier.ends_with(".test") => Places::under(&root),
-        _ => Places::of_this_pc(),
-    }
+    invented_stores(app).map_or_else(Places::of_this_pc, |root| Places::under(&root))
+}
+
+pub fn invented_stores(app: &AppHandle) -> Option<PathBuf> {
+    let root = std::env::var_os("PLAYPRINT_TEST_STORES").map(PathBuf::from);
+    root.filter(|_| app.config().identifier.ends_with(".test"))
 }

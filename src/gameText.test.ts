@@ -9,6 +9,7 @@ const game = (change: Partial<Game>): Game => ({
   ignored: false,
   totalMs: 0,
   sessions: 0,
+  lastPlayedUtcMs: null,
   source: "steam",
   sourceId: "10",
   state: "ready",
@@ -32,12 +33,12 @@ test("every state of a store has its own words", () => {
   expect(line({ state: "unsaved" })).toMatch(/pas pu être enregistrés/);
 });
 
-test("a game is told apart by words, not only by its place", () => {
-  expect(gameLine(game({}))).toBe("Steam · pas encore joué");
-  expect(gameLine(game({ sessions: 2, source: null }))).toBe(
-    "Ajouté à la main · déjà joué",
-  );
-  expect(gameLine(game({ state: "uninstalled" }))).toMatch(/plus installé/);
+test("detected and played are told apart by words, not only by their place", () => {
+  expect(gameLine(game({}))).toBe("Steam · détecté");
+  expect(gameLine(game({ source: null }))).toBe("Ajouté à la main");
+  expect(gameLine(game({ sessions: 2, source: null }))).toBe("Manuel");
+  expect(gameLine(game({ sessions: 2, source: "epic" }))).toBe("Epic");
+  expect(gameLine(game({ sessions: 2, state: "uninstalled" }))).toBe("Steam · désinstallé");
   expect(gameLine(game({ state: "shared" }))).toMatch(/à confirmer/);
 });
 

@@ -84,6 +84,22 @@
   height: 84px;
 }
 
+/* The picture ends in the colour of the card, under the title. */
+.tracking .cover[data-art="wide"]::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(transparent 45%, var(--art-panel));
+  content: "";
+}
+
+/* A cover alone is shown whole, small, beside the words. */
+.tracking .cover[data-art="cover"] {
+  inset: 12px 12px auto auto;
+  width: 46px;
+  height: 69px;
+  border-radius: 6px;
+}
+
 .tracking .cover span {
   position: absolute;
   top: 10px;
@@ -218,6 +234,7 @@
 }
 
 .cover {
+  position: relative;
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -227,6 +244,53 @@
   font-weight: 700;
   letter-spacing: -0.04em;
   user-select: none;
+}
+
+.cover:not([data-art="none"]) {
+  background: var(--art-panel);
+}
+
+/* From its top edge: a title printed there is whole, one printed at the foot is
+   entirely out of sight. The wide pictures have none. */
+.cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+  opacity: 0;
+  transition: opacity var(--quick);
+}
+
+.cover[data-art="wide"] img {
+  object-position: center;
+}
+
+.cover img.shown {
+  opacity: 1;
+}
+
+.waves {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 100%;
+  height: 128px;
+  background: var(--waves) right top / 1056px 128px no-repeat;
+}
+
+/* In a very wide window the drawing ends before the edge: it has to fade. */
+@container content (min-width: 1281px) {
+  .game .waves {
+    mask-image: linear-gradient(90deg, #000 78%, transparent);
+  }
+}
+
+@container content (min-width: 1881px) {
+  .games .waves {
+    mask-image: linear-gradient(90deg, #000 85%, transparent);
+  }
 }
 
 /* Window bar: over the content, on a background as soon as it scrolls. */

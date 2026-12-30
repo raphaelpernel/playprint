@@ -1,0 +1,482 @@
+.game {
+  /* Where the words of the header end, and with them the strong veil. */
+  --words: 520px;
+}
+
+@container content (max-width: 960px) {
+  .game {
+    --words: 420px;
+  }
+}
+
+.page.game {
+  padding-bottom: 14px;
+}
+
+.game h1:focus,
+.game h2:focus {
+  outline: none;
+}
+
+.art {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 372px;
+  overflow: hidden;
+}
+
+.art[data-live] {
+  height: 424px;
+}
+
+.art > .cover[data-art="wide"] {
+  position: absolute;
+  inset: 0;
+}
+
+.art .cover[data-art="wide"] img {
+  object-position: 50% 25%;
+}
+
+/* Without a wide picture, the cover is shown whole, beside the words. */
+.art > .cover:not([data-art="wide"]) {
+  position: absolute;
+  top: 51px;
+  right: 108px;
+  width: 186px;
+  height: 279px;
+  border-radius: 12px;
+  font-size: 60px;
+}
+
+/* 3:4 or 2:3: the frame of the initials never shows around a picture. */
+.art > .cover[data-art="cover"] {
+  width: auto;
+  background: none;
+}
+
+.art > .cover[data-art="cover"] img {
+  position: static;
+  width: auto;
+  height: 279px;
+  border-radius: inherit;
+}
+
+/* Three jobs: the words on the left, the buttons of the window at the top, and
+   the end of the picture at the bottom. */
+.art > .cover[data-art="wide"] ~ .veil {
+  --words-end: calc(40px + var(--words));
+  --strong: color-mix(in srgb, var(--canvas) var(--veil-text), transparent);
+  --bar: color-mix(in srgb, var(--canvas) var(--veil-bar), transparent);
+  --clear: color-mix(in srgb, var(--canvas) 0%, transparent);
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(var(--bar) 34px, var(--clear) 96px),
+    linear-gradient(
+      90deg,
+      var(--canvas) 180px,
+      var(--strong) var(--words-end),
+      var(--clear) calc(var(--words-end) + 260px)
+    ),
+    linear-gradient(0deg, var(--canvas) 6px, var(--clear) 130px);
+}
+
+@container content (min-width: 1281px) {
+  .art:has(> .cover[data-art="wide"]) {
+    mask-image: linear-gradient(90deg, #000 78%, transparent);
+  }
+}
+
+.game-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.back {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  height: 44px;
+  padding: 0 22px 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  color: var(--text);
+  background: var(--panel);
+  font-weight: 700;
+  transition: background-color var(--quick);
+}
+
+.back:hover {
+  background: var(--control);
+}
+
+.game-head {
+  position: relative;
+  width: min(100%, var(--words));
+  height: 271px;
+  padding-top: 43px;
+}
+
+.origin {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  height: 24px;
+}
+
+.origin svg {
+  color: var(--action);
+}
+
+.game h1 {
+  display: -webkit-box;
+  margin: 7px 0 0 -2px;
+  overflow: hidden;
+  font-size: 50px;
+  line-height: 62px;
+  letter-spacing: -0.05em;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+
+.game h1[data-size="medium"] {
+  height: 72px;
+  margin-top: 2px;
+  font-size: 32px;
+  line-height: 36px;
+  letter-spacing: -0.04em;
+  align-content: center;
+  -webkit-line-clamp: 2;
+}
+
+.game h1[data-size="small"] {
+  height: 72px;
+  margin-top: 2px;
+  font-size: 22px;
+  line-height: 24px;
+  letter-spacing: -0.03em;
+  -webkit-line-clamp: 3;
+}
+
+.figures {
+  position: absolute;
+  bottom: 32px;
+  display: flex;
+}
+
+.figures > div {
+  display: grid;
+}
+
+.figures > div + div {
+  margin-left: 34px;
+  padding-left: 34px;
+  border-left: 1px solid var(--border-strong);
+}
+
+.figures dd {
+  color: var(--text);
+  font: 700 35px/40px var(--headline);
+  letter-spacing: -0.05em;
+  white-space: nowrap;
+}
+
+.figures dt {
+  order: 1;
+  font-size: 14px;
+}
+
+/* Session in progress */
+
+.band {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.1fr) auto;
+  gap: 0 18px;
+  align-items: center;
+  min-height: 84px;
+  padding: 12px 24px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--tracking);
+}
+
+.band-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--text-body);
+  background: var(--control);
+}
+
+.band[data-playing="true"] .band-icon,
+.band[data-playing="true"] .band-time {
+  color: var(--playing);
+}
+
+.band p {
+  font-size: 14px;
+}
+
+.band .band-time {
+  color: var(--text);
+  font: 700 32px/40px var(--headline);
+  letter-spacing: -0.03em;
+}
+
+.band .failure-text {
+  grid-column: 2 / -1;
+}
+
+.game-notices {
+  position: relative;
+  display: grid;
+  gap: 12px;
+}
+
+.game-notices:has(> :not(.sr-only)) {
+  margin: 16px 0;
+}
+
+/* History */
+
+.band ~ div .history {
+  margin-top: 28px;
+}
+
+.history-top {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 38px;
+}
+
+.history .select {
+  height: 38px;
+}
+
+.history .select select {
+  font-size: 13.5px;
+}
+
+.history > .quiet-text,
+.history > .failure-text {
+  margin-top: 14px;
+}
+
+.history table {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.history th {
+  height: 32px;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.history td {
+  height: 43px;
+  padding: 0 12px 0 0;
+  border-top: 1px solid var(--border);
+}
+
+.history tbody tr:last-child td {
+  border-bottom: 1px solid var(--border);
+}
+
+.history td:first-child {
+  color: var(--text);
+}
+
+.history th:nth-child(1) {
+  width: 34%;
+}
+
+.history th:nth-child(2) {
+  width: 13%;
+}
+
+.history th:nth-child(3) {
+  width: 15%;
+}
+
+.history th:nth-child(4) {
+  width: 10%;
+}
+
+.history th:nth-child(6) {
+  width: 88px;
+}
+
+.history small {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.history td strong {
+  white-space: nowrap;
+}
+
+.ratio {
+  max-width: 148px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--track);
+}
+
+.ratio span {
+  display: block;
+  min-width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--series-1);
+}
+
+.uncounted {
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 16px;
+}
+
+.history td:last-child {
+  padding: 0;
+}
+
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.row-button {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 0;
+  border-radius: 10px;
+  color: var(--text-muted);
+  background: none;
+  transition: background-color var(--quick);
+}
+
+.row-button:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.row-button:focus-visible,
+.pages button:focus-visible {
+  outline-offset: -3px;
+}
+
+.delete-session:hover {
+  color: var(--error);
+}
+
+.why svg {
+  transition: rotate var(--quick);
+}
+
+.why[aria-expanded="true"] svg {
+  rotate: 180deg;
+}
+
+.history .parts td {
+  padding: 4px 0 18px;
+  border-top: 0;
+}
+
+.parts p {
+  max-width: 76ch;
+  font-size: 14px;
+}
+
+.timeline {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  margin: 12px 0;
+}
+
+.timeline span {
+  flex-basis: 0;
+  min-width: 2px;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+.timeline span[data-counted="true"] {
+  background: var(--series-1);
+}
+
+.parts ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 4px 24px;
+  font-size: 13.5px;
+}
+
+.parts li {
+  display: flex;
+  gap: 14px;
+  color: var(--text-muted);
+}
+
+.parts li[data-counted="true"] {
+  color: var(--text);
+}
+
+.parts li span:first-child {
+  flex: none;
+  width: 122px;
+}
+
+.history-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+.pages {
+  display: flex;
+}
+
+.pages button {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text);
+  background: none;
+  transition: background-color var(--quick);
+}
+
+.pages button:hover:not([aria-disabled="true"]) {
+  background: var(--hover);
+}
+
+.pages button[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}

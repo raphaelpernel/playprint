@@ -450,7 +450,7 @@
 
 .rank-number {
   position: absolute;
-  top: 8px;
+  bottom: 8px;
   left: 8px;
   padding: 3px 6px;
   border-radius: 6px;
@@ -503,10 +503,10 @@
   transition: width var(--smooth);
 }
 
-/* A narrow cover: the letters go under the number. */
+/* A narrow cover: the letters go over the number. */
 @container content (max-width: 960px) {
-  .rank .cover {
-    padding-top: 20px;
+  .rank .cover[data-art="none"] {
+    padding-bottom: 20px;
     font-size: 30px;
   }
 

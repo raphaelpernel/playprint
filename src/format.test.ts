@@ -5,24 +5,14 @@ import {
   clock,
   dayRange,
   exactDuration,
-  formatDuration,
+  fullDay,
+  hourText,
   initials,
+  lastDay,
   nameFromPath,
   percentText,
   shortDuration,
 } from "./format";
-
-test.each([
-  [0, "0 s"],
-  [59_999, "59 s"],
-  [60_000, "1 min 00 s"],
-  [125_000, "2 min 05 s"],
-  [3_599_999, "59 min 59 s"],
-  [3_900_000, "1 h 05 min"],
-  [67_320_000, "18 h 42 min"],
-])("%i ms is shown as %s", (ms, text) => {
-  expect(formatDuration(ms)).toBe(text);
-});
 
 test("the file name is proposed as the game name", () => {
   expect(nameFromPath("C:\\Jeux\\Mon.Jeu\\Hollow Quest.EXE")).toBe(
@@ -80,4 +70,22 @@ test.each([
   ["…", "?"],
 ])("the letters of %s are %s", (title, letters) => {
   expect(initials(title)).toBe(letters);
+});
+
+const moment = (day: number, hour: number, minute: number) =>
+  new Date(2026, 11, day, hour, minute).getTime();
+
+test("a session is dated on the clock of the PC", () => {
+  expect(hourText(moment(12, 21, 0))).toBe("21\u00a0h\u00a000");
+  expect(hourText(moment(12, 0, 5))).toBe("00\u00a0h\u00a005");
+  expect(fullDay(moment(12, 21, 0))).toBe("Samedi 12 décembre 2026");
+  expect(fullDay(moment(1, 0, 0))).toBe("Mardi 1er décembre 2026");
+});
+
+test("the last game played is said from today", () => {
+  const said = (day: number) => lastDay(moment(day, 23, 59), "2026-12-13");
+  expect(said(13)).toBe("Aujourd’hui");
+  expect(said(12)).toBe("Hier");
+  expect(said(11)).toBe("11 déc. 2026");
+  expect(lastDay(new Date(2026, 4, 1).getTime(), "2026-12-13")).toBe("1er mai 2026");
 });

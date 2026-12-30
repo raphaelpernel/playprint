@@ -6,6 +6,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry, include_image};
 
+use crate::covers;
 use crate::tracking::{self, State, Tracking};
 use crate::window;
 
@@ -67,6 +68,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<Tray> {
             }
             QUIT => {
                 app.state::<Tracking>().stop();
+                covers::stop(app);
                 app.exit(0);
             }
             _ => {}

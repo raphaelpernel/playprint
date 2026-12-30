@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -19,6 +19,8 @@ export interface Game {
   ignored: boolean;
   totalMs: number;
   sessions: number;
+  /** End of the last session that counts. */
+  lastPlayedUtcMs: number | null;
   /** Store that has this game; null if it was only added by hand. */
   source: SourceRow["source"] | null;
   sourceId: string | null;
@@ -47,6 +49,8 @@ export interface OpenWindows {
 
 export interface Overview {
   status: Status;
+  /** The local day, as "2026-12-31". */
+  today: string;
   paused: boolean;
   deniedUtcMs: number | null;
   totalMs: number;
@@ -55,6 +59,7 @@ export interface Overview {
   detecting: boolean;
   recent: {
     id: number;
+    gameId: number;
     game: string;
     startUtcMs: number;
     endUtcMs: number;
@@ -96,6 +101,48 @@ export interface Stats {
   everPlayed: boolean;
 }
 
+/** Which finished sessions a history lists. */
+export type Span = { kind: "all" } | Period;
+
+export interface Session {
+  id: number;
+  startUtcMs: number;
+  endUtcMs: number;
+  durationMs: number;
+  /** False under 30 seconds. */
+  counted: boolean;
+  /** What lies between two of them was not counted. */
+  segments: { startUtcMs: number; endUtcMs: number; durationMs: number }[];
+}
+
+export interface History {
+  total: number;
+  uncounted: number;
+  /** Of the first row: it moves back when a page no longer exists. */
+  offset: number;
+  /** The last one first. */
+  years: number[];
+  rows: Session[];
+}
+
+export interface Picture {
+  width: number;
+  height: number;
+  version: number;
+}
+
+/** The pictures of a game. A game without any has no row. */
+export interface Art {
+  gameId: number;
+  cover: Picture | null;
+  /** Without a printed title, Steam only. */
+  wide: Picture | null;
+  /** The cover is the player's own. */
+  chosen: boolean;
+  /** The player's own image was damaged since. */
+  damaged: boolean;
+}
+
 export type Theme = "system" | "light" | "dark";
 
 export const readOverview = () => invoke<Overview>("overview");
@@ -104,6 +151,9 @@ export const readStats = (period: Period) => invoke<Stats>("stats", { period });
 
 /** For the settings screen, which comes later. Rust keeps the choice. */
 export const setTheme = (theme: Theme) => invoke("set_theme", { theme });
+
+/** Refuses a file that is not there, or whose drive does not answer. */
+export const checkFile = (path: string) => invoke("check_file", { path });
 
 /** True if the file answers for a game that was already detected. */
 export const addGame = (name: string, path: string) =>
@@ -125,11 +175,49 @@ export const changeFile = (game: number, path: string) =>
 export const setIgnored = (game: number, ignored: boolean) =>
   invoke("set_ignored", { game, ignored });
 
+export const renameGame = (game: number, name: string) =>
+  invoke("rename_game", { game, name });
+
+export const readHistory = (
+  game: number,
+  span: Span,
+  offset: number,
+  limit: number,
+) => invoke<History>("history", { game, span, offset, limit });
+
+export const deleteSession = (session: number) =>
+  invoke("delete_session", { session });
+
+export const readCovers = () => invoke<Art[]>("covers");
+
+export const setCover = (game: number, path: string) =>
+  invoke("set_cover", { game, path });
+
+export const removeCover = (game: number) => invoke("remove_cover", { game });
+
+/** A number, a word and a version: Rust reads nothing else in it. */
+export const pictureAddress = (
+  game: number,
+  kind: "cover" | "wide",
+  { version }: Picture,
+) => convertFileSrc(`${game}-${kind}-${version}`, "cover");
+
 export const setPaused = (paused: boolean) => invoke("set_paused", { paused });
 
 /** Rust calls after each observation or change, only while the window is shown. */
 export const onOverviewChanged = (callback: () => void) =>
   listen("overview-changed", callback);
+
+/** The time counted for the running session, each time its second changes. */
+export const onSessionTime = (
+  callback: (now: { gameId: number; durationMs: number }) => void,
+) =>
+  listen<{ gameId: number; durationMs: number }>("session-time", (event) =>
+    callback(event.payload),
+  );
+
+export const onCoversChanged = (callback: () => void) =>
+  listen("covers-changed", callback);
 
 /** The mouse is on the maximise button: Windows sees it instead of the page. */
 export const onMaximizeHovered = (callback: (hovered: boolean) => void) =>
@@ -141,4 +229,10 @@ export const chooseExe = () =>
   open({
     title: "Choisir le fichier .exe du jeu",
     filters: [{ name: "Programme Windows", extensions: ["exe"] }],
+  });
+
+export const chooseImage = () =>
+  open({
+    title: "Choisir l’image du jeu",
+    filters: [{ name: "Image", extensions: ["jpg", "jpeg", "png", "webp"] }],
   });

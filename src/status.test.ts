@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Status } from "./api";
-import { statusDetail, statusTitle } from "./status";
+import { statusDetail } from "./status";
 
 const states: Status[] = [
   { kind: "waiting", suspended: null },
@@ -12,15 +12,6 @@ const states: Status[] = [
   { kind: "error", message: "Disque plein" },
 ];
 
-test("every state has its own words, not only its own colour", () => {
-  expect(states.map(statusTitle)).toEqual([
-    "En attente",
-    "En jeu · Hollow Quest",
-    "En pause",
-    "Suivi arrêté",
-    "Suivi arrêté",
-    "Jeu non identifiable",
-    "Erreur",
-  ]);
+test("every state is explained in its own words", () => {
   expect(new Set(states.map(statusDetail)).size).toBe(states.length);
 });

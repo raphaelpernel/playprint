@@ -1,4 +1,4 @@
-import type { Overview, Period, Stats } from "../api";
+import type { History, Overview, Period, Session, Span, Stats } from "../api";
 
 /** Invented play time. In the app, `stats.rs` does this work: here it only has
  *  to give the page plausible figures of the same shape. */
@@ -8,11 +8,24 @@ export interface Played {
   minutes: number;
   /** Zero for time that belongs to a session of the day before. */
   sessions?: number;
+  /** When it started, in hours, else at an hour drawn from its place. */
+  hour?: number;
+  /** Minutes away from the game, after each equal part of the session. */
+  breaks?: number[];
+}
+
+const ids = new Map<string, number>();
+/** The same number for a title everywhere, also after a deletion. */
+export function idOf(name: string): number {
+  const id = ids.get(name) ?? 100 + ids.size;
+  ids.set(name, id);
+  return id;
 }
 
 export const TODAY = "2026-12-13";
 
 const MINUTE = 60_000;
+const COUNTED = 30_000;
 const DAY = 86_400_000;
 const time = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const iso = (utc: number) => new Date(utc).toISOString().slice(0, 10);
@@ -29,7 +42,9 @@ function daysOf(period: Period): [string, string] {
 
 export function statsOf(history: Played[], period: Period, since: string): Stats {
   const [from, to] = daysOf(period);
-  const inside = history.filter(({ day }) => day >= from && day <= to);
+  const inside = history.filter(
+    ({ day, minutes }) => day >= from && day <= to && minutes * MINUTE >= COUNTED,
+  );
   const totals = new Map<string, { ms: number; sessions: number }>();
   for (const { game, minutes, sessions = 1 } of inside) {
     const total = totals.get(game) ?? { ms: 0, sessions: 0 };
@@ -40,8 +55,8 @@ export function statsOf(history: Played[], period: Period, since: string): Stats
   const ranking = [...totals].sort((a, b) => b[1].ms - a[1].ms);
   const totalMs = ranking.reduce((sum, [, { ms }]) => sum + ms, 0);
   const percent = (ms: number) => Math.round((ms * 100) / Math.max(totalMs, 1));
-  const top = ranking.slice(0, 3).map(([name, { ms, sessions }], id) => ({
-    id,
+  const top = ranking.slice(0, 3).map(([name, { ms, sessions }]) => ({
+    id: idOf(name),
     name,
     durationMs: ms,
     sessions,
@@ -91,54 +106,124 @@ export function statsOf(history: Played[], period: Period, since: string): Stats
   };
 }
 
+/** The hours of a session, on the clock of this PC, as in the app. */
+export function sessionOf(played: Played, id: number): Session {
+  const { day, minutes, hour = 9 + ((id * 7) % 13) + (id % 4) * 0.25, breaks = [] } = played;
+  const [year = 0, month = 0, date = 0] = day.split("-").map(Number);
+  let at = new Date(year, month - 1, date).getTime() + hour * 60 * MINUTE;
+  const startUtcMs = at;
+  const part = (minutes * MINUTE) / (breaks.length + 1);
+  const segments = [...breaks, 0].map((away) => {
+    const startUtcMs = at;
+    const endUtcMs = at + part;
+    at = endUtcMs + away * MINUTE;
+    return { startUtcMs, endUtcMs, durationMs: part };
+  });
+  return {
+    id,
+    startUtcMs,
+    endUtcMs: at,
+    durationMs: minutes * MINUTE,
+    counted: minutes * MINUTE >= COUNTED,
+    segments,
+  };
+}
+
+/** Like `history.rs`: the last one first, and a page that always exists. */
+export function historyOf(
+  history: (Played | undefined)[],
+  game: number,
+  span: Span,
+  offset: number,
+  limit: number,
+): History {
+  const own = history.flatMap((played, id) =>
+    played && idOf(played.game) === game && played.sessions !== 0
+      ? [{ day: played.day, session: sessionOf(played, id) }]
+      : [],
+  );
+  const [from, to] = span.kind === "all" ? ["", "9"] : daysOf(span);
+  const inside = own
+    .filter(({ day }) => day >= from && day <= to)
+    .map(({ session }) => session)
+    .sort((a, b) => b.startUtcMs - a.startUtcMs);
+  const last = Math.max(0, Math.floor((inside.length - 1) / limit) * limit);
+  const start = Math.min(offset, last);
+  return {
+    total: inside.length,
+    uncounted: inside.filter(({ counted }) => !counted).length,
+    offset: start,
+    years: [...new Set(own.map(({ day }) => Number(day.slice(0, 4))))].sort((a, b) => b - a),
+    rows: inside.slice(start, start + limit),
+  };
+}
+
+/** The session in progress is in the history for the totals, but not finished. */
+export const isLive = ({ day, game }: Played, playing: string) =>
+  day === TODAY && game === playing;
+
 /** The games and the last sessions that go with a history. */
-export function overviewOf(history: Played[], live?: { game: string; ms: number }): Overview {
-  const names = [...new Set(history.map(({ game }) => game))];
+export function overviewOf(
+  history: Played[],
+  live?: { game: string; ms: number },
+  stores: Record<string, Overview["games"][number]["source"]> = {},
+): Overview {
+  const own = new Map<string, Played[]>();
+  for (const one of history) {
+    const before = own.get(one.game);
+    if (before) before.push(one);
+    else own.set(one.game, [one]);
+  }
+  const today = new Date(`${TODAY}T00:00:00`).getTime();
   const sources = ["steam", "epic", "battlenet", null] as const;
-  const games: Overview["games"] = names.map((name, index) => {
-    const own = history.filter(({ game }) => game === name);
-    const source = sources[index % sources.length] ?? null;
+  const games: Overview["games"] = [...own].map(([name, played], index) => {
+    const known = stores[name];
+    const source = known === undefined ? (sources[index % sources.length] ?? null) : known;
+    const kept = played.filter(({ minutes }) => minutes * MINUTE >= COUNTED);
+    const last = kept.reduce((day, one) => (one.day > day ? one.day : day), "");
     return {
-      id: index,
+      id: idOf(name),
       name,
       path: `C:\\Jeux\\${name}\\jeu.exe`,
       ignored: false,
-      totalMs: own.reduce((sum, { minutes }) => sum + minutes * MINUTE, 0),
-      sessions: own.reduce((sum, { sessions = 1 }) => sum + sessions, 0),
+      totalMs: kept.reduce((sum, { minutes }) => sum + minutes * MINUTE, 0),
+      sessions: kept.reduce((sum, { sessions = 1 }) => sum + sessions, 0),
+      lastPlayedUtcMs: last ? new Date(`${last}T20:00:00`).getTime() : null,
       source,
       sourceId: source && String(index),
       state: "ready",
     };
   });
-  const recent: Overview["recent"] = [...history]
-    .sort((a, b) => (a.day < b.day ? 1 : -1))
+  const recent: Overview["recent"] = history
+    .map((played, id) => ({ played, ...sessionOf(played, id) }))
+    .filter(({ played }) => !live || !isLive(played, live.game))
+    .sort((a, b) => b.startUtcMs - a.startUtcMs)
     .slice(0, 9)
-    .map(({ day, game, minutes }, index) => {
-      const startUtcMs = time(day) + 18 * 60 * MINUTE;
-      const durationMs = minutes * MINUTE;
-      return {
-        id: index,
-        game,
-        startUtcMs,
-        endUtcMs: startUtcMs + durationMs,
-        durationMs,
-        open: false,
-        counted: true,
-      };
-    });
-  if (live) {
-    const endUtcMs = time(TODAY) + 21 * 60 * MINUTE;
-    recent.unshift({
-      id: 99,
-      game: live.game,
-      startUtcMs: endUtcMs - live.ms,
+    .map(({ played, id, startUtcMs, endUtcMs, durationMs, counted }) => ({
+      id,
+      gameId: idOf(played.game),
+      game: played.game,
+      startUtcMs,
       endUtcMs,
+      durationMs,
+      open: false,
+      counted,
+    }));
+  if (live) {
+    const startUtcMs = today + 21 * 60 * MINUTE;
+    recent.unshift({
+      id: -1,
+      gameId: idOf(live.game),
+      game: live.game,
+      startUtcMs,
+      endUtcMs: startUtcMs + live.ms,
       durationMs: live.ms,
       open: true,
       counted: true,
     });
   }
   return {
+    today: TODAY,
     status: { kind: "waiting", suspended: null },
     paused: false,
     deniedUtcMs: null,

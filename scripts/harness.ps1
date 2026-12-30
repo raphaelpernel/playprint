@@ -117,12 +117,20 @@ function Start-App {
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
   $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) }
   if (-not $script:window) { throw 'No Playprint window' }
-  # The games screen, where everything the scripts click is. The tracking card
-  # and the overview have sections too, hence `.library`.
+  # The games screen, where everything the scripts click starts.
   [void](Wait-For { Invoke-Page "document.querySelector('#nav-games') !== null" })
   [void](Invoke-Page "document.querySelector('#nav-games').click()")
-  [void](Wait-For { Invoke-Page "document.querySelectorAll('.library section').length >= 3" })
+  [void](Wait-For { Invoke-Page "document.querySelector('#add') !== null" })
   $process
+}
+# The page of a game, from the list, then one line of its menu. An ignored game
+# is in a folded part of the list.
+function Use-GameMenu([int]$id, [string]$item) {
+  [void](Invoke-Page "document.querySelector('.menu-button') ?? (document.querySelector('#game-$id') ?? document.querySelector('#ignored-fold')).click()")
+  [void](Wait-For { Invoke-Page "(() => { if (document.querySelector('.menu-button')) return true; document.querySelector('#game-$id')?.click(); return false; })()" })
+  [void](Invoke-Page "document.querySelector('.menu-button').click()")
+  [void](Wait-For { Invoke-Page "document.querySelector('$item') !== null" })
+  [void](Invoke-Page "document.querySelector('$item').click()")
 }
 function Find-Child([string]$class, [string]$name) {
   $root = $automation::RootElement.FindFirst('Children',

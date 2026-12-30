@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod commands;
+mod covers;
 mod detection;
 mod snap;
 mod tracking;
@@ -10,6 +11,7 @@ mod window;
 
 use std::sync::Arc;
 
+use playprint_core::chosen::Checks;
 use playprint_core::detection::Detection;
 use tauri::{Manager, RunEvent, WindowEvent};
 
@@ -34,8 +36,18 @@ fn main() {
             commands::game_files,
             commands::choose_game_file,
             commands::open_windows,
+            commands::check_file,
+            commands::rename_game,
+            commands::history,
+            commands::delete_session,
+            commands::covers,
+            commands::set_cover,
+            commands::remove_cover,
+            commands::cover_download,
+            commands::set_cover_download,
             commands::copy_test_image
         ])
+        .register_asynchronous_uri_scheme_protocol(covers::SCHEME, covers::answer)
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
@@ -44,12 +56,16 @@ fn main() {
             WindowEvent::ThemeChanged(theme) => window::paint_background(window, *theme),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 window::place_maximize(window);
+                window::check_minimized(window);
             }
+            WindowEvent::Focused(_) => window::check_minimized(window),
             _ => {}
         })
         .setup(|app| {
-            let database = app.path().app_local_data_dir()?.join("playprint.db");
-            app.manage(Tracking::open(&database));
+            let data = app.path().app_local_data_dir()?;
+            app.manage(Tracking::open(&data.join("playprint.db")));
+            app.manage(Checks::default());
+            covers::prepare(app.handle(), data.join("covers"));
             window::prepare(app.handle())?;
             let tray = tray::create(app.handle())?;
             tracking::start(app.handle().clone(), tray);
@@ -63,6 +79,7 @@ fn main() {
     app.run(|app, event| {
         if let RunEvent::Exit = event {
             app.state::<Tracking>().stop();
+            covers::stop(app);
         }
     });
 }

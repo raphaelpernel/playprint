@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Status } from "../api";
-import { cardText, sessionMs } from "./trackingText";
+import { cardText } from "./trackingText";
 
 const every: [Status, string, string, string][] = [
   [{ kind: "waiting", suspended: null }, "waiting", "En attente", "Aucun jeu actif"],
@@ -21,8 +21,4 @@ test("two states never share an icon unless they share their words", () => {
   const icons = new Map(every.map(([status]) => [cardText(status).icon, cardText(status).badge]));
   const badges = new Set(every.map(([status]) => status.kind));
   expect(icons.size).toBe(badges.size);
-});
-
-test("without an answer from Rust there is no time", () => {
-  expect(sessionMs(undefined)).toBeUndefined();
 });

@@ -178,6 +178,17 @@ impl Covers {
         }
     }
 
+    /// The bytes of a kept image and their type, for the page to show. It only
+    /// opens the file of that game, and refuses one that was damaged.
+    pub fn bytes(&self, game: GameId, wide: bool) -> Option<(Vec<u8>, &'static str)> {
+        let names: &[&str] = if wide {
+            &[shelf::name(Kind::Wide)]
+        } else {
+            &[PLAYER, shelf::name(Kind::Cover)]
+        };
+        names.iter().find_map(|name| self.shelf.bytes(game, name))
+    }
+
     /// Finds what is not kept yet. An ignored or uninstalled game keeps what it
     /// has. `now_utc_ms` dates what is remembered.
     pub fn fetch(&self, game: &Game, now_utc_ms: i64, cancel: &Cancel) -> Art {
@@ -213,12 +224,15 @@ impl Covers {
 
     /// Copies the player's image: the original can then move or disappear.
     pub fn set_player_image(&self, game: GameId, original: &Path) -> Result<Image, Missing> {
-        let bytes = player_file(original).map_err(|_| Missing::Refused)?;
-        let picture =
-            picture::clean(&bytes, MAX_PLAYER_BYTES, COVER_BOX).ok_or(Missing::Refused)?;
+        self.keep_player_image(game, &PlayerImage::read(original)?)
+    }
+
+    /// The second half of `set_player_image`, which never waits for the drive
+    /// the player pointed at.
+    pub fn keep_player_image(&self, game: GameId, image: &PlayerImage) -> Result<Image, Missing> {
         let _one = self.writing();
         self.shelf
-            .keep(game, PLAYER, &picture, Origin::Player)
+            .keep(game, PLAYER, &image.0, Origin::Player)
             .map_err(|_| Missing::NotSaved)
     }
 
@@ -276,6 +290,19 @@ impl Covers {
             Kept::Image(image) => Some(image),
             Kept::Damaged | Kept::Nothing => None,
         }
+    }
+}
+
+/// An image the player pointed at, read, checked and ready to be kept.
+pub struct PlayerImage(picture::Clean);
+
+impl PlayerImage {
+    /// The file can be anywhere, so this can take as long as its drive.
+    pub fn read(original: &Path) -> Result<Self, Missing> {
+        let bytes = player_file(original).map_err(|_| Missing::Refused)?;
+        picture::clean(&bytes, MAX_PLAYER_BYTES, COVER_BOX)
+            .map(Self)
+            .ok_or(Missing::Refused)
     }
 }
 

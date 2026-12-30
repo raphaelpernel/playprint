@@ -68,6 +68,8 @@ enum Phase {
 struct Session {
     seen: Seen,
     phase: Phase,
+    /// Its segments that are over.
+    counted_ms: u64,
 }
 
 #[derive(Default)]
@@ -162,7 +164,7 @@ impl Engine {
     pub fn state(&self) -> EngineState {
         match self.session {
             None => EngineState::Idle,
-            Some(Session { seen, phase }) => match phase {
+            Some(Session { seen, phase, .. }) => match phase {
                 Phase::Running { .. } => EngineState::InGame { game: seen.game },
                 Phase::Suspended { .. } => EngineState::Suspended { game: seen.game },
             },
@@ -180,9 +182,32 @@ impl Engine {
         })
     }
 
+    /// What would be counted for the running segment if it stopped now: the
+    /// same as `stop`, without changing anything.
+    pub fn live_at(&self, now: Moment) -> Option<Live> {
+        let Phase::Running { start, .. } = self.session?.phase else {
+            return None;
+        };
+        let end = match self.last {
+            Some(last) if is_discontinuous(last, now) => last,
+            _ => now,
+        };
+        Some(Live {
+            end_utc_ms: end.utc_ms,
+            duration_ms: end.mono_ms - start.mono_ms,
+        })
+    }
+
+    /// Same, with the earlier segments of the session.
+    pub fn session_ms_at(&self, now: Moment) -> Option<u64> {
+        Some(self.session?.counted_ms + self.live_at(now)?.duration_ms)
+    }
+
     /// Second observation in a row: the game counts from the first one.
     fn retain(&mut self, seen: Seen, since: Moment, now: Moment, changes: &mut Vec<Change>) {
+        let mut counted_ms = self.session.map_or(0, |session| session.counted_ms);
         if !self.can_resume(seen.game, since) {
+            counted_ms = 0;
             self.close(changes);
             changes.push(Change::Open { game: seen.game });
         }
@@ -197,13 +222,14 @@ impl Engine {
                 start: since,
                 saved: now,
             },
+            counted_ms,
         });
     }
 
     fn can_resume(&self, game: GameId, since: Moment) -> bool {
         matches!(
             self.session,
-            Some(Session { seen, phase: Phase::Suspended { lost_at } })
+            Some(Session { seen, phase: Phase::Suspended { lost_at }, .. })
                 if seen.game == game && since.mono_ms - lost_at.mono_ms <= RETURN_WINDOW_MS
         )
     }
@@ -228,6 +254,7 @@ impl Engine {
             && let Phase::Running { start, .. } = session.phase
         {
             changes.push(extend(start, at));
+            session.counted_ms += at.mono_ms - start.mono_ms;
             session.phase = Phase::Suspended { lost_at: at };
         }
     }
@@ -354,6 +381,30 @@ mod tests {
         run.observe(seen(A, 1)).skip(2_000).observe(None);
         assert!(run.sessions.is_empty());
         assert_eq!(run.engine.state(), EngineState::Idle);
+    }
+
+    #[test]
+    fn the_time_shown_is_what_stopping_now_would_count() {
+        for late in [0, 1, 700, 1_999, 2_000, 4_900, 5_001, 3_600_000] {
+            let mut run = Run::new();
+            run.show(seen(A, 1), 20);
+            assert_eq!(run.engine.live_at(run.now).unwrap().duration_ms, 20_000);
+            run.skip(late);
+            let shown = run.engine.live_at(run.now).unwrap();
+            let changes = run.engine.stop(run.now);
+            let Some(Change::Extend {
+                end_utc_ms,
+                duration_ms,
+            }) = changes.first()
+            else {
+                panic!("nothing was counted");
+            };
+            assert_eq!(
+                (shown.end_utc_ms, shown.duration_ms),
+                (*end_utc_ms, *duration_ms)
+            );
+            assert_eq!(run.engine.live_at(run.now), None);
+        }
     }
 
     #[test]

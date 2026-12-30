@@ -1,4 +1,4 @@
-import type { Overview, Status } from "../api";
+import type { Status } from "../api";
 import type { IconName } from "../icons";
 
 /** Which look the card has. The words and the icon always say it too. */
@@ -73,7 +73,3 @@ export function cardText(status: Status): CardText {
       };
   }
 }
-
-/** Counted by Rust, for the game in progress only. */
-export const sessionMs = (overview: Overview | undefined) =>
-  overview?.recent.find((session) => session.open)?.durationMs;

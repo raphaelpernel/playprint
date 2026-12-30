@@ -120,6 +120,32 @@ fn the_first_valid_source_wins() {
 }
 
 #[test]
+fn the_page_gets_the_image_alone_and_never_a_damaged_one() {
+    let pc = Pc::new();
+    let covers = pc.covers(&offline());
+    pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+    pc.steam_cache(10, "library_hero.jpg", 96, 31);
+    assert_eq!(covers.bytes(1, false), None);
+    let art = fetch(&covers, &steam("10"), NOW);
+    let (cover, kind) = covers.bytes(1, false).unwrap();
+    assert_eq!(kind, "image/jpeg");
+    // It ends where the JPEG ends: what is written after it stays here.
+    assert!(cover.ends_with(&[0xff, 0xd9]));
+    assert!(covers.bytes(1, true).unwrap().0 != cover);
+    let mine = pc.put("mine.png", &picture(30, 40, ImageFormat::Png));
+    covers.set_player_image(1, &mine).unwrap();
+    assert_ne!(
+        covers.bytes(1, false).unwrap().0,
+        cover,
+        "the player's first"
+    );
+    covers.remove_player_image(1).unwrap();
+    std::fs::write(art.cover.unwrap().path, b"damaged").unwrap();
+    assert_eq!(covers.bytes(1, false), None);
+    assert_eq!(covers.bytes(2, false), None);
+}
+
+#[test]
 fn a_damaged_cache_file_gives_way_to_the_next_source() {
     let pc = Pc::new();
     let network = online();

@@ -143,7 +143,7 @@ pub fn period_stats<Tz: TimeZone>(
     }
 }
 
-fn days_of(period: Period, today: NaiveDate) -> RangeInclusive<NaiveDate> {
+pub(crate) fn days_of(period: Period, today: NaiveDate) -> RangeInclusive<NaiveDate> {
     let last_of_month = |first: NaiveDate| first + Months::new(1) - Days::new(1);
     match period {
         Period::Week => today - Days::new(6)..=today,
