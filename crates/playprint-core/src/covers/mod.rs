@@ -9,11 +9,12 @@
 //! draw, `kept` reads the covers folder only. To quit, cancel: files are only
 //! ever complete, so the thread needs no join.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +37,7 @@ pub use winhttp::WinHttp;
 
 use online::{Download, Search};
 use picture::{MAX_BYTES, MAX_PLAYER_BYTES};
-use shelf::{Absent, Found, PLAYER, Retry, Shelf, State};
+use shelf::{Absent, Found, Kept, PLAYER, Retry, Shelf, State};
 
 /// "Steam has no such image" is asked again after this.
 const ABSENT_FOR_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -104,6 +105,9 @@ pub struct Art {
     pub wide: Option<Image>,
     /// Why `fetch` found no cover.
     pub missing: Option<Missing>,
+    /// The player's own image cannot be shown any more: ask for it again. The
+    /// cover is then the next source's.
+    pub player_damaged: bool,
 }
 
 /// The cover, or the optional wide image of a Steam game.
@@ -133,6 +137,8 @@ pub struct Covers {
     network: Box<dyn Transport>,
     /// One fetch at a time, so one request at a time.
     fetching: Mutex<()>,
+    /// What could not be written, kept for as long as the app runs.
+    unsaved: Mutex<HashMap<GameId, State>>,
 }
 
 impl Covers {
@@ -143,16 +149,19 @@ impl Covers {
             caches,
             network,
             fetching: Mutex::new(()),
+            unsaved: Mutex::default(),
         }
     }
 
     /// What is already kept. No store is read and nothing is requested.
     pub fn kept(&self, game: GameId) -> Art {
-        let mut state = self.shelf.state(game);
+        let mut state = self.state(game);
+        let (player, player_damaged) = self.player_image(game);
         Art {
-            cover: self.kept_image(game, Kind::Cover, &mut state),
-            wide: self.kept_image(game, Kind::Wide, &mut state),
+            cover: player.or_else(|| self.found_image(game, Kind::Cover, &mut state)),
+            wide: self.found_image(game, Kind::Wide, &mut state),
             missing: None,
+            player_damaged,
         }
     }
 
@@ -160,8 +169,9 @@ impl Covers {
     /// has. `now_utc_ms` dates what is remembered.
     pub fn fetch(&self, game: &Game, now_utc_ms: i64, cancel: &Cancel) -> Art {
         let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut state = self.shelf.state(game.id);
+        let mut state = self.state(game.id);
         let before = state.clone();
+        let (player, player_damaged) = self.player_image(game.id);
         let mut search = Lookup {
             covers: self,
             game,
@@ -169,19 +179,22 @@ impl Covers {
             now: now_utc_ms,
             cancel,
         };
-        let cover = search.image(Kind::Cover);
+        let cover = match player {
+            Some(image) => Ok(image),
+            None => search.image(Kind::Cover),
+        };
         let wide = match steam_app(game) {
             Some(_) => search.image(Kind::Wide).ok(),
             None => None,
         };
-        // Losing the memory only means asking again.
         if state != before {
-            let _ = self.shelf.save_state(game.id, &state);
+            self.remember(game.id, state);
         }
         Art {
             missing: cover.as_ref().err().copied(),
             cover: cover.ok(),
             wide,
+            player_damaged,
         }
     }
 
@@ -205,17 +218,43 @@ impl Covers {
     /// the fetches first: this waits for the one that is running.
     pub fn delete_all(&self) -> io::Result<()> {
         let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+        self.unsaved().clear();
         self.shelf.delete_all()
     }
 
-    fn kept_image(&self, game: GameId, kind: Kind, state: &mut State) -> Option<Image> {
-        let player = (kind == Kind::Cover)
-            .then(|| self.shelf.image(game, PLAYER, Origin::Player))
-            .flatten();
-        player.or_else(|| {
-            let origin = state.slot(kind).origin.unwrap_or(Origin::Forgotten);
-            self.shelf.image(game, shelf::name(kind), origin)
-        })
+    fn unsaved(&self) -> MutexGuard<'_, HashMap<GameId, State>> {
+        self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn state(&self, game: GameId) -> State {
+        let unsaved = self.unsaved().get(&game).cloned();
+        unsaved.unwrap_or_else(|| self.shelf.state(game))
+    }
+
+    fn remember(&self, game: GameId, state: State) {
+        if self.shelf.save_state(game, &state).is_ok() {
+            self.unsaved().remove(&game);
+        } else {
+            self.unsaved().insert(game, state);
+        }
+    }
+
+    /// The player's image, and whether it is there but damaged.
+    fn player_image(&self, game: GameId) -> (Option<Image>, bool) {
+        match self.shelf.image(game, PLAYER, Origin::Player) {
+            Kept::Image(image) => (Some(image), false),
+            Kept::Damaged => (None, true),
+            Kept::Nothing => (None, false),
+        }
+    }
+
+    /// The image found earlier, if it is still whole.
+    fn found_image(&self, game: GameId, kind: Kind, state: &mut State) -> Option<Image> {
+        let origin = state.slot(kind).origin.unwrap_or(Origin::Forgotten);
+        match self.shelf.image(game, shelf::name(kind), origin) {
+            Kept::Image(image) => Some(image),
+            Kept::Damaged | Kept::Nothing => None,
+        }
     }
 }
 
@@ -249,7 +288,7 @@ struct Lookup<'a> {
 
 impl Lookup<'_> {
     fn image(&mut self, kind: Kind) -> Result<Image, Missing> {
-        if let Some(image) = self.covers.kept_image(self.game.id, kind, self.state) {
+        if let Some(image) = self.covers.found_image(self.game.id, kind, self.state) {
             return Ok(image);
         }
         let app = steam_app(self.game);

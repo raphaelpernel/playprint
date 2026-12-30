@@ -1,10 +1,11 @@
 //! The covers folder: one folder per game, named by Playprint's identifier.
 //!
 //! `cover` and `wide` were found, `player` was chosen. Files are written aside
-//! then renamed, so what has its final name is complete.
+//! then renamed, so what has its final name is complete. Each image ends with
+//! its length and checksum: a file damaged since is told without decoding it.
 
-use std::fs;
-use std::io::{self, ErrorKind};
+use std::fs::{self, File};
+use std::io::{self, Cursor, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -19,6 +20,19 @@ pub(super) const PLAYER: &str = "player";
 const NAMES: [&str; 3] = ["cover", "wide", PLAYER];
 const EXTENSIONS: [&str; 2] = ["jpg", "png"];
 const STATE: &str = "state.json";
+/// Ends every image kept, then its length and checksum. Image readers, the
+/// page's included, ignore what follows the end of a JPEG or PNG.
+const SEAL: &[u8; 4] = b"PPCV";
+const SEAL_BYTES: usize = SEAL.len() + 8 + 8;
+/// No image written here is longer.
+const MAX_KEPT: u64 = 256 * 1024 * 1024;
+
+pub(super) enum Kept {
+    Image(Image),
+    /// A file is there, and it is not what was written.
+    Damaged,
+    Nothing,
+}
 
 pub(super) fn name(kind: Kind) -> &'static str {
     match kind {
@@ -100,22 +114,31 @@ impl Shelf {
         write(&self.folder(game), STATE, &serde_json::to_vec(state)?)
     }
 
-    pub fn image(&self, game: GameId, name: &str, origin: Origin) -> Option<Image> {
-        EXTENSIONS.iter().find_map(|extension| {
+    /// Reads the whole file and checks it, without decoding its pixels.
+    pub fn image(&self, game: GameId, name: &str, origin: Origin) -> Kept {
+        let mut found = Kept::Nothing;
+        for extension in EXTENSIONS {
             let path = self.folder(game).join(format!("{name}.{extension}"));
-            let (width, height) = ImageReader::open(&path)
-                .ok()?
-                .with_guessed_format()
-                .ok()?
-                .into_dimensions()
-                .ok()?;
-            Some(Image {
-                path,
-                width,
-                height,
-                origin,
-            })
-        })
+            let mut bytes = Vec::new();
+            let read =
+                File::open(&path).and_then(|file| file.take(MAX_KEPT).read_to_end(&mut bytes));
+            match read {
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Ok(_) => {
+                    if let Some((width, height)) = sealed(&bytes).and_then(dimensions) {
+                        return Kept::Image(Image {
+                            path,
+                            width,
+                            height,
+                            origin,
+                        });
+                    }
+                }
+                Err(_) => {}
+            }
+            found = Kept::Damaged;
+        }
+        found
     }
 
     pub fn keep(
@@ -128,13 +151,18 @@ impl Shelf {
         self.prepare(game)?;
         let folder = self.folder(game);
         let file = format!("{name}.{}", picture.extension);
+        // Written before anything is removed: a full disk loses nothing.
+        let aside = set_aside(&folder, &file, &seal(&picture.bytes))?;
         // The other format would hide the new image or outlive it.
-        for extension in EXTENSIONS {
-            if extension != picture.extension {
-                remove(&folder.join(format!("{name}.{extension}")))?;
-            }
+        let replaced = EXTENSIONS
+            .iter()
+            .filter(|extension| **extension != picture.extension)
+            .try_for_each(|extension| remove(&folder.join(format!("{name}.{extension}"))))
+            .and_then(|()| fs::rename(&aside, folder.join(&file)));
+        if let Err(error) = replaced {
+            let _ = fs::remove_file(&aside);
+            return Err(error);
         }
-        write(&folder, &file, &picture.bytes)?;
         Ok(Image {
             path: folder.join(file),
             width: picture.width,
@@ -202,14 +230,56 @@ fn remove(file: &Path) -> io::Result<()> {
     }
 }
 
-/// Written aside, then renamed: never half a file under its name.
-fn write(folder: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
+fn set_aside(folder: &Path, file: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     let aside = folder.join(format!("{file}.{}-{number}.tmp", std::process::id()));
-    let written = fs::write(&aside, bytes).and_then(|()| fs::rename(&aside, folder.join(file)));
-    if written.is_err() {
+    if let Err(error) = fs::write(&aside, bytes) {
+        let _ = fs::remove_file(&aside);
+        return Err(error);
+    }
+    Ok(aside)
+}
+
+/// Written aside, then renamed: never half a file under its name.
+fn write(folder: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
+    let aside = set_aside(folder, file, bytes)?;
+    let renamed = fs::rename(&aside, folder.join(file));
+    if renamed.is_err() {
         let _ = fs::remove_file(&aside);
     }
-    written
+    renamed
+}
+
+fn seal(image: &[u8]) -> Vec<u8> {
+    let mut bytes = image.to_vec();
+    bytes.extend(SEAL);
+    bytes.extend((image.len() as u64).to_le_bytes());
+    bytes.extend(checksum(image).to_le_bytes());
+    bytes
+}
+
+/// The image, if the file is exactly as it was written.
+fn sealed(bytes: &[u8]) -> Option<&[u8]> {
+    let (image, seal) = bytes.split_at_checked(bytes.len().checked_sub(SEAL_BYTES)?)?;
+    let seal = seal.strip_prefix(SEAL)?;
+    let (length, sum) = seal.split_at(8);
+    let whole =
+        length == (image.len() as u64).to_le_bytes() && sum == checksum(image).to_le_bytes();
+    whole.then_some(image)
+}
+
+/// FNV-1a: tells an accident, not a forger, and needs no library.
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |sum, byte| {
+        (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn dimensions(image: &[u8]) -> Option<(u32, u32)> {
+    ImageReader::new(Cursor::new(image))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }

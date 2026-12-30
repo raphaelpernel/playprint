@@ -457,3 +457,179 @@ fn live_covers_from_steam() {
         assert_eq!(*count.lock().unwrap(), asked, "asked twice");
     }
 }
+
+fn files_of(pc: &Pc, game: GameId) -> Vec<String> {
+    let mut files: Vec<_> = std::fs::read_dir(pc.folder().join(game.to_string()))
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    files
+}
+
+/// As a page showing an image may hold it: others may read it, not replace it.
+fn held(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn what_exists_is_replaced_each_time() {
+    let pc = Pc::new();
+    let covers = pc.covers(&online());
+    for (width, format) in [
+        (30, ImageFormat::Jpeg),
+        (31, ImageFormat::Jpeg),
+        (32, ImageFormat::Jpeg),
+    ] {
+        let mine = pc.put("mine", &picture(width, 40, format));
+        covers.set_player_image(1, &mine).unwrap();
+    }
+    let seen = pc.covers(&online()).kept(1);
+    assert_eq!(size(&seen.cover), Some((32, 40, Origin::Player)));
+
+    let shelf = Shelf(pc.folder());
+    for app in [1, 2] {
+        let found = Some(Found {
+            title: "lune".into(),
+            app,
+        });
+        let state = State {
+            found,
+            ..State::default()
+        };
+        shelf.save_state(1, &state).unwrap();
+    }
+    let read = Shelf(pc.folder()).state(1);
+    assert_eq!(read.found.map(|found| found.app), Some(2));
+    assert_eq!(files_of(&pc, 1), ["player.jpg", "state.json"]);
+}
+
+#[test]
+fn an_image_held_by_a_reader_stays_whole_and_the_caller_knows() {
+    let pc = Pc::new();
+    let covers = pc.covers(&online());
+    let first = pc.put("first", &picture(30, 40, ImageFormat::Jpeg));
+    let kept = covers.set_player_image(1, &first).unwrap();
+    let before = std::fs::read(&kept.path).unwrap();
+    // In the same format, then in the other one.
+    let see_through = image::DynamicImage::new_rgba8(50, 70);
+    let second = pc.0.path().join("second.png");
+    see_through.save(&second).unwrap();
+    let same = pc.put("same", &picture(31, 40, ImageFormat::Jpeg));
+
+    let reader = held(&kept.path);
+    for other in [&same, &second] {
+        assert_eq!(covers.set_player_image(1, other), Err(Missing::NotSaved));
+        assert_eq!(std::fs::read(&kept.path).unwrap(), before);
+        assert_eq!(files_of(&pc, 1), ["player.jpg"]);
+    }
+    drop(reader);
+    covers.set_player_image(1, &second).unwrap();
+    assert_eq!(files_of(&pc, 1), ["player.png"]);
+}
+
+#[test]
+fn a_memory_that_cannot_be_saved_still_holds_for_this_run() {
+    for (reply, reason) in [(0, Missing::NotFound), (1, Missing::Unreachable)] {
+        let pc = Pc::new();
+        // A folder where the file should be.
+        std::fs::create_dir_all(pc.folder().join(r"1\state.json")).unwrap();
+        let network = Fake::new(move |_| match reply {
+            0 => Ok(Reply::NotFound),
+            _ => Err(Failed),
+        });
+        let covers = pc.covers(&network);
+        assert_eq!(fetch(&covers, &steam("10"), NOW).missing, Some(reason));
+        let asked = network.count();
+        assert_eq!(
+            fetch(&covers, &steam("10"), NOW + MINUTE).missing,
+            Some(reason)
+        );
+        assert_eq!(network.count(), asked);
+    }
+}
+
+/// Cut short, then with a few bytes of its pixels changed.
+fn damages(path: &Path) -> [Vec<u8>; 3] {
+    let whole = std::fs::read(path).unwrap();
+    let cut = whole[..whole.len() / 2].to_vec();
+    let mut changed = whole.clone();
+    for byte in &mut changed[whole.len() / 2..][..8] {
+        *byte ^= 0x55;
+    }
+    // Only the end of the file is missing.
+    let tail = whole[..whole.len() - 1].to_vec();
+    [cut, changed, tail]
+}
+
+#[test]
+fn a_damaged_cover_or_wide_image_gives_way_to_the_next_source() {
+    for (file, kind) in [("cover.jpg", Kind::Cover), ("wide.jpg", Kind::Wide)] {
+        let pc = Pc::new();
+        let network = online();
+        let covers = pc.covers(&network);
+        fetch(&covers, &steam("10"), NOW);
+        let path = pc.folder().join("1").join(file);
+        let image = |art: Art| match kind {
+            Kind::Cover => art.cover,
+            Kind::Wide => art.wide,
+        };
+        for damaged in damages(&path) {
+            std::fs::write(&path, &damaged).unwrap();
+            let unplugged = offline();
+            let away = pc.covers(&unplugged);
+            assert_eq!(image(away.kept(1)), None, "{file}");
+            assert_eq!(image(fetch(&away, &steam("10"), NOW)), None, "{file}");
+            assert_eq!(unplugged.count(), 1);
+            // The failure just recorded would delay the next request.
+            std::fs::remove_file(pc.folder().join(r"1\state.json")).unwrap();
+            assert!(image(fetch(&covers, &steam("10"), NOW)).is_some());
+            assert!(image(covers.kept(1)).is_some());
+        }
+        // The next source can be on this PC.
+        pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+        pc.steam_cache(10, "library_hero.jpg", 40, 13);
+        std::fs::write(&path, &damages(&path)[1]).unwrap();
+        let asked = network.count();
+        let found = image(fetch(&covers, &steam("10"), NOW));
+        assert_eq!(found.unwrap().origin, Origin::SteamCache);
+        assert_eq!(network.count(), asked);
+    }
+}
+
+#[test]
+fn a_damaged_image_of_the_player_is_told_and_gives_way() {
+    let pc = Pc::new();
+    pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+    let network = offline();
+    let covers = pc.covers(&network);
+    let mine = pc.put("mine.png", &picture(30, 40, ImageFormat::Png));
+    let path = covers.set_player_image(1, &mine).unwrap().path;
+    let whole = std::fs::read(&path).unwrap();
+    assert!(!covers.kept(1).player_damaged);
+    for damaged in damages(&path) {
+        std::fs::write(&path, &damaged).unwrap();
+        let kept = covers.kept(1);
+        assert!(kept.player_damaged);
+        // Never the damaged one: nothing, or what was found before.
+        assert!(
+            kept.cover
+                .is_none_or(|cover| cover.origin == Origin::SteamCache)
+        );
+        let art = fetch(&covers, &steam("10"), NOW);
+        assert!(art.player_damaged);
+        assert_eq!(size(&art.cover), Some((20, 30, Origin::SteamCache)));
+        // The player's file is theirs to replace or remove: it stays.
+        assert!(path.exists());
+    }
+    std::fs::write(&path, whole).unwrap();
+    assert_eq!(size(&covers.kept(1).cover), Some((30, 40, Origin::Player)));
+    covers.set_player_image(1, &mine).unwrap();
+    assert!(!covers.kept(1).player_damaged);
+}

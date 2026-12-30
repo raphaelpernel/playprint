@@ -12,6 +12,8 @@
 | Images | `image` 0.25 (already linked in the app), `jpeg`, `png` and `webp` only. Every image is decoded then written again as JPEG, or PNG when it has transparency: nothing but pixels is kept. EXIF orientation is applied first. |
 | Limits | 10 MB received, 20 MB for the player's file, 8192 px a side, 32 million pixels. |
 | Storage | `<folder>/<game id>/` with `cover`, `wide`, `player` (`.jpg` or `.png`) and `state.json`. Written aside, then renamed. No migration. |
+| Damage | Each kept image ends with its length and a checksum (FNV-1a), checked at each read without decoding. |
+| Unwritable memory | Held in the process until it can be written. |
 | Memory | "No image" is asked again after 30 days, or when the title or AppID changes. A network failure after 10 min, doubled each time, 24 h at most. |
 | Addresses | `shared.steamstatic.com/store_item_assets/steam/apps/<id>/library_600x900_2x.jpg`, `.../library_hero.jpg` (same folder as the study's address), `store.steampowered.com/api/storesearch/?term=…&l=english&cc=FR`. |
 | Battle.net choice | `default` locale of the catalogues. WoW: retail `WOW_KEY_ART*` before any other; then newest catalogue file, then key name. |
