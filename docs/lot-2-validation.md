@@ -18,7 +18,7 @@ Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with the optimized `.test`
 | Ignorer during a session, then Ne plus ignorer | session ended, hours kept, game shown apart, then counted again; keyboard focus follows the row |
 | A window whose process refuses to be opened | "Jeu non identifiable", nothing counted, no trace in the data files, the other game goes on in the same session |
 
-`scripts/validate-windows.ps1`, the lot 1 scenario, was run again: see the last section.
+`scripts/validate-windows.ps1`, the lot 1 scenario, was run again five times and **never reached its end**: the PC was in use and another window took the foreground each time, at a different step. Seen to pass before the interruptions: association through the file picker, hidden window, count while hidden (18.3 s played, 16.0 s counted), suspension, same file name elsewhere, same session on return (34.4 s played, 32.0 s counted), single instance, Quitter. Not reached: its checks after the restart and the image copy.
 
 ## Simulated only
 
@@ -37,6 +37,8 @@ Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with the optimized `.test`
 
 - **Real lock, real sleep and resume**, including PCs with modern standby. For the owner to check.
 - **Updating the installed app** over real lot 1 data.
+- **The end of the lot 1 scenario** on this build (see above), including the test image, whose code did not change.
+- Processor and memory use at rest: not measured again.
 - A real protected game, a second Windows account, remote desktop sessions, a screen reader.
 
 ## Known limits
