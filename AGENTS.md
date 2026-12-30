@@ -1,25 +1,42 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: no application code yet.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 1, a feasibility build with a deliberately plain screen.
 
 ## Stack
 
 - Type: tool (desktop app for Windows 11 x64, French interface)
-- Language / framework / engine: Tauri 2 (window, notification area, packaging), Rust (tracking engine), React + TypeScript (screens), SQLite (local data). Exact versions are not pinned yet.
-- Package manager / runtime: not pinned yet.
-- Main folders: none yet. The feasibility task (lot 1) creates the application and lists them here.
+- Language / framework / engine: Tauri 2 (window, notification area, packaging), Rust (tracking engine), React + TypeScript (screens), SQLite (local data). Versions are pinned by `Cargo.lock` and `package-lock.json`.
+- Package manager / runtime: npm with Node.js 22 or later, Rust 1.101 or later (`x86_64-pc-windows-msvc`).
+- Main folders:
+  - `crates/playprint-core`: tracking engine, store, totals and Windows observation. No window, no Tauri.
+  - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
+  - `src`: the React page. It only displays what Rust sends and has no timer.
+  - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
+  - `scripts`: real Windows validations.
 
 ## Commands
 
-No command exists yet. The feasibility task (lot 1) creates the application and fills in this section (install, run, test, typecheck, lint, build and setup installer).
+Install the tools listed in `README.md`, then `npm ci`.
+
+- Run in development: `npm run app:dev` (own identifier and data folder)
+- Everything below at once: `npm run check`
+  - Typecheck: `npm run typecheck`
+  - Page build: `npm run build` (needed once before any cargo command)
+  - Lint: `npm run lint` (ESLint, rustfmt, Clippy with warnings denied)
+  - Tests: `npm test` (Vitest, then cargo)
+- Core tests only, fastest loop: `cargo test -p playprint-core`
+- Setup: `npm run app:build` gives `target/release/bundle/nsis/Playprint_<version>_x64-setup.exe`
 
 ## How to see the result
 
-Nothing can be run yet. The feasibility task (lot 1) fills in this section.
+- By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
+- Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`.
+- Setup: `scripts/validate-setup.ps1`, launched the same way. It refuses to run where Playprint is installed or has data.
+- Use at rest: `scripts/measure-idle.ps1`, launched the same way (10 minutes).
 
 ## Definition of done
 
-- Tests, typecheck, lint and build pass, once they exist.
+- `npm run check` passes.
 - Runtime review needed when: anything a user sees changes, or the tracking engine changes.
 - Coder quick check is enough when: docs only.
 
@@ -55,12 +72,13 @@ Nothing can be run yet. The feasibility task (lot 1) fills in this section.
 
 - `design/` and `elyx.json` are the owner's design files. Never commit them without asking the owner.
 
-### Open decisions
+### Owner's decisions
 
-- License and open source release. TODO: ask Raphaël
-- Commercial code signing of the installer. TODO: ask Raphaël
+- The installer stays unsigned: no paid code signing.
+- License and open source release: decided before the first shared version.
 
 ## Docs
 
 - Product reference: the Playprint MVP brief (`Playprint-MVP.md`, in French). It is not stored in this repository.
 - Specs go in `docs/specs`, plans in `docs/plans`.
+- Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`.

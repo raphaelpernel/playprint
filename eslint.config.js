@@ -8,4 +8,17 @@ export default defineConfig(
   js.configs.recommended,
   tseslint.configs.strict,
   reactHooks.configs.flat.recommended,
+  {
+    files: ["scripts/**"],
+    languageOptions: {
+      globals: {
+        Buffer: "readonly",
+        WebSocket: "readonly",
+        console: "readonly",
+        fetch: "readonly",
+        process: "readonly",
+        setTimeout: "readonly",
+      },
+    },
+  },
 );

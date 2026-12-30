@@ -1,7 +1,7 @@
 //! The tracking thread. It never waits for the window or the page.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -58,20 +58,30 @@ impl Tracking {
     }
 }
 
+/// Two threads: updating the icon and the window waits for the main thread,
+/// and nothing that happens there may delay an observation.
 pub fn start(app: AppHandle, mut tray: Tray) {
+    let (observed, observations) = mpsc::sync_channel::<()>(1);
+
+    let display = app.clone();
+    thread::spawn(move || {
+        while observations.recv().is_ok() {
+            let status = display.state::<Tracking>().status();
+            tray.show_status(&status);
+            window::notify(&display);
+        }
+    });
+
     thread::spawn(move || {
         let rhythm = Duration::from_millis(OBSERVE_EVERY_MS);
         let mut next = Instant::now();
         loop {
-            let tracking = app.state::<Tracking>();
-            let _ = tracking.with(Tracker::tick);
-            // The lock is released here: the main thread may be waiting for it
-            // while the icon and the window need the main thread.
-            tray.show_status(&tracking.status());
-            window::notify(&app);
+            let _ = app.state::<Tracking>().with(Tracker::tick);
+            // Never waits: if the display is late, it will read the latest state.
+            let _ = observed.try_send(());
 
             next = (next + rhythm).max(Instant::now());
-            thread::sleep(next - Instant::now().min(next));
+            thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     });
 }
