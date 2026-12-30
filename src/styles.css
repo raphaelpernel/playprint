@@ -94,6 +94,10 @@ ul {
   list-style: none;
 }
 
+p + ul {
+  margin-top: 8px;
+}
+
 li {
   display: flex;
   flex-wrap: wrap;

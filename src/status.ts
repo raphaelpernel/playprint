@@ -26,7 +26,7 @@ export function statusDetail(status: Status): string {
     case "paused":
       return "Rien n’est compté jusqu’à « Reprendre », même si tu quittes et rouvres Playprint.";
     case "unidentified":
-      return "Windows refuse d’indiquer quel programme est au premier plan. Si c’est un jeu, vérifie son association.";
+      return "Windows refuse d’indiquer quel programme est au premier plan. Si c’est un jeu, son temps n’est pas compté : vérifie son fichier avec « Modifier le fichier ».";
     case "error":
       return status.message;
   }

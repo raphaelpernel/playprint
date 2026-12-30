@@ -1,10 +1,14 @@
 //! A plain window that stands for a game during the real Windows validation.
 //! It reads nothing, writes nothing, and closes itself after ten minutes.
+//! With `--refuse`, it stands for a protected game that Windows will not identify.
 #![windows_subsystem = "windows"]
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
+use windows::Win32::Security::Authorization::{SE_KERNEL_OBJECT, SetSecurityInfo};
+use windows::Win32::Security::{ACL, ACL_REVISION, DACL_SECURITY_INFORMATION, InitializeAcl};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG,
     PostQuitMessage, RegisterClassW, SetTimer, WINDOW_EX_STYLE, WM_DESTROY, WM_TIMER, WNDCLASSW,
@@ -15,6 +19,9 @@ use windows::core::{Result, w};
 const LIFETIME_MS: u32 = 600_000;
 
 fn main() -> Result<()> {
+    if std::env::args().any(|argument| argument == "--refuse") {
+        refuse_access()?;
+    }
     let class = w!("PlayprintTestWindow");
     // SAFETY: a standard message loop; every pointer outlives its call.
     unsafe {
@@ -47,6 +54,26 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// An empty access list on this process only: nobody may open it any more.
+/// It can still be closed through its window.
+fn refuse_access() -> Result<()> {
+    let mut nobody = ACL::default();
+    // SAFETY: an empty list is only its header, and outlives both calls.
+    unsafe {
+        InitializeAcl(&mut nobody, size_of::<ACL>() as u32, ACL_REVISION)?;
+        SetSecurityInfo(
+            GetCurrentProcess(),
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&nobody),
+            None,
+        )
+        .ok()
+    }
 }
 
 extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {

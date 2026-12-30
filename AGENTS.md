@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 1, a feasibility build with a deliberately plain screen.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 2, part A (reliable tracking), with a deliberately plain screen until lot 3.
 
 ## Stack
 
@@ -31,6 +31,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
 - Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`.
+- Same, for pause, lock, sleep, crash and associations: `scripts/validate-tracking.ps1 -Scenario pause`, then `crash`, then `games`, one at a time. Lock and sleep are messages sent to the test build's own hidden window: report them as simulated. Shared helpers are in `scripts/harness.ps1`.
 - Setup: `scripts/validate-setup.ps1`, launched the same way. It refuses to run where Playprint is installed or has data.
 - Use at rest: `scripts/measure-idle.ps1`, launched the same way (10 minutes).
 
@@ -81,4 +82,6 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 - Product reference: the Playprint MVP brief (`Playprint-MVP.md`, in French). It is not stored in this repository.
 - Specs go in `docs/specs`, plans in `docs/plans`.
-- Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`.
+- Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`. Reasons not to observe (pause, lock, sleep) live in `tracker.rs`.
+- Which file stands for which game is decided in `rules.rs` only, ignored games first. New sources go there.
+- Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db` was created by lot 1's own code: never regenerate it.

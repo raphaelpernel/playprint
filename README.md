@@ -3,12 +3,15 @@ A lightweight Windows app that automatically tracks your playtime across all lau
 
 ## Current state
 
-Lot 1, a feasibility build with a deliberately plain screen, in French. It can:
+Lot 2, part A: reliable daily tracking, still with a deliberately plain screen, in French. It can:
 
 - associate a game with its `.exe`, whatever launcher or shortcut starts it;
 - count the time that game spends in the foreground, with Playprint's window closed;
 - keep sessions in a local database and show totals and recent sessions;
-- show its state in a notification icon, with Ouvrir and Quitter;
+- pause and resume, from the screen or the notification icon; a pause lasts until you resume, even after a restart;
+- end the session when the PC is locked or goes to sleep, and recover after a crash with at most 15 s lost;
+- correct the file of a game without losing its hours, or ignore a game and restore it later;
+- show its real state in a notification icon, with Ouvrir, Mettre en pause / Reprendre and Quitter;
 - copy a test image to the clipboard.
 
 Nothing leaves the PC. There is no account, telemetry or log file, and unknown applications are never recorded.
@@ -39,7 +42,10 @@ The setup is not signed, so Windows SmartScreen may warn before running it.
 
 Sessions live in `%LOCALAPPDATA%\fr.playprint.desktop\playprint.db`, outside the install folder. Uninstalling keeps them unless you tick the option that deletes them. Development and validation builds use separate folders (`.dev` and `.test`).
 
+When a new version changes the structure of the database, it first copies it next to the original as `playprint.v<old version>.bak`. An older Playprint refuses to open a database updated by a newer one.
+
 ## More
 
-- [What was checked on real Windows, and the known limits](docs/lot-1-validation.md)
-- [Try it step by step, in French](docs/lot-1-verification.md)
+- [Lot 2A: what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)
+- [Lot 1: what was checked on real Windows, and the known limits](docs/lot-1-validation.md)
+- [Try lot 1 step by step, in French](docs/lot-1-verification.md)

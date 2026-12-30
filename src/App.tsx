@@ -42,7 +42,7 @@ export function App() {
       <h1>Playprint</h1>
       {status && <StatusLine status={status} />}
       {overview && !error && <PauseButton paused={overview.paused} />}
-      {overview?.deniedUtcMs != null && (
+      {overview?.deniedUtcMs != null && status?.kind !== "unidentified" && (
         <p className="notice">
           <strong>Jeu non identifiable.</strong> À{" "}
           {formatTime(overview.deniedUtcMs)}, Windows a refusé d’indiquer quel
