@@ -1,0 +1,515 @@
+//! Joins observation, engine and store. Runs without any window.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use chrono::TimeZone;
+use serde::Serialize;
+
+use crate::engine::{Change, Engine, EngineState, GameId, Seen};
+use crate::observe::{Clock, Foreground, Observer};
+use crate::path::{keys_for, normalize};
+use crate::report::{SessionRecord, report};
+use crate::store::{Store, StoreError};
+
+const RECENT_SESSIONS: usize = 10;
+const MAX_NAME_CHARS: usize = 80;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Status {
+    Waiting {
+        /// Game that continues its session if it comes back in time.
+        suspended: Option<String>,
+    },
+    InGame {
+        game: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRow {
+    pub id: GameId,
+    pub name: String,
+    pub path: String,
+    pub total_ms: u64,
+    pub sessions: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRow {
+    pub id: i64,
+    pub game: String,
+    pub start_utc_ms: i64,
+    pub end_utc_ms: i64,
+    pub duration_ms: u64,
+    pub open: bool,
+    pub counted: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Overview {
+    pub status: Status,
+    /// Last time Windows refused to identify the foreground application.
+    pub denied_utc_ms: Option<i64>,
+    pub total_ms: u64,
+    pub games: Vec<GameRow>,
+    pub recent: Vec<SessionRow>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum AddGameError {
+    #[error("Donne un nom à ce jeu.")]
+    EmptyName,
+    #[error("Ce nom est trop long (80 caractères au maximum).")]
+    LongName,
+    #[error("Choisis un fichier .exe.")]
+    NotAnExe,
+    #[error("Ce fichier est introuvable.")]
+    Missing,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+pub struct Tracker {
+    store: Store,
+    engine: Engine,
+    clock: Box<dyn Clock>,
+    observer: Box<dyn Observer>,
+    rules: HashMap<String, GameId>,
+    names: HashMap<GameId, String>,
+    /// Changes the store refused so far, in order.
+    unsaved: Vec<Change>,
+    save_error: Option<String>,
+    denied_utc_ms: Option<i64>,
+    stopped: bool,
+}
+
+impl Tracker {
+    pub fn new(
+        store: Store,
+        clock: Box<dyn Clock>,
+        observer: Box<dyn Observer>,
+    ) -> Result<Self, StoreError> {
+        let mut tracker = Self {
+            store,
+            engine: Engine::default(),
+            clock,
+            observer,
+            rules: HashMap::new(),
+            names: HashMap::new(),
+            unsaved: Vec::new(),
+            save_error: None,
+            denied_utc_ms: None,
+            stopped: false,
+        };
+        tracker.load_games()?;
+        Ok(tracker)
+    }
+
+    /// One observation. Call it every `engine::OBSERVE_EVERY_MS`.
+    pub fn tick(&mut self) {
+        if self.stopped {
+            return;
+        }
+        let foreground = self.observer.foreground();
+        let now = self.clock.now();
+        // An unknown path is dropped here and goes nowhere else.
+        let seen = match foreground {
+            Foreground::None => None,
+            Foreground::Denied => {
+                self.denied_utc_ms = Some(now.utc_ms);
+                None
+            }
+            Foreground::Process { id, path } => self
+                .rules
+                .get(&normalize(&path))
+                .map(|&game| Seen { game, process: id }),
+        };
+        let observer = &mut self.observer;
+        let changes = self.engine.tick(now, seen, |id| observer.is_running(id));
+        self.save(changes);
+    }
+
+    /// Ends the session and the tracking for good.
+    pub fn stop(&mut self) {
+        if !self.stopped {
+            self.stopped = true;
+            let changes = self.engine.stop(self.clock.now());
+            self.save(changes);
+        }
+    }
+
+    pub fn add_game(&mut self, name: &str, path: &Path) -> Result<GameId, AddGameError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AddGameError::EmptyName);
+        }
+        if name.chars().count() > MAX_NAME_CHARS {
+            return Err(AddGameError::LongName);
+        }
+        if !path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        {
+            return Err(AddGameError::NotAnExe);
+        }
+        if !path.is_file() {
+            return Err(AddGameError::Missing);
+        }
+        let keys = keys_for(path).map_err(StoreError::from)?;
+        let now = self.clock.now().utc_ms;
+        let id = self
+            .store
+            .add_game(name, &path.to_string_lossy(), &keys, now)?;
+        self.load_games()?;
+        Ok(id)
+    }
+
+    pub fn status(&self) -> Status {
+        if let Some(message) = &self.save_error {
+            return Status::Error {
+                message: message.clone(),
+            };
+        }
+        match self.engine.state() {
+            EngineState::Idle => Status::Waiting { suspended: None },
+            EngineState::Suspended { game } => Status::Waiting {
+                suspended: Some(self.name(game)),
+            },
+            EngineState::InGame { game } => Status::InGame {
+                game: self.name(game),
+            },
+        }
+    }
+
+    pub fn overview<Tz: TimeZone>(&self, timezone: &Tz) -> Result<Overview, StoreError> {
+        let mut sessions = self.store.sessions()?;
+        self.include_unsaved_time(&mut sessions);
+        let report = report(&sessions, timezone);
+        let games = self
+            .store
+            .games()?
+            .into_iter()
+            .map(|game| {
+                let total = report.by_game.get(&game.id).copied().unwrap_or_default();
+                GameRow {
+                    id: game.id,
+                    name: game.name,
+                    path: game.path,
+                    total_ms: total.duration_ms,
+                    sessions: total.sessions,
+                }
+            })
+            .collect();
+        let recent = sessions
+            .iter()
+            .rev()
+            .take(RECENT_SESSIONS)
+            .map(|session| self.session_row(session))
+            .collect();
+        Ok(Overview {
+            status: self.status(),
+            denied_utc_ms: self.denied_utc_ms,
+            total_ms: report.total_ms,
+            games,
+            recent,
+        })
+    }
+
+    fn session_row(&self, session: &SessionRecord) -> SessionRow {
+        SessionRow {
+            id: session.id,
+            game: self.name(session.game),
+            start_utc_ms: session
+                .segments
+                .first()
+                .map_or(0, |first| first.start_utc_ms),
+            end_utc_ms: session.segments.last().map_or(0, |last| last.end_utc_ms),
+            duration_ms: session.duration_ms(),
+            open: !session.closed,
+            counted: session.is_counted(),
+        }
+    }
+
+    /// The running segment is saved every 15 s only; the screen shows it all.
+    fn include_unsaved_time(&self, sessions: &mut [SessionRecord]) {
+        if self.unsaved.is_empty()
+            && let Some(live) = self.engine.live()
+            && let Some(session) = sessions.last_mut().filter(|session| !session.closed)
+            && let Some(segment) = session.segments.last_mut()
+        {
+            segment.end_utc_ms = live.end_utc_ms;
+            segment.duration_ms = live.duration_ms;
+        }
+    }
+
+    /// Refused changes stay in memory and are tried again, in order.
+    fn save(&mut self, changes: Vec<Change>) {
+        for change in changes {
+            // Two extensions in a row: only the last one matters.
+            if matches!(change, Change::Extend { .. })
+                && matches!(self.unsaved.last(), Some(Change::Extend { .. }))
+            {
+                self.unsaved.pop();
+            }
+            self.unsaved.push(change);
+        }
+        match self.store.apply(&self.unsaved) {
+            Ok(()) => {
+                self.unsaved.clear();
+                self.save_error = None;
+            }
+            Err(error) => self.save_error = Some(error.to_string()),
+        }
+    }
+
+    fn load_games(&mut self) -> Result<(), StoreError> {
+        self.rules = self.store.rules()?;
+        self.names = self
+            .store
+            .games()?
+            .into_iter()
+            .map(|game| (game.id, game.name))
+            .collect();
+        Ok(())
+    }
+
+    fn name(&self, game: GameId) -> String {
+        self.names.get(&game).cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use chrono::Utc;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::observe::{Moment, ProcessId};
+
+    /// The simulated computer, shared by the clock, the observer and the test.
+    #[derive(Clone)]
+    struct Computer(Arc<Mutex<(Moment, Option<String>, bool)>>);
+
+    impl Clock for Computer {
+        fn now(&self) -> Moment {
+            self.0.lock().unwrap().0
+        }
+    }
+
+    impl Observer for Computer {
+        fn foreground(&mut self) -> Foreground {
+            let state = self.0.lock().unwrap();
+            match &state.1 {
+                _ if state.2 => Foreground::Denied,
+                None => Foreground::None,
+                Some(path) => Foreground::Process {
+                    id: ProcessId { pid: 1, created: 1 },
+                    path: path.clone(),
+                },
+            }
+        }
+        fn is_running(&mut self, _: ProcessId) -> bool {
+            true
+        }
+    }
+
+    struct Bench {
+        folder: TempDir,
+        computer: Computer,
+        tracker: Tracker,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let folder = TempDir::new().unwrap();
+            let computer = Computer(Arc::new(Mutex::new((
+                Moment {
+                    mono_ms: 0,
+                    utc_ms: 1_800_000_000_000,
+                },
+                None,
+                false,
+            ))));
+            let tracker = start(&folder, &computer);
+            Self {
+                folder,
+                computer,
+                tracker,
+            }
+        }
+
+        fn exe(&self, relative: &str) -> PathBuf {
+            let path = self.folder.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            path
+        }
+
+        fn show(&mut self, path: Option<&Path>, seconds: u64) {
+            self.computer.0.lock().unwrap().1 = path.map(|path| path.to_string_lossy().into());
+            for _ in 0..seconds / 2 {
+                self.tracker.tick();
+                let moment = &mut self.computer.0.lock().unwrap().0;
+                moment.mono_ms += 2_000;
+                moment.utc_ms += 2_000;
+            }
+        }
+
+        fn total(&self) -> u64 {
+            self.tracker.overview(&Utc).unwrap().total_ms / 1000
+        }
+    }
+
+    fn start(folder: &TempDir, computer: &Computer) -> Tracker {
+        let store = Store::open(&folder.path().join("db").join("playprint.db")).unwrap();
+        Tracker::new(
+            store,
+            Box::new(computer.clone()),
+            Box::new(computer.clone()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn same_file_name_in_another_folder_does_not_count() {
+        let mut bench = Bench::new();
+        let (game, other) = (bench.exe(r"One\game.exe"), bench.exe(r"Two\game.exe"));
+        bench.tracker.add_game("One", &game).unwrap();
+        bench.show(Some(&other), 60);
+        assert_eq!(bench.total(), 0);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.total(), 60);
+    }
+
+    #[test]
+    fn unknown_applications_leave_no_trace() {
+        let mut bench = Bench::new();
+        let game = bench.exe("game.exe");
+        bench.tracker.add_game("Game", &game).unwrap();
+        bench.show(Some(Path::new(r"C:\Secret\unknown-app.exe")), 60);
+        bench.show(Some(&game), 60);
+        bench.show(Some(Path::new(r"C:\Secret\unknown-app.exe")), 200);
+        bench.tracker.stop();
+        assert_eq!(bench.tracker.overview(&Utc).unwrap().recent.len(), 1);
+        // Database, write-ahead log and shared memory files.
+        let files = std::fs::read_dir(bench.folder.path().join("db")).unwrap();
+        let mut read = 0;
+        for file in files {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            let text = String::from_utf8_lossy(&bytes).to_lowercase();
+            assert!(!text.contains("unknown-app") && !text.contains("secret"));
+            read += 1;
+        }
+        assert!(read >= 1);
+    }
+
+    #[test]
+    fn a_write_failure_is_shown_then_caught_up() {
+        let mut bench = Bench::new();
+        let game = bench.exe("game.exe");
+        bench.tracker.add_game("Game", &game).unwrap();
+        let database = bench.folder.path().join("db").join("playprint.db");
+        let blocker = rusqlite::Connection::open(database).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        bench.show(Some(&game), 20);
+        assert!(matches!(bench.tracker.status(), Status::Error { .. }));
+        blocker.execute_batch("COMMIT").unwrap();
+        bench.show(Some(&game), 60);
+        assert_eq!(
+            bench.tracker.status(),
+            Status::InGame {
+                game: "Game".into()
+            }
+        );
+        bench.tracker.stop();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!((overview.total_ms, overview.recent.len()), (80_000, 1));
+    }
+
+    #[test]
+    fn a_denied_application_counts_nothing() {
+        let mut bench = Bench::new();
+        bench.computer.0.lock().unwrap().2 = true;
+        bench.show(None, 60);
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert!(overview.denied_utc_ms.is_some());
+        assert!(overview.recent.is_empty());
+    }
+
+    #[test]
+    fn a_forced_kill_loses_at_most_fifteen_seconds() {
+        for played in [60, 62, 64, 66, 68, 70, 72, 74] {
+            let mut bench = Bench::new();
+            let game = bench.exe("game.exe");
+            bench.tracker.add_game("Game", &game).unwrap();
+            bench.show(Some(&game), played);
+            // Replaced without `stop`: what a kill leaves is what is on disk.
+            bench.tracker = start(&bench.folder, &bench.computer);
+            let overview = bench.tracker.overview(&Utc).unwrap();
+            assert!(!overview.recent[0].open);
+            assert!(overview.total_ms / 1000 <= played);
+            assert!(played * 1000 - overview.total_ms <= 15_000);
+        }
+    }
+
+    #[test]
+    fn the_screen_includes_the_time_not_saved_yet() {
+        let mut bench = Bench::new();
+        let game = bench.exe("game.exe");
+        bench.tracker.add_game("Game", &game).unwrap();
+        bench.show(Some(&game), 12);
+        assert_eq!(bench.total(), 10);
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!(overview.games[0].total_ms, 10_000);
+        assert_eq!(overview.recent[0].duration_ms, 10_000);
+    }
+
+    #[test]
+    fn nothing_counts_after_stop() {
+        let mut bench = Bench::new();
+        let game = bench.exe("game.exe");
+        bench.tracker.add_game("Game", &game).unwrap();
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.total(), 60);
+    }
+
+    #[test]
+    fn associations_are_checked() {
+        let mut bench = Bench::new();
+        let game = bench.exe("game.exe");
+        let text = bench.exe("notes.txt");
+        let missing = bench.folder.path().join("missing.exe");
+        let mut add = |name: &str, path: &Path| bench.tracker.add_game(name, path);
+        assert!(matches!(add("  ", &game), Err(AddGameError::EmptyName)));
+        assert!(matches!(
+            add(&"x".repeat(81), &game),
+            Err(AddGameError::LongName)
+        ));
+        assert!(matches!(add("T", &text), Err(AddGameError::NotAnExe)));
+        assert!(matches!(add("M", &missing), Err(AddGameError::Missing)));
+        add(" Game ", &game).unwrap();
+        let again = PathBuf::from(game.to_string_lossy().to_uppercase());
+        assert!(matches!(
+            add("Again", &again),
+            Err(AddGameError::Store(StoreError::AlreadyAssociated(name))) if name == "Game"
+        ));
+    }
+}

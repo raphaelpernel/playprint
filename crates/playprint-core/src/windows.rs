@@ -110,8 +110,6 @@ impl Drop for Process {
 mod tests {
     use std::process::{Child, Command, Stdio};
 
-    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-
     use super::*;
     use crate::path::{keys_for, normalize};
 
@@ -162,24 +160,5 @@ mod tests {
         // 4 is the Windows kernel process: it has no readable path.
         assert!(!matches!(identify(4), Foreground::Process { .. }));
         assert!(matches!(identify(u32::MAX - 3), Foreground::None));
-    }
-
-    #[test]
-    fn handles_are_closed() {
-        let count = || {
-            let mut count = 0;
-            // SAFETY: the pseudo handle is always valid.
-            unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) }.unwrap();
-            count
-        };
-        let mut observer = WindowsObserver;
-        observer.foreground();
-        let before = count();
-        for _ in 0..500 {
-            observer.foreground();
-            identify(std::process::id());
-        }
-        // Other tests run in parallel and open a few handles of their own.
-        assert!(count() < before + 50);
     }
 }

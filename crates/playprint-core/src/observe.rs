@@ -56,7 +56,10 @@ pub enum Foreground {
     None,
     /// Windows refused to identify the process.
     Denied,
-    Process { id: ProcessId, path: String },
+    Process {
+        id: ProcessId,
+        path: String,
+    },
 }
 
 pub trait Observer: Send {
