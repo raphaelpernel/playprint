@@ -503,6 +503,18 @@
   transition: width var(--smooth);
 }
 
+/* A narrow cover: the letters go under the number. */
+@container content (max-width: 960px) {
+  .rank .cover {
+    padding-top: 20px;
+    font-size: 30px;
+  }
+
+  .legend {
+    column-gap: 16px;
+  }
+}
+
 /* Nothing to show, or not readable */
 
 .message {

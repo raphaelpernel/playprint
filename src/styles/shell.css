@@ -101,13 +101,25 @@
   height: 27px;
   padding: 0 9px 0 6px;
   border-radius: 8px;
-  color: var(--tone);
+  color: var(--tone, var(--text-body));
   font-size: 13px;
   font-weight: 700;
 }
 
+.tracking[data-state="waiting"] {
+  --tone: var(--waiting);
+}
+
+.tracking[data-state="paused"],
+.tracking[data-state="check"] {
+  --tone: var(--paused);
+}
+
+.tracking[data-state="error"] {
+  --tone: var(--error);
+}
+
 .tracking[data-state="playing"] {
-  border-color: transparent;
   color: var(--art-text);
   background: var(--art-panel);
 }
