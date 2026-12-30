@@ -47,22 +47,35 @@ export function groupOf(game: Game): Group {
     : "followed";
 }
 
+export const isPlayed = (game: Game) => game.sessions > 0;
+
+export type Origin = SourceRow["source"] | "manual";
+
+export const originOf = (game: Game): Origin => game.source ?? "manual";
+
+/** Short: it stands beside the title of the game. */
+export const ORIGINS: Record<Origin, string> = {
+  steam: "Steam",
+  epic: "Epic",
+  battlenet: "Battle.net",
+  manual: "Manuel",
+};
+
 /** Where a game comes from and what is known about it. */
 export function gameLine(game: Game): string {
-  const source =
-    game.source === null
-      ? "Ajouté à la main"
-      : game.source === "battlenet"
-        ? "Battle.net"
-        : SOURCES[game.source];
+  const origin = ORIGINS[originOf(game)];
   switch (game.state) {
     case "confirm":
     case "shared":
-      return `${source} · à confirmer, rien n’est compté`;
+      return `${origin} · à confirmer, rien n’est compté`;
     case "uninstalled":
-      return `${source} · n’est plus installé, heures conservées`;
+      return `${origin} · désinstallé`;
     case "ready":
-      return `${source} · ${game.sessions > 0 ? "déjà joué" : "pas encore joué"}`;
+      return isPlayed(game)
+        ? origin
+        : game.source === null
+          ? "Ajouté à la main"
+          : `${origin} · détecté`;
   }
 }
 

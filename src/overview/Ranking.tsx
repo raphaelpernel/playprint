@@ -20,7 +20,7 @@ export function Ranking(props: { stats: Stats; onAll: () => void }) {
       <ol className="ranking">
         {top.map((game, index) => (
           <li key={game.id} className="rank">
-            <Cover title={game.name}>
+            <Cover game={game.id} title={game.name} wide>
               <span className="rank-number" aria-hidden="true">
                 {String(index + 1).padStart(2, "0")}
               </span>

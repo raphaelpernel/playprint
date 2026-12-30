@@ -1,3 +1,4 @@
+import ArrowLeft from "@appica/icons-react/icons/arrows/arrow-left";
 import AlertTriangle from "@appica/icons-react/icons/system/alert-triangle";
 import Calendar from "@appica/icons-react/icons/system/calendar";
 import Gamepad from "@appica/icons-react/icons/devices/device-gamepad-2";
@@ -18,11 +19,48 @@ import Radar from "@appica/icons-react/icons/map-and-travel/radar";
 import Restore from "@appica/icons-react/icons/shapes/squares";
 import Right from "@appica/icons-react/icons/arrows/chevron-right";
 import Stack from "@appica/icons-react/icons/design/stack-2";
+import Check from "@appica/icons-react/icons/system/check";
+import Clock from "@appica/icons-react/icons/system/clock";
+import Desktop from "@appica/icons-react/icons/devices/device-desktop";
+import Dots from "@appica/icons-react/icons/system/dots";
+import Down from "@appica/icons-react/icons/arrows/chevron-down";
+import Eye from "@appica/icons-react/icons/system/eye";
+import EyeOff from "@appica/icons-react/icons/system/eye-off";
+import File from "@appica/icons-react/icons/document/file-code";
+import Filter from "@appica/icons-react/icons/system/filter-2";
+import Info from "@appica/icons-react/icons/system/info-circle";
+import Pencil from "@appica/icons-react/icons/text-editing/pencil";
+import Photo from "@appica/icons-react/icons/media/photo";
+import Refresh from "@appica/icons-react/icons/arrows/refresh";
+import Search from "@appica/icons-react/icons/system/search";
+import Sort from "@appica/icons-react/icons/system/sort-descending";
+import Trash from "@appica/icons-react/icons/system/trash";
+import Undo from "@appica/icons-react/icons/arrows/arrow-back-up";
+import Window from "@appica/icons-react/icons/buildings/window";
 import Close from "@appica/icons-react/icons/system/x";
 
 /** Each one by its own path, so that only these reach the build. */
 const ICONS = {
   alert: AlertTriangle,
+  back: ArrowLeft,
+  check: Check,
+  clock: Clock,
+  desktop: Desktop,
+  dots: Dots,
+  down: Down,
+  eye: Eye,
+  eyeOff: EyeOff,
+  file: File,
+  filter: Filter,
+  info: Info,
+  pencil: Pencil,
+  photo: Photo,
+  refresh: Refresh,
+  search: Search,
+  sort: Sort,
+  trash: Trash,
+  undo: Undo,
+  window: Window,
   calendar: Calendar,
   close: Close,
   gamepad: Gamepad,

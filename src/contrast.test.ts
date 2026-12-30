@@ -31,18 +31,22 @@ function contrast(front: string, back: string, theme: 0 | 1): number {
   return (Math.max(one, two) + 0.05) / (Math.min(one, two) + 0.05);
 }
 
-/** Every pair the page draws, except the text over the picture of the overview:
- *  that one depends on its pixels. */
+/** Every pair the page draws on a solid colour, except the text over the picture
+ *  of the overview: that one depends on its pixels. */
 const TEXT: [string, string[]][] = [
   ["text", ["canvas", "sidebar", "panel", "tracking", "control", "control-hover", "picker", "picker-active", "hover"]],
   ["text-body", ["canvas", "sidebar", "panel", "tracking", "picker", "hover", "control"]],
   ["text-muted", ["canvas", "panel", "hover"]],
+  ["text", ["nav-active"]],
+  ["text-body", ["nav-active"]],
+  ["on-danger", ["danger", "danger-hover"]],
+  ["art-muted", ["art-panel"]],
   ["action", ["canvas", "panel", "tracking", "nav-active"]],
   ["nav-active-text", ["nav-active"]],
   ["on-primary", ["primary", "primary-hover"]],
   ["unit", ["canvas"]],
   ["waiting", ["tracking"]],
-  ["playing", ["panel", "canvas"]],
+  ["playing", ["panel", "canvas", "tracking"]],
   ["paused", ["tracking"]],
   ["error", ["tracking", "canvas", "panel"]],
   ["art-text", ["art", "art-panel"]],
@@ -57,6 +61,11 @@ const GRAPHICS: [string, string[]][] = [
   ["series-others", ["canvas", "panel"]],
   ["focus", ["canvas", "sidebar", "panel", "tracking", "picker", "nav-active"]],
   ["border-strong", ["canvas", "panel"]],
+  ["action", ["control", "hover"]],
+  ["playing", ["control"]],
+  ["paused", ["panel"]],
+  ["text-muted", ["control"]],
+  ["art-icon", ["art-panel"]],
 ];
 
 const pairs = (list: [string, string[]][], least: number) =>
@@ -74,3 +83,32 @@ test.each([...pairs(TEXT, 4.5), ...pairs(GRAPHICS, 3)])(
     expect(contrast(front, back, theme)).toBeGreaterThanOrEqual(least);
   },
 );
+
+/** On the page of a game, a veil of the page colour lies over the picture. The
+ *  worst one it can meet is white all over, or black all over. */
+const veil = (name: string) =>
+  Number(tokens.match(new RegExp(`--${name}: (\\d+)%`))?.[1]) / 100;
+
+function throughVeil(front: string, name: string, picture: number, theme: 0 | 1) {
+  const mixed = [1, 3, 5].map((at) => {
+    const page = parseInt((colours.get("canvas")?.[theme] ?? "").slice(at, at + 2), 16);
+    return Math.round(page * veil(name) + picture * (1 - veil(name)))
+      .toString(16)
+      .padStart(2, "0");
+  });
+  colours.set("mixed", [`#${mixed.join("")}`, `#${mixed.join("")}`]);
+  return contrast(front, "mixed", theme);
+}
+
+test.each([
+  ["text", "veil-text", 4.5],
+  ["text-body", "veil-text", 4.5],
+  ["action", "veil-text", 3],
+  ["text-body", "veil-bar", 3],
+] as const)("%s through %s stays readable on any picture", (front, name, least) => {
+  for (const theme of [0, 1] as const) {
+    for (const picture of [0, 255]) {
+      expect(throughVeil(front, name, picture, theme)).toBeGreaterThanOrEqual(least);
+    }
+  }
+});

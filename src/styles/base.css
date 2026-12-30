@@ -31,6 +31,8 @@ body,
 h1,
 h2,
 p,
+dl,
+dd,
 ul,
 ol,
 fieldset {
@@ -69,7 +71,8 @@ strong {
 }
 
 button,
-input {
+input,
+select {
   color: inherit;
   font: inherit;
   font-variant-numeric: inherit;
@@ -132,6 +135,23 @@ svg {
   cursor: default;
 }
 
+.button.plain {
+  background: none;
+}
+
+.button.plain:hover {
+  background: var(--hover);
+}
+
+.button.danger {
+  color: var(--on-danger);
+  background: var(--danger);
+}
+
+.button.danger:hover {
+  background: var(--danger-hover);
+}
+
 .link {
   display: inline-flex;
   gap: 4px;
@@ -160,6 +180,9 @@ svg {
 /* Windows' own high contrast colours: borders say what backgrounds no longer do. */
 @media (forced-colors: active) {
   .button,
+  .card,
+  .dialog,
+  .menu-list,
   .nav button[aria-current="page"],
   .picker label:has(:checked) {
     border: 2px solid ButtonText;
@@ -167,7 +190,9 @@ svg {
 
   .segment,
   .swatch,
-  .progress span {
+  .progress span,
+  .ratio span,
+  .timeline span {
     forced-color-adjust: none;
   }
 }

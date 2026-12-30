@@ -1,23 +1,5 @@
 import type { Status } from "./api";
 
-export function statusTitle(status: Status): string {
-  switch (status.kind) {
-    case "waiting":
-      return "En attente";
-    case "inGame":
-      return `En jeu · ${status.game}`;
-    case "paused":
-      return "En pause";
-    case "locked":
-    case "asleep":
-      return "Suivi arrêté";
-    case "unidentified":
-      return "Jeu non identifiable";
-    case "error":
-      return "Erreur";
-  }
-}
-
 export function statusDetail(status: Status): string {
   switch (status.kind) {
     case "waiting":
@@ -33,7 +15,7 @@ export function statusDetail(status: Status): string {
     case "asleep":
       return "Windows a annoncé une mise en veille. Le suivi reprend tout seul, au plus tard 30 secondes après le réveil.";
     case "unidentified":
-      return "Windows refuse d’indiquer quel programme est au premier plan. Si c’est un jeu, son temps n’est pas compté : vérifie son fichier avec « Modifier le fichier ».";
+      return "Windows refuse d’indiquer quel programme est au premier plan. Si c’est un jeu, son temps n’est pas compté : ouvre sa fiche et vérifie son fichier avec « Modifier le fichier ».";
     case "error":
       return status.message;
   }

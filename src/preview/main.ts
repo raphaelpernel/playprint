@@ -1,12 +1,15 @@
 /** The real page, with invented data in place of Rust. Never in the build:
  *  only `preview.html` leads here, and only the development server serves it.
  *
- *  /preview.html?state=playing&theme=dark&screen=games&period=year&bar=off */
+ *  /preview.html?state=playing&theme=dark&screen=games&period=year&bar=off
+ *  /preview.html?state=playing&screen=game&game=2&file=slow
+ *  `game` is a place in the list of the state, `file` what choosing a file gives. */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { setTheme, type Period, type Theme } from "../api";
-import { statsOf } from "./history";
-import { STATES } from "./states";
+import { setTheme, type Period, type Span, type Theme } from "../api";
+import { artOf, drawnAddress } from "./art";
+import { historyOf, idOf, isLive, statsOf } from "./history";
+import { DRAWN, STATES } from "./states";
 import "./selector.css";
 
 const address = new URLSearchParams(location.search);
@@ -15,6 +18,38 @@ const state = STATES[chosen("state", "playing")] ?? STATES["playing"];
 if (!state) throw new Error("No such state");
 let overview = structuredClone(state.overview);
 const active = overview.status;
+/** A place is emptied by a deletion: the others keep their number. */
+const played = [...state.history] as (typeof state.history[number] | undefined)[];
+const kept = () => played.filter((one) => one !== undefined);
+const drawn = state.drawn ?? DRAWN;
+const own = new Set<number>();
+const running = () => overview.recent.find(({ open }) => open);
+
+type Game = (typeof overview.games)[number];
+const change = (id: unknown, part: Partial<Game>) => {
+  overview = {
+    ...overview,
+    games: overview.games.map((game) => (game.id === id ? { ...game, ...part } : game)),
+  };
+  changed();
+};
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** What `?file=` says about the file that was just chosen. */
+async function checked() {
+  switch (chosen("file", "found")) {
+    case "slow":
+      await wait(4000);
+      return;
+    case "unreachable":
+      await wait(6000);
+      throw "Le disque de ce fichier ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
+    case "missing":
+      throw "Ce fichier est introuvable.";
+    case "used":
+      throw "Ce fichier est déjà associé à « Comète Zéro ».";
+  }
+}
 
 /** Stands for the theme of the window: `theme.ts` reads and follows it. */
 const windows = matchMedia("(prefers-color-scheme: dark)");
@@ -36,7 +71,7 @@ const changed = () => void emit("overview-changed");
 
 mockWindows("main");
 mockIPC(
-  (command, payload) => {
+  async (command, payload) => {
     const sent = (payload ?? {}) as Record<string, unknown>;
     switch (command) {
       case "set_theme":
@@ -50,15 +85,20 @@ mockIPC(
         void emit("tauri://resize", { width: innerWidth, height: innerHeight });
         return;
     }
+    if (command === "plugin:dialog|open") return "D:\\Jeux\\Nouveau Monde\\monde.exe";
     if (command.startsWith("plugin:")) return null;
     if (state.unreadable) throw state.unreadable;
     switch (command) {
       case "overview":
         return structuredClone(overview);
       case "stats":
-        return statsOf(state.history, sent["period"] as Period, state.since);
+        return statsOf(kept(), sent["period"] as Period, state.since);
       case "set_paused": {
         const paused = sent["paused"] === true;
+        if (paused) {
+          const { recent } = overview;
+          overview = { ...overview, recent: recent.map((one) => ({ ...one, open: false })) };
+        }
         overview = {
           ...overview,
           paused,
@@ -72,15 +112,63 @@ mockIPC(
         return;
       }
       case "set_ignored":
-        overview = {
-          ...overview,
-          games: overview.games.map((game) =>
-            game.id === sent["game"]
-              ? { ...game, ignored: sent["ignored"] === true }
-              : game,
-          ),
-        };
+        change(sent["game"], { ignored: sent["ignored"] === true });
+        return;
+      case "rename_game":
+        if (!String(sent["name"]).trim()) throw "Donne un nom à ce jeu.";
+        change(sent["game"], { name: String(sent["name"]).trim() });
+        return;
+      case "history": {
+        const live = running()?.game;
+        return historyOf(
+          played.map((one) => (one && live && isLive(one, live) ? undefined : one)),
+          Number(sent["game"]),
+          sent["span"] as Span,
+          Number(sent["offset"]),
+          Number(sent["limit"]),
+        );
+      }
+      case "delete_session": {
+        const id = Number(sent["session"]);
+        const one = played[id];
+        if (!one) throw "Cette session n'existe plus.";
+        played[id] = undefined;
+        overview = { ...overview, recent: overview.recent.filter((row) => row.id !== id) };
+        const game = overview.games.find((game) => game.id === idOf(one.game));
+        if (game && one.minutes >= 0.5) {
+          change(game.id, {
+            sessions: game.sessions - 1,
+            totalMs: game.totalMs - one.minutes * 60_000,
+          });
+        } else changed();
+        return;
+      }
+      case "covers":
+        return artOf(overview.games, state.overview.games, drawn, own);
+      case "set_cover":
+        await checked();
+        own.add(Number(sent["game"]));
+        void emit("covers-changed");
+        return;
+      case "remove_cover":
+        own.delete(Number(sent["game"]));
+        void emit("covers-changed");
+        return;
+      case "check_file":
+        return checked();
+      case "change_file":
+        change(sent["game"], { path: String(sent["path"]), state: "ready" });
+        return;
+      case "choose_game_file":
+        change(sent["game"], { state: "ready" });
+        return;
+      case "refresh_games":
+        overview = { ...overview, detecting: true };
         changed();
+        setTimeout(() => {
+          overview = { ...overview, detecting: false };
+          changed();
+        }, 1500);
         return;
       case "game_files":
         return ["jeu_dx11.exe", "jeu_dx12.exe"];
@@ -92,13 +180,52 @@ mockIPC(
           ],
           refused: 1,
         };
-      case "add_game":
+      case "add_game": {
+        const name = String(sent["name"]).trim();
+        if (chosen("file", "found") === "used") await checked();
+        overview = {
+          ...overview,
+          games: [
+            ...overview.games,
+            {
+              id: idOf(name),
+              name,
+              path: String(sent["path"]),
+              ignored: false,
+              totalMs: 0,
+              sessions: 0,
+              lastPlayedUtcMs: null,
+              source: null,
+              sourceId: null,
+              state: "ready",
+            },
+          ],
+        };
+        changed();
         return false;
+      }
     }
     return null;
   },
   { shouldMockEvents: true },
 );
+
+const internals = (window as unknown as {
+  __TAURI_INTERNALS__: { convertFileSrc?: (path: string) => string };
+}).__TAURI_INTERNALS__;
+internals.convertFileSrc = (asked) => drawnAddress(asked, state.overview.games, drawn);
+
+/** Rust tells each second of the session, only while the game is played. */
+let second = 0;
+setInterval(() => {
+  const session = running();
+  if (!session || overview.status.kind !== "inGame") return;
+  second += 1000;
+  void emit("session-time", {
+    gameId: session.gameId,
+    durationMs: session.durationMs + second,
+  });
+}, 1000);
 
 await setTheme(chosen("theme", "system") as Theme);
 await import("../main");
@@ -109,7 +236,17 @@ function press(selector: string) {
   if (target) target.click();
   else requestAnimationFrame(() => press(selector));
 }
-if (chosen("screen", "overview") === "games") press("#nav-games");
+const screen = chosen("screen", "overview");
+if (screen !== "overview") press("#nav-games");
+if (screen === "game") {
+  const place = address.get("game");
+  const game =
+    place === null
+      ? (overview.games.find(({ id }) => id === running()?.gameId) ?? overview.games[0])
+      : overview.games[Number(place)];
+  if (game?.ignored) press("#ignored-fold");
+  if (game) press(`#game-${game.id}`);
+}
 const period = ["week", "month", "year"].indexOf(chosen("period", "week"));
 if (period > 0) press(`.picker label:nth-of-type(${period + 1}) input`);
 
@@ -128,7 +265,18 @@ function addSelector() {
   };
   add("state", Object.entries(STATES).map(([key, { name }]) => [key, name]), "playing");
   add("theme", [["system", "Système"], ["light", "Clair"], ["dark", "Sombre"]], "system");
-  add("screen", [["overview", "Aperçu"], ["games", "Jeux"]], "overview");
+  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"]], "overview");
+  add(
+    "file",
+    [
+      ["found", "Fichier trouvé"],
+      ["slow", "Fichier lent"],
+      ["unreachable", "Disque muet"],
+      ["missing", "Fichier absent"],
+      ["used", "Fichier déjà pris"],
+    ],
+    "found",
+  );
   bar.addEventListener("change", (event) => {
     const select = event.target as HTMLSelectElement;
     address.set(select.name, select.value);

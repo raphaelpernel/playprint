@@ -1,14 +1,3 @@
-/** Rounded down, for display only: Rust keeps the exact duration. */
-export function formatDuration(ms: number): string {
-  const seconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const pad = (value: number) => String(value).padStart(2, "0");
-  if (hours > 0) return `${hours} h ${pad(minutes % 60)} min`;
-  if (minutes > 0) return `${minutes} min ${pad(seconds % 60)} s`;
-  return `${seconds} s`;
-}
-
 const NBSP = "\u00a0";
 const two = (value: number) => String(value).padStart(2, "0");
 const thousands = (value: number) =>
@@ -127,12 +116,38 @@ const dateTime = new Intl.DateTimeFormat("fr-FR", {
   hour: "2-digit",
   minute: "2-digit",
 });
-const time = new Intl.DateTimeFormat("fr-FR", { timeStyle: "short" });
 
 export const formatDateTime = (utcMs: number) => dateTime.format(utcMs);
-export const formatTime = (utcMs: number) => time.format(utcMs);
 
 export function nameFromPath(path: string): string {
   const file = path.split(/[\\/]/).at(-1) ?? "";
   return file.replace(/\.exe$/i, "");
+}
+
+/** "21 h 00", on the clock of this PC. */
+export function hourText(utcMs: number): string {
+  const date = new Date(utcMs);
+  return `${two(date.getHours())}${NBSP}h${NBSP}${two(date.getMinutes())}`;
+}
+
+/** The local day of a moment, as "2026-12-31". */
+export function localDay(utcMs: number): string {
+  const date = new Date(utcMs);
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/** "Samedi 12 décembre 2026" */
+export function fullDay(utcMs: number): string {
+  const day = localDay(utcMs);
+  return `${capital(longWeekday.format(parse(day)))} ${longDay(day)}`;
+}
+
+/** "Aujourd’hui", "Hier" or "2 déc. 2026" */
+export function lastDay(utcMs: number, today: string): string {
+  const day = localDay(utcMs);
+  const date = parse(day);
+  const age = parse(today).getTime() - date.getTime();
+  if (age === 0) return "Aujourd’hui";
+  if (age === 86_400_000) return "Hier";
+  return `${dayNumber(date)} ${shortMonth.format(date)} ${date.getUTCFullYear()}`;
 }

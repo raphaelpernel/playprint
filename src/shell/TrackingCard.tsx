@@ -3,17 +3,22 @@ import { setPaused, type Overview, type Status } from "../api";
 import { Cover } from "../Cover";
 import { clock } from "../format";
 import { Icon } from "../icons";
-import { cardText, sessionMs } from "./trackingText";
+import { openSession, useSessionTime } from "../timer";
+import { statusDetail } from "../status";
+import { cardText } from "./trackingText";
 
 export function TrackingCard(props: {
   status: Status;
   overview: Overview | undefined;
+  /** The page already has the pause control. */
+  pausedElsewhere: boolean;
   onDetails: () => void;
 }) {
   const [failure, setFailure] = useState("");
   const { status, overview } = props;
   const text = cardText(status);
-  const time = text.state === "playing" ? sessionMs(overview) : undefined;
+  const counted = useSessionTime(overview);
+  const time = text.state === "playing" ? counted : undefined;
 
   const toggle = (paused: boolean) => {
     setFailure("");
@@ -21,9 +26,16 @@ export function TrackingCard(props: {
   };
 
   return (
-    <section className="tracking" data-state={text.state} aria-label="Suivi">
-      {text.state === "playing" && <Cover title={text.title} />}
-      {/* The time is left out: it would be read out every two seconds. */}
+    <section
+      className="tracking"
+      data-state={text.state}
+      aria-label="Suivi"
+      title={statusDetail(status)}
+    >
+      {text.state === "playing" && (
+        <Cover game={openSession(overview)?.gameId} title={text.title} wide />
+      )}
+      {/* The time is left out: it would be read out every second. */}
       <div role="status">
         <p className="badge">
           <Icon name={text.icon} size={18} />
@@ -46,9 +58,10 @@ export function TrackingCard(props: {
           )}
         </div>
       </div>
-      {overview && (
+      {overview && !props.pausedElsewhere && (
         <button
           type="button"
+          id="pause"
           className="round"
           aria-label={overview.paused ? "Reprendre le suivi" : "Mettre le suivi en pause"}
           title={overview.paused ? "Reprendre" : "Mettre en pause"}

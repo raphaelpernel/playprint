@@ -6,7 +6,9 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/overview.css";
-import "./styles/library.css";
+import "./styles/ui.css";
+import "./styles/games.css";
+import "./styles/game.css";
 
 followTheme();
 const root = document.getElementById("root");

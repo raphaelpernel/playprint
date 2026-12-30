@@ -35,6 +35,9 @@
   --playing: light-dark(#007359, #56f6c1);
   --paused: light-dark(#985b00, #ffd274);
   --error: light-dark(#bb2241, #ff8993);
+  --danger: light-dark(#bb2241, #ff8993);
+  --danger-hover: light-dark(#9c1a35, #ffa5ad);
+  --on-danger: light-dark(#ffffff, #2a0910);
 
   --series-1: light-dark(#225cf4, #538bff);
   --series-2: light-dark(#8442e5, #b78aff);
@@ -46,8 +49,17 @@
   --art-panel: #0c1623;
   --art-text: #f6f8ff;
   --art-playing: #56f6c1;
+  --art-muted: #b9c4d8;
+  --art-icon: #8fb4ff;
+  --art-border: light-dark(#10193229, #ffffff24);
+  --art-border-hover: light-dark(#10193280, #ffffff80);
   --art-control: #f6f8ff;
   --art-on-control: #0d1321;
+  /* How much of the page colour lies between a picture and what is written on it.
+     `contrast.test.ts` computes both against a white and a black picture. */
+  --veil-text: 88%;
+  --veil-bar: 66%;
+  --behind-dialog: light-dark(#10193252, #00000099);
   --close-hover: #c42b1c;
   --on-close-hover: #ffffff;
 
@@ -60,6 +72,7 @@
 [data-theme="light"] {
   color-scheme: light;
   --empreinte: url("../assets/empreinte-light.webp");
+  --waves: url("../assets/waves-light.svg");
   --fade-down: linear-gradient(180deg, #f7f9fdc7 0%, #f7f9fd4a 18%, #f7f9fd00 36%, #f7f9fd00 68%, #f7f9fdeb 91%, #f7f9fd 100%);
   --fade-side: linear-gradient(90deg, #f7f9fd 0%, #f7f9fdfc 25%, #f7f9fdeb 36%, #f7f9fdbd 41%, #f7f9fd1c 50%, #f7f9fd00 68%);
   --logo-from: #00a5ff;
@@ -70,6 +83,7 @@
 [data-theme="dark"] {
   color-scheme: dark;
   --empreinte: url("../assets/empreinte-dark.webp");
+  --waves: url("../assets/waves-dark.svg");
   --fade-down: linear-gradient(180deg, #090b11de 0%, #090b1161 18%, #090b1105 36%, #090b1100 67%, #090b11e6 90%, #090b11 100%);
   --fade-side: linear-gradient(90deg, #090b11 0%, #090b11f7 25%, #090b11cc 37%, #090b113b 50%, #090b1100 68%);
   --logo-from: #aeedff;

@@ -1,5 +1,7 @@
 import type { Overview } from "../api";
-import { TODAY, overviewOf, type Played } from "./history";
+import type { Drawn } from "./art";
+import { idOf, overviewOf, TODAY, type Played } from "./history";
+import type { Scene } from "./pictures";
 
 /** One entry of the selector, and `?state=` in the address. Add the states of
  *  a new screen here. Invented titles only. */
@@ -10,6 +12,8 @@ export interface State {
   overview: Overview;
   /** The data cannot be read: every command answers this. */
   unreadable?: string;
+  /** Instead of the usual pictures, by title. */
+  drawn?: Record<string, Drawn>;
 }
 
 const A = "Comète Zéro";
@@ -17,8 +21,36 @@ const B = "Les Îles de Verre";
 const C = "Nocturne IV";
 const D = "Petit Potager";
 const E = "Rallye Boréal";
+const F = "Fort Cendré";
+const G = "Marée Haute";
+const H = "Dérive Nord";
 const LONG =
   "La Très Longue Chronique des Royaumes Oubliés du Nord : Édition Définitive Augmentée";
+
+/** Where each one comes from, instead of the usual turn. */
+export const STORES: Record<string, Overview["games"][number]["source"]> = {
+  [A]: "steam",
+  [B]: "battlenet",
+  [C]: "battlenet",
+  [D]: null,
+  [E]: "steam",
+  [F]: "epic",
+  [G]: "steam",
+  [H]: null,
+};
+
+/** Titles at the top or at the foot, wide pictures or not, and one game without
+ *  any picture: what a real library mixes. */
+export const DRAWN: Record<string, Drawn> = {
+  [A]: { scene: "planet", title: "foot", wide: true },
+  [B]: { scene: "islands", title: "top", ink: "#0d3b45", wide: true },
+  [C]: { scene: "city", title: "foot", short: true },
+  [D]: { scene: "garden", title: "foot", ink: "#3d5b34" },
+  [E]: { scene: "rally", title: "top", wide: true },
+  [F]: { scene: "fort", title: "foot" },
+  [G]: { scene: "tide", title: "foot" },
+  [LONG]: { scene: "planet", wide: true },
+};
 
 const at = (day: number, game: string, minutes: number, sessions = 1): Played => ({
   day: `2026-12-${String(day).padStart(2, "0")}`,
@@ -31,14 +63,15 @@ const at = (day: number, game: string, minutes: number, sessions = 1): Played =>
 const week = [
   at(7, A, 103),
   at(8, A, 74),
-  at(8, B, 102),
+  { ...at(8, B, 102), hour: 21 },
   at(9, A, 40),
   at(9, C, 102),
-  at(10, B, 116),
+  { ...at(10, B, 116), hour: 17.5 },
   at(11, A, 100),
   at(11, C, 88),
-  at(12, A, 151),
-  at(12, B, 80),
+  { ...at(12, A, 151), hour: 22.5, breaks: [11] },
+  { ...at(12, A, 0.3), hour: 20 },
+  { ...at(12, B, 80), hour: 21, breaks: [6, 4] },
   at(13, A, 96),
   at(13, B, 70),
 ];
@@ -63,12 +96,12 @@ function invented(from: string, to: string, games: string[], most: number): Play
   return played;
 }
 
-const older = invented("2025-10-04", "2026-12-06", [A, B, C, D, E], 210);
+const older = invented("2025-10-04", "2026-12-06", [A, B, C, D, E, F, G, H], 210);
 const usual = [...older, ...week];
 const since = "2025-10-04";
 const live = { game: B, ms: 70 * 60_000 };
 
-const calm = (history: Played[]) => overviewOf(history);
+const calm = (history: Played[]) => overviewOf(history, undefined, STORES);
 const withStatus = (
   status: Overview["status"],
   more: Partial<Overview> = {},
@@ -81,7 +114,88 @@ const usualState = (name: string, overview: Overview): State => ({
   overview,
 });
 
-const known = calm([at(1, A, 0, 0), at(1, B, 0, 0), at(1, C, 0, 0), at(1, D, 0, 0)]);
+const known = calm([A, B, C, D, H].map((game) => at(1, game, 0, 0)));
+
+const FIRST = ["Vallée", "Cité", "Forge", "Marais", "Tour", "Route", "Jardin", "Port", "Mine", "Serre"];
+const SECOND = [
+  "de Brume", "d’Ardoise", "aux Corbeaux", "du Vieux Phare", "des Trois Ours", "de Sel",
+  "sans Étoiles", "du Dernier Été", "de Cuivre", "aux Mille Pas", "des Deux Lunes",
+  "de Verre Bleu", "du Silence", "des Marées", "de Papier", "aux Échos", "de Janvier",
+  "du Colporteur", "des Hautes Herbes", "de Poussière", "du Passeur", "des Fougères",
+  "de Craie", "aux Lucioles", "du Contre-Jour", "de Laine", "des Cimes", "de l’Étang",
+  "du Grand Hiver", "aux Lanternes",
+];
+const SCENES: Scene[] = [
+  "planet", "islands", "city", "garden", "rally", "fort", "tide", "white", "noise", "black",
+];
+
+/** A big library: half of it played, the rest detected, a few of each other kind. */
+function library(name: string, size: number): State {
+  const names = Array.from(
+    { length: size },
+    (_, index) => `${FIRST[index % FIRST.length]} ${SECOND[(Math.floor(index / FIRST.length) + index * 7) % SECOND.length]}`,
+  );
+  const played = names.slice(0, size / 2);
+  const history = played.flatMap((game, index) =>
+    Array.from({ length: 1 + ((index * 5) % 4) }, (_, turn): Played => {
+      const day = Date.parse("2026-12-12") - (index * 1.3 + turn * 9) * 86_400_000;
+      return {
+        day: new Date(day).toISOString().slice(0, 10),
+        game,
+        minutes: 20 + ((index * 37 + turn * 53) % 200),
+      };
+    }),
+  );
+  const overview = calm(history);
+  overview.games.forEach((game, index) => {
+    if (index % 9 === 5) game.state = "uninstalled";
+  });
+  const sources = ["steam", "steam", "epic", "steam", "battlenet"] as const;
+  names.slice(size / 2).forEach((title, index) => {
+    const source = sources[index % sources.length] ?? "steam";
+    overview.games.push({
+      id: idOf(title),
+      name: title,
+      path: `D:\\Jeux\\${title}`,
+      ignored: index % 11 === 4,
+      totalMs: 0,
+      sessions: 0,
+      lastPlayedUtcMs: null,
+      source,
+      sourceId: String(index),
+      state: index % 8 === 1 && index < 60 ? "confirm" : "ready",
+    });
+  });
+  const drawn = Object.fromEntries(
+    names.flatMap((title, index): [string, Drawn][] => {
+      const scene = SCENES[(index * 3) % SCENES.length];
+      if (!scene || index % 6 === 4) return [];
+      const ink = scene === "white" || scene === "garden" ? "#20262e" : "#ffffff";
+      return [[title, { scene, title: index % 3 ? "foot" : "top", ink, wide: index % 2 === 0 }]];
+    }),
+  );
+  return { name, history, since, overview, drawn };
+}
+
+const alone = (name: string, history: Played[], change: Partial<Overview["games"][number]> = {}): State => {
+  const overview = calm(history);
+  const [first, ...rest] = overview.games;
+  return {
+    name,
+    history,
+    since,
+    overview: { ...overview, games: first ? [{ ...first, ...change }, ...rest] : [] },
+  };
+};
+
+const HARD: Record<string, Drawn> = {
+  "Page Blanche": { scene: "white", wide: true, title: "foot", ink: "#d9d9d9" },
+  "Nuit Totale": { scene: "black", wide: true },
+  "Grand Bazar": { scene: "noise", wide: true, title: "top" },
+  "Image Perdue": { scene: "planet", wide: true, broken: true },
+  "Seulement Large": { scene: "rally", cover: false, wide: true },
+};
+const hard = Object.keys(HARD).map((game, index) => at(13 - index, game, 150 - index * 20));
 const toConfirm: Overview["games"] = [
   {
     id: 50,
@@ -90,6 +204,7 @@ const toConfirm: Overview["games"] = [
     ignored: false,
     totalMs: 0,
     sessions: 0,
+    lastPlayedUtcMs: null,
     source: "steam",
     sourceId: "50",
     state: "confirm",
@@ -101,6 +216,7 @@ const toConfirm: Overview["games"] = [
     ignored: true,
     totalMs: 7_200_000,
     sessions: 3,
+    lastPlayedUtcMs: Date.parse("2026-08-04T20:00:00"),
     source: null,
     sourceId: null,
     state: "ready",
@@ -109,7 +225,7 @@ const toConfirm: Overview["games"] = [
 
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
-    ...overviewOf(usual, live),
+    ...overviewOf(usual, live, STORES),
     status: { kind: "inGame", game: B },
   }),
   waiting: usualState(
@@ -119,7 +235,7 @@ export const STATES: Record<string, State> = {
     }),
   ),
   suspended: usualState("En attente, session suspendue", {
-    ...overviewOf(usual, live),
+    ...overviewOf(usual, live, STORES),
     status: { kind: "waiting", suspended: B },
   }),
   paused: usualState("En pause", withStatus({ kind: "paused" }, { paused: true })),
@@ -127,7 +243,7 @@ export const STATES: Record<string, State> = {
   asleep: usualState("Suivi arrêté, PC en veille", withStatus({ kind: "asleep" })),
   unidentified: usualState(
     "Jeu non identifiable",
-    withStatus({ kind: "unidentified" }, { deniedUtcMs: Date.parse(`${TODAY}T19:00:00Z`) }),
+    withStatus({ kind: "unidentified" }, { deniedUtcMs: Date.parse(`${TODAY}T19:00:00`) }),
   ),
   error: usualState(
     "Erreur de suivi",
@@ -198,4 +314,31 @@ export const STATES: Record<string, State> = {
       },
     };
   })(),
+  pictures: {
+    name: "Images difficiles",
+    history: hard,
+    since,
+    overview: calm(hard),
+    drawn: HARD,
+  },
+  library60: library("60 jeux", 60),
+  library300: library("300 jeux", 300),
+  single: alone("Une seule session", [{ ...at(12, A, 80), hour: 21 }]),
+  marathon: alone("Une session de 31 heures", [
+    { ...at(11, A, 31 * 60), hour: 9.5, breaks: [45, 20, 70, 15] },
+  ]),
+  sessions5000: alone(
+    "5 000 sessions",
+    Array.from({ length: 5000 }, (_, index): Played => ({
+      day: new Date(Date.parse(TODAY) - Math.floor(index / 5) * 86_400_000)
+        .toISOString()
+        .slice(0, 10),
+      game: A,
+      minutes: index % 17 === 3 ? 0.4 : 12 + ((index * 31) % 90),
+      hour: 8 + (index % 5) * 3,
+      ...(index % 6 === 0 && { breaks: [5] }),
+    })),
+  ),
+  uninstalled: alone("Jeu désinstallé", usual, { state: "uninstalled" }),
+  ignored: alone("Jeu ignoré", usual, { ignored: true }),
 };
