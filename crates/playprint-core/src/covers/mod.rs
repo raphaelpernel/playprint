@@ -36,7 +36,7 @@ pub use online::{Failed, Reply, Transport};
 pub use winhttp::WinHttp;
 
 use online::{Download, Search};
-use picture::{MAX_BYTES, MAX_PLAYER_BYTES};
+use picture::{COVER_BOX, MAX_BYTES, MAX_PLAYER_BYTES, WIDE_BOX};
 use shelf::{Absent, Found, Kept, PLAYER, Retry, Shelf, State};
 
 /// "Steam has no such image" is asked again after this.
@@ -115,6 +115,16 @@ pub struct Art {
 enum Kind {
     Cover,
     Wide,
+}
+
+impl Kind {
+    /// What the kept image fits inside.
+    fn fit(self) -> (u32, u32) {
+        match self {
+            Self::Cover => COVER_BOX,
+            Self::Wide => WIDE_BOX,
+        }
+    }
 }
 
 /// Stops the calls that share it, when the app closes.
@@ -204,7 +214,8 @@ impl Covers {
     /// Copies the player's image: the original can then move or disappear.
     pub fn set_player_image(&self, game: GameId, original: &Path) -> Result<Image, Missing> {
         let bytes = player_file(original).map_err(|_| Missing::Refused)?;
-        let picture = picture::clean(&bytes, MAX_PLAYER_BYTES).ok_or(Missing::Refused)?;
+        let picture =
+            picture::clean(&bytes, MAX_PLAYER_BYTES, COVER_BOX).ok_or(Missing::Refused)?;
         let _one = self.writing();
         self.shelf
             .keep(game, PLAYER, &picture, Origin::Player)
@@ -331,7 +342,7 @@ impl Lookup<'_> {
     ) -> Option<Result<Image, Missing>> {
         let picture = files.iter().find_map(|file| {
             let bytes = local::read(file, MAX_BYTES as u64)?;
-            picture::clean(&bytes, MAX_BYTES)
+            picture::clean(&bytes, MAX_BYTES, kind.fit())
         })?;
         Some(self.keep(kind, &picture, origin))
     }
@@ -417,7 +428,7 @@ impl Lookup<'_> {
         match online::cover(network, app, kind, self.cancel) {
             Download::Body(bytes) => {
                 self.state.retry = None;
-                match picture::clean(&bytes, MAX_BYTES) {
+                match picture::clean(&bytes, MAX_BYTES, kind.fit()) {
                     Some(picture) => {
                         let kept = self.keep(kind, &picture, Origin::SteamOnline);
                         if kept.is_err() {

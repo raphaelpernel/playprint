@@ -451,7 +451,7 @@ fn live_covers_from_steam() {
         );
         let cover = art.cover.as_ref().expect("a cover");
         let bytes = std::fs::read(&cover.path).unwrap();
-        assert!(picture::clean(&bytes, MAX_BYTES).is_some());
+        assert!(picture::clean(&bytes, MAX_BYTES, COVER_BOX).is_some());
         let asked = *count.lock().unwrap();
         assert_eq!(fetch(&covers, &game, NOW + MINUTE), art);
         assert_eq!(*count.lock().unwrap(), asked, "asked twice");
@@ -720,7 +720,8 @@ fn too_long(path: &Path) {
     use std::io::{Seek, SeekFrom, Write};
     let whole = std::fs::read(path).unwrap();
     let image = &whole[..whole.len() - 20];
-    let length = 170_000_000u64;
+    // Just past what can be written here.
+    let length = picture::MAX_ENCODED as u64 + 1;
     let sum = image.iter().fold(0xcbf2_9ce4_8422_2325, |sum: u64, byte| {
         (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
     });
@@ -811,4 +812,19 @@ fn an_image_set_while_everything_is_deleted_is_whole_or_gone() {
             assert_eq!(files_of(&pc, 1), ["player.jpg"], "round {round}");
         }
     }
+}
+
+#[test]
+fn large_images_are_reduced_when_they_are_kept() {
+    let pc = Pc::new();
+    pc.steam_cache(10, "library_600x900.jpg", 1500, 2250);
+    pc.steam_cache(10, "library_hero.jpg", 2800, 900);
+    let covers = pc.covers(&offline());
+    let art = fetch(&covers, &steam("10"), NOW);
+    assert_eq!(size(&art.cover), Some((1200, 1800, Origin::SteamCache)));
+    assert_eq!(size(&art.wide), Some((2560, 823, Origin::SteamCache)));
+    let mine = pc.put("mine.png", &picture(1500, 2000, ImageFormat::Png));
+    let kept = covers.set_player_image(1, &mine).unwrap();
+    assert_eq!((kept.width, kept.height), (1200, 1600));
+    assert_eq!(covers.kept(1).cover, Some(kept));
 }

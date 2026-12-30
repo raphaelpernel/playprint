@@ -3,6 +3,7 @@
 use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 /// What is received from the network or read from a store's cache.
@@ -13,10 +14,13 @@ const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 32_000_000;
 const MAX_MEMORY: u64 = 256 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 90;
-/// No encoded image is longer. The largest accepted one, 32 million pixels with
-/// transparency, is 128 MB of raw pixels, and PNG adds well under 1 % to what it
-/// cannot compress: a quarter more is left as margin. JPEG stays far below.
-pub const MAX_ENCODED: usize = MAX_PIXELS as usize * 5;
+/// What a kept cover and a kept wide image fit inside, width then height.
+pub const COVER_BOX: (u32, u32) = (1200, 1800);
+pub const WIDE_BOX: (u32, u32) = (2560, 1440);
+/// No encoded image is longer. The largest one kept, a wide image with
+/// transparency, is 14.7 MB of raw pixels, and PNG adds well under 1 % to what
+/// it cannot compress: a quarter more is left as margin. JPEG stays far below.
+pub const MAX_ENCODED: usize = WIDE_BOX.0 as usize * WIDE_BOX.1 as usize * 5;
 
 /// An image ready to be kept.
 pub struct Clean {
@@ -27,8 +31,9 @@ pub struct Clean {
 }
 
 /// `None` unless `bytes` is a whole JPEG, PNG or WebP of a reasonable size.
-/// The format comes from the content, never from a name.
-pub fn clean(bytes: &[u8], limit: usize) -> Option<Clean> {
+/// The format comes from the content, never from a name. A larger image is
+/// reduced to fit inside `fit`, a smaller one keeps its size.
+pub fn clean(bytes: &[u8], limit: usize, fit: (u32, u32)) -> Option<Clean> {
     if bytes.len() > limit {
         return None;
     }
@@ -61,7 +66,35 @@ pub fn clean(bytes: &[u8], limit: usize) -> Option<Clean> {
     let orientation = decoder.orientation().ok()?;
     let mut picture = DynamicImage::from_decoder(decoder).ok()?;
     picture.apply_orientation(orientation);
-    encode(picture)
+    encode(reduced(picture, fit))
+}
+
+fn reduced(picture: DynamicImage, (width, height): (u32, u32)) -> DynamicImage {
+    if picture.width() <= width && picture.height() <= height {
+        return picture;
+    }
+    let resize = |picture: DynamicImage| picture.resize(width, height, FilterType::Lanczos3);
+    if !picture.color().has_alpha() {
+        return resize(DynamicImage::ImageRgb8(picture.into_rgb8()));
+    }
+    // Weighed by their opacity, so that the colour of what cannot be seen does
+    // not bleed into the edges.
+    let mut pixels = picture.into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u32::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    let mut pixels = resize(DynamicImage::ImageRgba8(pixels)).into_rgba8();
+    for pixel in pixels.pixels_mut() {
+        let alpha = u32::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            let whole = (u32::from(*channel) * 255 + alpha / 2).checked_div(alpha);
+            *channel = whole.unwrap_or(0).min(255) as u8;
+        }
+    }
+    DynamicImage::ImageRgba8(pixels)
 }
 
 fn encode(picture: DynamicImage) -> Option<Clean> {
@@ -140,7 +173,7 @@ pub(crate) mod tests {
     }
 
     fn cleaned(bytes: &[u8]) -> Option<(&'static str, u32, u32)> {
-        clean(bytes, MAX_BYTES).map(|clean| (clean.extension, clean.width, clean.height))
+        clean(bytes, MAX_BYTES, COVER_BOX).map(|clean| (clean.extension, clean.width, clean.height))
     }
 
     #[test]
@@ -169,7 +202,7 @@ pub(crate) mod tests {
             assert_eq!(cleaned(&damaged), None, "{format:?}");
         }
         let bytes = picture(60, 90, ImageFormat::Png);
-        assert!(clean(&bytes, bytes.len() - 1).is_none());
+        assert!(clean(&bytes, bytes.len() - 1, COVER_BOX).is_none());
     }
 
     #[test]
@@ -182,9 +215,8 @@ pub(crate) mod tests {
         assert!(cleaned(&picture(8192, 2, ImageFormat::Png)).is_some());
     }
 
-    #[test]
-    fn metadata_is_dropped_after_the_rotation_is_applied() {
-        let plain = picture(60, 90, ImageFormat::Jpeg);
+    /// The same JPEG, marked as to be shown with a quarter turn.
+    fn turned(plain: &[u8]) -> Vec<u8> {
         // Exif with one entry: orientation 6, a quarter turn.
         let exif: &[u8] =
             b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
@@ -192,8 +224,89 @@ pub(crate) mod tests {
         marked.extend((exif.len() as u16 + 2).to_be_bytes());
         marked.extend(exif);
         marked.extend(&plain[2..]);
-        let clean = clean(&marked, MAX_BYTES).unwrap();
+        marked
+    }
+
+    #[test]
+    fn metadata_is_dropped_after_the_rotation_is_applied() {
+        let plain = picture(60, 90, ImageFormat::Jpeg);
+        let marked = turned(&plain);
+        let clean = clean(&marked, MAX_BYTES, COVER_BOX).unwrap();
         assert_eq!((clean.width, clean.height), (90, 60));
+        assert!(!clean.bytes.windows(4).any(|part| part == b"Exif"));
+    }
+
+    fn sizes(bytes: &[u8], fit: (u32, u32)) -> (&'static str, u32, u32) {
+        let clean = clean(bytes, MAX_BYTES, fit).unwrap();
+        // The file says the same as what is reported.
+        let written = image::load_from_memory(&clean.bytes).unwrap();
+        assert_eq!(
+            (written.width(), written.height()),
+            (clean.width, clean.height)
+        );
+        (clean.extension, clean.width, clean.height)
+    }
+
+    #[test]
+    fn a_large_image_is_reduced_with_its_proportions() {
+        // The real sizes once, then small boxes: the rule is the same.
+        assert_eq!((COVER_BOX, WIDE_BOX), ((1200, 1800), (2560, 1440)));
+        let bytes = picture(1500, 2250, ImageFormat::Png);
+        assert_eq!(sizes(&bytes, COVER_BOX), ("jpg", 1200, 1800));
+        for (size, fit, kept) in [
+            ((300, 200), (120, 180), (120, 80)),
+            ((384, 124), (256, 144), (256, 83)),
+            ((600, 20), (120, 180), (120, 4)),
+            ((20, 600), (120, 180), (6, 180)),
+            ((819, 1), (256, 144), (256, 1)),
+        ] {
+            let bytes = picture(size.0, size.1, ImageFormat::Png);
+            assert_eq!(sizes(&bytes, fit), ("jpg", kept.0, kept.1), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_small_enough_image_keeps_its_size() {
+        for size in [(60, 90), (120, 180), (120, 1), (1, 180)] {
+            let bytes = picture(size.0, size.1, ImageFormat::Png);
+            assert_eq!(sizes(&bytes, (120, 180)), ("jpg", size.0, size.1));
+        }
+    }
+
+    #[test]
+    fn transparency_is_kept_without_the_hidden_colour() {
+        // Opaque red on the right of fully transparent green.
+        let halves = RgbaImage::from_fn(241, 360, |x, _| {
+            Rgba(if x < 121 {
+                [0, 255, 0, 0]
+            } else {
+                [255, 0, 0, 255]
+            })
+        });
+        let bytes = written(DynamicImage::ImageRgba8(halves), ImageFormat::Png);
+        let clean = clean(&bytes, MAX_BYTES, (120, 180)).unwrap();
+        assert_eq!(clean.extension, "png");
+        let kept = image::load_from_memory(&clean.bytes).unwrap().into_rgba8();
+        assert_eq!(kept.width(), 120);
+        assert_eq!(kept.get_pixel(0, 0)[3], 0);
+        assert_eq!(kept.get_pixel(119, 0).0, [255, 0, 0, 255]);
+        let edge = kept.pixels().filter(|pixel| (1..255).contains(&pixel[3]));
+        let mut seen = 0;
+        for pixel in edge {
+            seen += 1;
+            if pixel[3] > 16 {
+                assert!(pixel[0] > 240 && pixel[1] < 16, "{pixel:?}");
+            }
+        }
+        assert!(seen > 0);
+    }
+
+    #[test]
+    fn a_rotated_photo_is_turned_before_it_is_reduced() {
+        let photo = picture(360, 240, ImageFormat::Jpeg);
+        // Exif with one entry: orientation 6, a quarter turn.
+        let clean = clean(&turned(&photo), MAX_BYTES, (120, 180)).unwrap();
+        assert_eq!((clean.width, clean.height), (120, 180));
         assert!(!clean.bytes.windows(4).any(|part| part == b"Exif"));
     }
 }
