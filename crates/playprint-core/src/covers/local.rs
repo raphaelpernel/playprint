@@ -2,7 +2,7 @@
 //!
 //! Read only, inside their cache folders only, links under them not followed.
 
-use std::fs::File;
+use std::fs::{DirEntry, File, FileType};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -90,28 +90,30 @@ impl Caches {
         let mut found = Vec::new();
         let mut left = MAX_CATALOGUE_BYTES;
         let mut files = 0;
+        // The place is asked once: under it, only real folders and files are
+        // entered, and they cannot lead elsewhere.
+        if Place::of(&self.battle_net) != Place::Local {
+            return Vec::new();
+        }
         // `Cache\ab\cd\abcd...`, without extension.
-        for first in folders(&self.battle_net) {
-            for second in folders(&first) {
-                for file in entries(&second) {
+        for first in real(&self.battle_net, FileType::is_dir) {
+            for second in real(&first.path(), FileType::is_dir) {
+                for entry in real(&second.path(), FileType::is_file) {
                     files += 1;
                     if files > MAX_CACHE_FILES || left == 0 || cancel.is_cancelled() {
                         return self.ordered(found);
                     }
-                    let Ok(entry) = file.symlink_metadata() else {
+                    let Ok(about) = entry.metadata() else {
                         continue;
                     };
-                    if !entry.is_file() || entry.len() > MAX_CATALOGUE.min(left) {
+                    if about.len() > MAX_CATALOGUE.min(left) {
                         continue;
                     }
-                    if !starts_as_json(&file) {
-                        continue;
-                    }
-                    let Some(bytes) = read(&file, MAX_CATALOGUE) else {
+                    let Some(bytes) = catalogue_bytes(&entry.path()) else {
                         continue;
                     };
                     left = left.saturating_sub(bytes.len() as u64);
-                    let written = entry.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                    let written = about.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                     for (key, hash) in named_images(&bytes, code) {
                         let retail = key.starts_with(main);
                         found.push((retail, written, key, hash));
@@ -178,14 +180,18 @@ fn entries(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn folders(folder: &Path) -> Vec<PathBuf> {
-    if Place::of(folder) != Place::Local {
+/// Entries of a folder that are of this type themselves: a link is neither.
+fn real(folder: &Path, wanted: fn(&FileType) -> bool) -> Vec<DirEntry> {
+    let Ok(entries) = folder.read_dir() else {
         return Vec::new();
-    }
-    let mut folders = entries(folder);
-    folders.retain(|path| is_folder(path));
-    folders.sort();
-    folders
+    };
+    let mut entries: Vec<_> = entries
+        .take(MAX_ENTRIES)
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| wanted(&kind)))
+        .collect();
+    entries.sort_by_key(DirEntry::file_name);
+    entries
 }
 
 /// A real folder of this PC: a link could lead out of the cache.
@@ -197,11 +203,16 @@ fn is_file(path: &Path) -> bool {
     Place::of(path) == Place::Local && path.symlink_metadata().is_ok_and(|entry| entry.is_file())
 }
 
-fn starts_as_json(file: &Path) -> bool {
-    let mut first = [0];
-    File::open(file)
-        .and_then(|mut file| file.read_exact(&mut first))
-        .is_ok_and(|()| first == *b"{")
+/// The whole file if it starts as a JSON object: most files are images.
+fn catalogue_bytes(file: &Path) -> Option<Vec<u8>> {
+    let mut file = File::open(file).ok()?;
+    let mut bytes = vec![0];
+    file.read_exact(&mut bytes).ok()?;
+    if bytes != b"{" {
+        return None;
+    }
+    file.take(MAX_CATALOGUE).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// The content of a local file of `limit` bytes at most.
@@ -401,6 +412,24 @@ pub(super) mod tests {
                 .battle_net_images("diablo4", &Cancel::default())
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn battle_net_does_not_follow_links_under_its_cache() {
+        let root = TempDir::new().unwrap();
+        let other = TempDir::new().unwrap();
+        let hash = "1".repeat(32);
+        let files = [("fenris#FENRIS_KEY_ART", hash.as_str(), "art.jpg")];
+        catalogue(other.path(), &"a".repeat(32), 1, &files);
+        std::fs::create_dir_all(cached(other.path(), &hash).parent().unwrap()).unwrap();
+        std::fs::write(cached(other.path(), &hash), "x").unwrap();
+        for folder in ["aa", "11"] {
+            let link = root.path().join(CACHE).join(folder);
+            let target = other.path().join(CACHE).join(folder);
+            junction(&link, &format!(r"\??\{}", target.display()));
+        }
+        let images = Caches::under(root.path()).battle_net_images("diablo4", &Cancel::default());
+        assert!(images.is_empty());
     }
 
     #[test]

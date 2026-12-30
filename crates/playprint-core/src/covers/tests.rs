@@ -391,3 +391,60 @@ fn delete_all_removes_what_was_kept_and_nothing_else() {
     assert!(pc.folder().join(r"backup\cover.jpg").exists());
     assert!(mine.exists());
 }
+
+/// The real network, a few requests in all. Run on demand only:
+///
+///   cargo test -p playprint-core live_covers -- --ignored --nocapture
+///
+/// With `PLAYPRINT_LIVE_TITLE`, the title search is tried too.
+#[cfg(windows)]
+#[test]
+#[ignore = "asks Steam"]
+fn live_covers_from_steam() {
+    use std::sync::Mutex;
+
+    struct Counted(Arc<Mutex<usize>>);
+    impl Transport for Counted {
+        fn get(&self, url: &str, limit: usize, cancel: &Cancel) -> Result<Reply, Failed> {
+            let mut count = self.0.lock().unwrap();
+            assert!(*count < 10, "no more than ten requests");
+            *count += 1;
+            WinHttp.get(url, limit, cancel)
+        }
+    }
+
+    let pc = Pc::new();
+    let count = Arc::new(Mutex::new(0));
+    // Invented, empty caches: everything comes from the network.
+    let covers = Covers::new(
+        pc.folder(),
+        Caches::under(pc.0.path()),
+        Box::new(Counted(count.clone())),
+    );
+    let title = std::env::var("PLAYPRINT_LIVE_TITLE").ok();
+    let mut games = vec![steam("49520"), steam("1055540")];
+    games[1].id = 2;
+    if let Some(title) = &title {
+        games.push(Game {
+            id: 3,
+            ..manual(title)
+        });
+    }
+    for game in games {
+        let art = fetch(&covers, &game, NOW);
+        println!(
+            "game {}: cover {:?}, wide {:?}, {:?}, {} requests so far",
+            game.id,
+            size(&art.cover),
+            size(&art.wide),
+            art.missing,
+            count.lock().unwrap(),
+        );
+        let cover = art.cover.as_ref().expect("a cover");
+        let bytes = std::fs::read(&cover.path).unwrap();
+        assert!(picture::clean(&bytes, MAX_BYTES).is_some());
+        let asked = *count.lock().unwrap();
+        assert_eq!(fetch(&covers, &game, NOW + MINUTE), art);
+        assert_eq!(*count.lock().unwrap(), asked, "asked twice");
+    }
+}
