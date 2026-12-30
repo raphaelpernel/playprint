@@ -8,7 +8,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 - Language / framework / engine: Tauri 2 (window, notification area, packaging), Rust (tracking engine), React + TypeScript (screens), SQLite (local data). Versions are pinned by `Cargo.lock` and `package-lock.json`.
 - Package manager / runtime: npm with Node.js 22 or later, Rust 1.101 or later (`x86_64-pc-windows-msvc`).
 - Main folders:
-  - `crates/playprint-core`: tracking engine, store, totals and Windows observation. No window, no Tauri.
+  - `crates/playprint-core`: tracking engine, store, totals, Windows observation and game covers (`covers/`). No window, no Tauri.
   - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
   - `src`: the React page. It only displays what Rust sends and has no timer.
   - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
@@ -28,6 +28,8 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Setup: `npm run app:build` gives `target/release/bundle/nsis/Playprint_<version>_x64-setup.exe`
 - Setup of the test identity, which can be installed beside the real one: `npm run app:setup:test`
 - What the detection finds on this PC, counts only: `cargo run --release -p playprint-core --example detect`
+- Which covers are on this PC, counts only, without any request: `cargo run --release -p playprint-core --example covers`
+- Covers from the real network, on demand only, never part of `npm run check`: `cargo test -p playprint-core live_covers -- --ignored --nocapture`
 
 ## How to see the result
 
@@ -57,10 +59,12 @@ Install the tools listed in `README.md`, then `npm ci`.
 ### Privacy and safety
 
 - Local data only: no account, server, telemetry or remote collection. The app works offline once installed.
+- The only network requests allowed fetch a cover from Steam (`covers/online.rs`), and only when the player has allowed downloading and has confirmed that game; both default to no. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
+- Game images are never committed: tests make their own.
 - The app publishes nothing, to Discord or anywhere else. The player shares images themselves.
 - No injection into games, no driver, no memory reading, no screen capture, no keyboard or mouse input collection. Never bypass game protection.
 - Never store or log unknown applications or window titles. The list of open windows is read on demand, for the screen only.
-- Store files are read only, at start and on demand. Never list a whole drive. Every path found in them goes through `Place::of` (`sources/place.rs`) before anything touches the disk: a network location is never opened.
+- Store files are read only, at start and on demand. Never list a whole drive. Every path found in them goes through `Place::of` (`sources/place.rs`) before anything touches the disk: a network location is never opened. Under a store's cache, links are not followed.
 - Test fixtures use invented game libraries, never a copy of a real one.
 - A shared card carries no file path, Windows identifier or precise connection time.
 - This repository is public: never commit secrets, personal data or paths from a developer's machine.
@@ -90,5 +94,6 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Specs go in `docs/specs`, plans in `docs/plans`.
 - Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`. Reasons not to observe (pause, lock, sleep) live in `tracker.rs`.
 - Which file stands for which game is decided in `rules.rs` only, ignored games first. The readers in `sources/` only say what is installed, each on its own.
+- Covers are not connected to the app yet. `Covers::fetch` may wait for the network: call it from a thread of its own, never from the tracking thread. The rules are at the top of `covers/mod.rs`.
 - A detected title and its game record are linked in `store.rs` (`apply_titles`): a refresh never renames, duplicates, resets or un-ignores a game.
 - Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db` and `lot-2a.db` were created by the code of those lots: never regenerate them.
