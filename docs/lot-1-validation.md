@@ -12,10 +12,10 @@ Run on 30 December 2026 on Windows 11 Pro 10.0.26300, Ryzen 7 5800X (16 logical 
 | Cross | window hidden, process still running |
 | Count with the window hidden | 18.2 s played, 16.0 s counted |
 | Focus on another program with the same file name in another folder | count suspended, nothing counted for the other program |
-| Back to the game within 2 minutes | same session, 34.2 s played, 32.0 s counted |
+| Back to the game within 2 minutes | same session, 34.3 s played, 34.0 s counted |
 | Second launch | existing window shown, one process |
 | Quitter, by a real right click on the icon and a real click in the menu | process ended, nothing counted afterwards although the game stayed in front |
-| Restart | session found again, closed, 39 s |
+| Restart | session found again, closed, 40 s |
 | Database contents | no trace of the other program or of a window title |
 | Test image read back from the clipboard | image, 1600 × 900 |
 
@@ -25,7 +25,14 @@ A run is only valid if nobody uses the PC meanwhile: the script stops as inconcl
 
 `scripts/measure-idle.ps1`, 10 minutes, window hidden, no game:
 
-MEASURE
+| Measure | Figure | Target |
+| --- | --- | --- |
+| Processor, Playprint and WebView2 together | 0.88 s in 600 s, 0.009 % of the whole machine | under 0.5 % |
+| of which Playprint itself | 0.03 s | |
+| Private memory, 7 processes | 167 MB | none set |
+| of which Playprint itself | 6 MB | |
+
+Almost all the memory is WebView2, kept alive while the window is hidden. Disk activity and the effect on a game's frame times were not measured.
 
 Also run by hand: a database from a newer version puts the app in the error state and its file is left unchanged.
 
@@ -38,6 +45,10 @@ With a simulated clock and simulated observations (`cargo test -p playprint-core
 - Standard user rights only, for the app and for its setup.
 - On other processes, `PROCESS_QUERY_LIMITED_INFORMATION` only: executable path, start time, whether it still runs. No injection, driver, memory reading, screen capture or input collection. Window titles are never read.
 - The page itself may only listen to the app, open the file picker and call the app's three commands.
+
+## Build commands
+
+Every npm, cargo and script command in the README and AGENTS.md was run on this PC. Among the tool installs, Rust was installed with the official `rustup-init.exe`, per user; Node.js, the C++ Build Tools and WebView2 were already there. The `winget` package names were looked up but those install commands were not run.
 
 ## Known limits
 
