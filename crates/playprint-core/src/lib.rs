@@ -9,3 +9,5 @@ pub mod store;
 pub mod tracker;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_events;
