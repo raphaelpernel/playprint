@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use super::vdf::{self, Block};
-use super::{Files, Scan, SourceId, SourceState, Title, clean_name, folder, is_offline, read_text};
+use super::{
+    Files, Found, Place, Scan, SourceId, SourceState, Title, Unreadable, clean_name, folder,
+    read_text,
+};
 use crate::path::normalize;
 
 /// `StateFlags`: every file is there. Absent during a first download.
@@ -23,12 +26,15 @@ pub fn scan(steam: Option<&Path>) -> Scan {
     let Some(steam) = steam else {
         return Scan::empty(SourceId::Steam, SourceState::Missing);
     };
+    if Place::of(steam) == Place::Network {
+        return Scan::of(SourceId::Steam, Vec::new(), 0, 1);
+    }
     // Steam is known to Windows but its folder is not there: unplugged drive.
-    if !steam.is_dir() {
+    if Place::of(steam) != Place::Local || !steam.is_dir() {
         return Scan::empty(SourceId::Steam, SourceState::Unreadable);
     }
     let mut titles: Vec<Title> = Vec::new();
-    let mut unread = 0;
+    let (mut unread, mut network) = (0, 0);
     let others = libraries(&steam.join(r"steamapps\libraryfolders.vdf"));
     unread += usize::from(others.is_none());
 
@@ -40,8 +46,19 @@ pub fn scan(steam: Option<&Path>) -> Scan {
         }
         seen.push(key);
         let apps = library.join("steamapps");
+        match Place::of(&apps) {
+            Place::Local => {}
+            Place::Network => {
+                network += 1;
+                continue;
+            }
+            Place::Unknown => {
+                unread += 1;
+                continue;
+            }
+        }
         let Ok(files) = apps.read_dir() else {
-            unread += usize::from(is_offline(&library) || apps.exists());
+            unread += usize::from(apps.exists());
             continue;
         };
         for file in files.flatten() {
@@ -50,18 +67,17 @@ pub fn scan(steam: Option<&Path>) -> Scan {
                 continue;
             }
             match title(&file.path(), &apps) {
-                Ok(Some(title)) if titles.iter().all(|known| known.id != title.id) => {
+                Ok(Found::Game(title)) if titles.iter().all(|known| known.id != title.id) => {
                     titles.push(title);
                 }
+                Ok(Found::Network) => network += 1,
                 Ok(_) => {}
                 Err(Unreadable) => unread += 1,
             }
         }
     }
-    Scan::of(SourceId::Steam, titles, unread)
+    Scan::of(SourceId::Steam, titles, unread, network)
 }
-
-struct Unreadable;
 
 fn libraries(file: &Path) -> Option<Vec<PathBuf>> {
     let file = vdf::parse(&read_text(file)?)?;
@@ -77,8 +93,7 @@ fn libraries(file: &Path) -> Option<Vec<PathBuf>> {
     Some(folders.map(PathBuf::from).collect())
 }
 
-/// `None` for what is not an installed game.
-fn title(manifest: &Path, apps: &Path) -> Result<Option<Title>, Unreadable> {
+fn title(manifest: &Path, apps: &Path) -> Result<Found, Unreadable> {
     let file = read_text(manifest)
         .and_then(|text| vdf::parse(&text))
         .ok_or(Unreadable)?;
@@ -97,13 +112,18 @@ fn title(manifest: &Path, apps: &Path) -> Result<Option<Title>, Unreadable> {
         return Err(Unreadable);
     }
     if flags & FULLY_INSTALLED == 0 || is_not_a_game(id, &name) {
-        return Ok(None);
+        return Ok(Found::Nothing);
     }
     let folder = apps.join("common").join(install);
-    if !folder.is_dir() {
-        return Ok(None);
+    match Place::of(&folder) {
+        Place::Local => {}
+        Place::Network => return Ok(Found::Network),
+        Place::Unknown => return Err(Unreadable),
     }
-    Ok(Some(Title {
+    if !folder.is_dir() {
+        return Ok(Found::Nothing);
+    }
+    Ok(Found::Game(Title {
         id: id.to_owned(),
         name,
         files: Files::Folder(folder::list(&folder)),
@@ -140,6 +160,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::sources::place::tests::{junction, refused};
     use crate::sources::tests::{free_drive, write};
 
     fn manifest(id: &str, name: &str, folder: &str, flags: u32) -> String {
@@ -307,5 +328,43 @@ mod tests {
         assert_eq!(scan(None).state, SourceState::Missing);
         let gone = PathBuf::from(format!(r"{}Steam", free_drive()));
         assert_eq!(scan(Some(&gone)).state, SourceState::Unreadable);
+    }
+
+    #[test]
+    fn a_library_on_the_network_affects_only_itself() {
+        let (_root, steam, second) = two_libraries();
+        let main = steam.to_string_lossy();
+        for path in refused(&second) {
+            library_file(&steam, &[&main, &path]);
+            let scan = scan(Some(&steam));
+            assert_eq!(names(&scan), ["Étoile & Épée"], "{path}");
+            assert_eq!((scan.state, scan.network), (SourceState::Ready, 1));
+            assert!(!scan.is_complete());
+        }
+        let local = format!(r"\\?\{}", second.display());
+        library_file(&steam, &[&main, &local]);
+        let scan = scan(Some(&steam));
+        assert_eq!((scan.titles.len(), scan.network), (2, 0));
+        assert!(scan.is_complete());
+    }
+
+    #[test]
+    fn a_game_linked_to_the_network_affects_only_itself() {
+        let (_root, steam, _) = two_libraries();
+        install(&steam, "30", "Lune", "Lune");
+        let folder = steam.join(r"steamapps\common\Lune");
+        std::fs::remove_dir_all(&folder).unwrap();
+        junction(&folder, r"\??\UNC\nas\Lune");
+        let scan = scan(Some(&steam));
+        assert_eq!((scan.titles.len(), scan.network), (2, 1));
+    }
+
+    #[test]
+    fn steam_itself_on_the_network_is_not_opened() {
+        let (_root, steam, _) = two_libraries();
+        for path in refused(&steam) {
+            let scan = scan(Some(Path::new(&path)));
+            assert_eq!((scan.titles.len(), scan.network), (0, 1), "{path}");
+        }
     }
 }

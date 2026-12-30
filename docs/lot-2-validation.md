@@ -71,6 +71,9 @@ A detected game joins the one the player had already associated in its folder: s
 With invented libraries in temporary folders (`cargo test -p playprint-core`):
 
 - **Steam:** two libraries, both formats of the library list, accents, tools and redistributables, a download in progress, install folders that are empty, `..` or absolute, damaged, empty and binary files, an unplugged drive.
+- **Network locations,** for each store: `\\server\share`, forward slashes, `\\?\UNC\`, `\\.\`, a drive letter mapped to a share, and a local folder that is a link to a share. None is opened; the other games of the store are still found; `\\?\C:\` still works. The mapped drives are invented answers to the question asked to Windows; the links are real ones, in temporary folders. No server was contacted.
+- **A known game whose folder moves to the network** keeps its record, hours and ignored state.
+- **A detection that never ends:** counting, pause and the end of the session at Quitter go on, and 20 more "Actualiser" start nothing. Checked with the tracker and the code that starts detections, not with the window.
 - **Epic:** simulated only, no real installation available. Extensions, engine, unfinished installation, missing or wrong fields.
 - **World of Warcraft and Diablo IV:** every rule, with invented installations, including leftovers of an uninstalled game, which are not taken for the game. Not every supported game was tried with a real installation.
 - **Joining:** associated then detected, ignored, uninstalled and back, moved by its store, ten refreshes during a session, two games in one folder, a detection that cannot be saved.
@@ -80,6 +83,7 @@ With invented libraries in temporary folders (`cargo test -p playprint-core`):
 
 - **`validate-tracking.ps1`, scenarios `system` and `crash`,** on this version. Their rules are covered by the tests with a simulated clock.
 - **`stores` and `games` on the very last build.** Both passed completely just before it; since then the page only changed to show the file name before its folder in the list of open windows.
+- **A real network drive.** None is connected to this PC.
 - **A real game** found by the detection and played, on Steam, Epic or Battle.net. No game or launcher was started. For the owner.
 - **The real setup:** `Playprint_0.2.0_x64-setup.exe` was built, and never run here.
 - Whether the file in front of a game is always the one decided from its folder: only playing tells.
@@ -87,6 +91,8 @@ With invented libraries in temporary folders (`cargo test -p playprint-core`):
 ## Known limits
 
 - **A game installed or updated while Playprint runs** is seen at the next start or with "Actualiser".
+- **Games on the network are not looked for.** The store's line says so, and they can be added by hand. While a store has such a place, its uninstalled games are not marked as uninstalled, since they may be there.
+- **If a local drive stops answering during a detection,** the screen says "Recherche en cours…" until it answers or Playprint restarts. Counting goes on.
 - **Only one file is chosen per game.** For a game with two versions of its program, the second one can be added as another game.
 - **Steam does not say what is a game** in the files read. Common tools are left out by a short list; the player can ignore the others.
 - **A launcher with an ordinary name,** alone in its folder, would count. Ignoring the game or choosing its real file corrects it.

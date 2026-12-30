@@ -17,7 +17,7 @@ const game = (change: Partial<Game>): Game => ({
 
 test("every state of a store has its own words", () => {
   const line = (change: Partial<SourceRow>) =>
-    sourceLine({ source: "steam", state: "ready", found: 0, unread: 0, ...change });
+    sourceLine({ source: "steam", state: "ready", found: 0, unread: 0, network: 0, ...change });
   expect(line({})).toBe("Steam : aucun jeu installé trouvé.");
   expect(line({ found: 1 })).toBe("Steam : 1 jeu trouvé.");
   expect(line({ found: 2 })).toBe("Steam : 2 jeux trouvés.");
@@ -26,6 +26,9 @@ test("every state of a store has its own words", () => {
     /2 jeux trouvés\. 1 élément n’a pas pu être lu .*restent suivis/,
   );
   expect(line({ state: "unreadable" })).toMatch(/ne peuvent pas être lus/);
+  expect(line({ found: 1, network: 1 })).toMatch(
+    /^Steam : 1 jeu trouvé\. .*disque réseau ne sont pas recherchés.*ajouter à la main/,
+  );
   expect(line({ state: "unsaved" })).toMatch(/pas pu être enregistrés/);
 });
 

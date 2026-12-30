@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::{Files, Scan, SourceId, SourceState, Title, clean_name, folder, is_offline, read_text};
+use super::{
+    Files, Found, Place, Scan, SourceId, SourceState, Title, Unreadable, clean_name, folder,
+    read_text,
+};
 
 pub fn scan(manifests: &Path) -> Scan {
     let files = match manifests.read_dir() {
@@ -15,7 +18,7 @@ pub fn scan(manifests: &Path) -> Scan {
         Err(_) => return Scan::empty(SourceId::Epic, SourceState::Missing),
     };
     let mut titles: Vec<Title> = Vec::new();
-    let mut unread = 0;
+    let (mut unread, mut network) = (0, 0);
     for file in files.flatten() {
         let path = file.path();
         if !path
@@ -25,20 +28,18 @@ pub fn scan(manifests: &Path) -> Scan {
             continue;
         }
         match title(&path) {
-            Ok(Some(title)) if titles.iter().all(|known| known.id != title.id) => {
+            Ok(Found::Game(title)) if titles.iter().all(|known| known.id != title.id) => {
                 titles.push(title);
             }
+            Ok(Found::Network) => network += 1,
             Ok(_) => {}
             Err(Unreadable) => unread += 1,
         }
     }
-    Scan::of(SourceId::Epic, titles, unread)
+    Scan::of(SourceId::Epic, titles, unread, network)
 }
 
-struct Unreadable;
-
-/// `None` for what is not an installed game, such as an extension.
-fn title(manifest: &Path) -> Result<Option<Title>, Unreadable> {
+fn title(manifest: &Path) -> Result<Found, Unreadable> {
     let text = read_text(manifest).ok_or(Unreadable)?;
     let item: Value =
         serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| Unreadable)?;
@@ -52,10 +53,12 @@ fn title(manifest: &Path) -> Result<Option<Title>, Unreadable> {
             .ok_or(Unreadable)?
             .replace('/', "\\"),
     );
+    let place = Place::of(&folder);
     // A drive alone would make a game of everything on it.
-    if !folder.is_absolute()
-        || folder.components().any(|part| part.as_os_str() == "..")
-        || folder.file_name().is_none()
+    if place != Place::Network
+        && (!folder.is_absolute()
+            || folder.components().any(|part| part.as_os_str() == "..")
+            || folder.file_name().is_none())
     {
         return Err(Unreadable);
     }
@@ -65,21 +68,24 @@ fn title(manifest: &Path) -> Result<Option<Title>, Unreadable> {
     let game = categories.is_none_or(|all| all.is_empty() || all.iter().any(|one| one == "games"));
     let unfinished = item.get("bIsIncompleteInstall") == Some(&Value::Bool(true));
     if extension || !game || unfinished {
-        return Ok(None);
+        return Ok(Found::Nothing);
     }
-    if is_offline(&folder) {
-        return Err(Unreadable);
+    match place {
+        Place::Local => {}
+        Place::Network => return Ok(Found::Network),
+        Place::Unknown => return Err(Unreadable),
     }
     if !folder.is_dir() {
-        return Ok(None);
+        return Ok(Found::Nothing);
     }
-    Ok(Some(Title {
+    Ok(Found::Game(Title {
         id: id.to_owned(),
         name,
         files: Files::Folder(folder::list(&folder)),
         folder,
         hint: text("LaunchExecutable")
             .map(|file| file.replace('/', "\\"))
+            // Only compared with the files found in the folder, never opened.
             .filter(|file| !file.is_empty()),
     }))
 }
@@ -90,6 +96,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::sources::place::tests::refused;
     use crate::sources::tests::{free_drive, write};
 
     fn item(root: &Path, id: &str) -> Value {
@@ -208,5 +215,43 @@ mod tests {
     fn without_epic_there_is_nothing_to_say() {
         let root = TempDir::new().unwrap();
         assert_eq!(read(&root).state, SourceState::Missing);
+    }
+
+    #[test]
+    fn a_game_on_the_network_affects_only_itself() {
+        let root = store();
+        for path in refused(&root.path().join("Etoile")) {
+            let mut item = item(root.path(), "Far");
+            item["InstallLocation"] = json!(path);
+            save(root.path(), "far", &item);
+            let scan = read(&root);
+            assert_eq!(scan.titles.len(), 1, "{path}");
+            assert_eq!(scan.titles[0].id, "Star");
+            assert_eq!((scan.state, scan.network), (SourceState::Ready, 1));
+            assert!(!scan.is_complete());
+        }
+        let mut item = item(root.path(), "Far");
+        item["InstallLocation"] = json!(format!(r"\\?\{}", root.path().join("Etoile").display()));
+        save(root.path(), "far", &item);
+        let scan = read(&root);
+        assert_eq!((scan.titles.len(), scan.network), (2, 0));
+    }
+
+    /// The listed program is only compared with the files of the folder.
+    #[test]
+    fn a_listed_program_on_the_network_is_never_a_file_to_open() {
+        let root = store();
+        for path in refused(&root.path().join(r"Etoile\Bin\Start.exe")) {
+            let mut item = item(root.path(), "Star");
+            item["LaunchExecutable"] = json!(path);
+            save(root.path(), "one", &item);
+            let scan = read(&root);
+            let Files::Folder(listing) = &scan.titles[0].files else {
+                panic!("a folder is expected");
+            };
+            let decision = crate::rules::decide(listing, scan.titles[0].hint.as_deref());
+            let expected = crate::rules::Decision::Game(r"Bin\Start.exe".into());
+            assert_eq!((decision, scan.network), (expected, 0), "{path}");
+        }
     }
 }

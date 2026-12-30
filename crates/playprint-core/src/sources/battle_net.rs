@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Files, Scan, SourceId, SourceState, Title, is_offline, read_bytes};
+use super::{Files, Place, Scan, SourceId, SourceState, Title, read_bytes};
 use crate::path::normalize;
 
 struct Game {
@@ -45,6 +45,7 @@ pub fn scan(product_list: &Path, program_files: &[PathBuf]) -> Scan {
     };
     let mut unread = usize::from(products.is_none());
     let products = products.unwrap_or_default();
+    let mut network = 0;
 
     let mut titles = Vec::new();
     for game in GAMES {
@@ -56,14 +57,22 @@ pub fn scan(product_list: &Path, program_files: &[PathBuf]) -> Scan {
         let mut folders: Vec<PathBuf> = Vec::new();
         for folder in listed.chain(standard) {
             let key = |path: &Path| normalize(&path.to_string_lossy());
-            if folder.is_absolute()
-                && folder.file_name().is_some()
-                && folders.iter().all(|known| key(known) != key(&folder))
-            {
+            if folders.iter().all(|known| key(known) != key(&folder)) {
                 folders.push(folder);
             }
         }
-        unread += folders.iter().filter(|folder| is_offline(folder)).count();
+        folders.retain(|folder| match Place::of(folder) {
+            Place::Network => {
+                network += 1;
+                false
+            }
+            _ if !folder.is_absolute() || folder.file_name().is_none() => false,
+            Place::Unknown => {
+                unread += 1;
+                false
+            }
+            Place::Local => true,
+        });
 
         let mut found = Vec::new();
         let mut home = None;
@@ -87,7 +96,7 @@ pub fn scan(product_list: &Path, program_files: &[PathBuf]) -> Scan {
     if titles.is_empty() && !installed {
         return Scan::empty(SourceId::BattleNet, SourceState::Missing);
     }
-    Scan::of(SourceId::BattleNet, titles, unread)
+    Scan::of(SourceId::BattleNet, titles, unread, network)
 }
 
 /// `<folder>\_retail_\Wow.exe`, `<folder>\_classic_\WowClassic.exe`...
@@ -102,11 +111,13 @@ fn wow_clients(folder: &Path) -> Vec<PathBuf> {
             let name = name.to_string_lossy();
             name.len() > 2 && name.starts_with('_') && name.ends_with('_')
         })
-        .filter_map(|flavour| flavour.path().read_dir().ok())
+        .map(|flavour| flavour.path())
+        .filter(|flavour| Place::of(flavour) == Place::Local)
+        .filter_map(|flavour| flavour.read_dir().ok())
         .flat_map(|files| files.flatten())
         .filter(|file| is_wow_client(&file.file_name().to_string_lossy()))
         .map(|file| file.path())
-        .filter(|path| path.is_file())
+        .filter(|path| is_local_file(path))
         .collect();
     clients.sort();
     clients
@@ -133,9 +144,14 @@ fn is_wow_client(file: &str) -> bool {
     .contains(&name)
 }
 
+/// A link inside the folder may lead to the network.
+fn is_local_file(path: &Path) -> bool {
+    Place::of(path) == Place::Local && path.is_file()
+}
+
 fn diablo_clients(folder: &Path) -> Vec<PathBuf> {
     let client = folder.join("Diablo IV.exe");
-    if client.is_file() {
+    if is_local_file(&client) {
         vec![client]
     } else {
         Vec::new()
@@ -221,6 +237,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::sources::place::tests::{junction, refused};
     use crate::sources::tests::{free_drive, write};
 
     fn field(number: u8, bytes: &[u8]) -> Vec<u8> {
@@ -350,5 +367,36 @@ mod tests {
         assert_eq!(scan.state, SourceState::Partial { unread: 1 });
         std::fs::remove_file(pc.list()).unwrap();
         assert_eq!(pc.scan().state, SourceState::Missing);
+    }
+
+    #[test]
+    fn a_game_on_the_network_affects_only_itself() {
+        let pc = Pc::new(&[]);
+        write(pc.0.path(), r"MMO\_retail_\Wow.exe", "x");
+        write(pc.0.path(), r"D4\Diablo IV.exe", "x");
+        for path in refused(&pc.0.path().join("MMO")) {
+            let list = product_list(&[("wow", &path), ("fenris", &pc.folder("D4"))]);
+            std::fs::write(pc.list(), list).unwrap();
+            let scan = pc.scan();
+            assert_eq!(known(&scan, "diablo4"), ["Diablo IV.exe"], "{path}");
+            assert!(known(&scan, "wow").is_empty(), "{path}");
+            assert_eq!((scan.state, scan.network), (SourceState::Ready, 1));
+            assert!(!scan.is_complete());
+        }
+        let local = format!(r"\\?\{}", pc.0.path().join("MMO").display());
+        std::fs::write(pc.list(), product_list(&[("wow", &local)])).unwrap();
+        let scan = pc.scan();
+        assert_eq!(known(&scan, "wow"), [r"_retail_\Wow.exe"]);
+        assert_eq!(scan.network, 0);
+    }
+
+    #[test]
+    fn a_version_linked_to_the_network_is_not_opened() {
+        let pc = Pc::new(&[]);
+        write(pc.0.path(), r"MMO\_retail_\Wow.exe", "x");
+        let link = pc.0.path().join(r"MMO\_classic_");
+        junction(&link, r"\??\UNC\nas\Classic");
+        std::fs::write(pc.list(), product_list(&[("wow", &pc.folder("MMO"))])).unwrap();
+        assert_eq!(known(&pc.scan(), "wow"), [r"_retail_\Wow.exe"]);
     }
 }

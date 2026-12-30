@@ -1,39 +1,31 @@
 //! Reads the stores' files on a thread of its own, at start and on demand.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::sync::Arc;
 
+use playprint_core::detection::Detection;
 use playprint_core::sources::{Places, scan_all};
-use playprint_core::tracker::Detected;
 use tauri::{AppHandle, Manager};
 
 use crate::tracking::{self, Tracking};
 
-/// Whether a detection is running: a second one would only repeat it.
-#[derive(Default)]
-pub struct Detection(AtomicBool);
-
 /// Returns at once. The tracker is only held to hand over the result, so an
 /// observation never waits for a disk.
 pub fn start(app: &AppHandle) {
-    if app.state::<Detection>().0.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    tell(app, true);
-    let app = app.clone();
-    thread::spawn(move || {
-        let scans = scan_all(&places(&app));
-        let detected = scans.iter().map(Detected::from_scan).collect();
-        let applied = app
-            .state::<Tracking>()
-            .with(|tracker| tracker.apply_detection(detected));
-        if let Ok(Err(error)) = applied {
-            eprintln!("The detected games were not saved ({error})");
-        }
-        app.state::<Detection>().0.store(false, Ordering::Release);
-        tell(&app, false);
-    });
+    let (reader, applier) = (app.clone(), app.clone());
+    app.state::<Arc<Detection>>().start(
+        || tell(app, true),
+        move || scan_all(&places(&reader)),
+        move |detected| {
+            let applied = applier
+                .state::<Tracking>()
+                .with(|tracker| tracker.apply_detection(detected));
+            if let Ok(Err(error)) = applied {
+                eprintln!("The detected games were not saved ({error})");
+            }
+            tell(&applier, false);
+        },
+    );
 }
 
 fn tell(app: &AppHandle, detecting: bool) {

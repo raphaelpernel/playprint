@@ -60,7 +60,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 - The app publishes nothing, to Discord or anywhere else. The player shares images themselves.
 - No injection into games, no driver, no memory reading, no screen capture, no keyboard or mouse input collection. Never bypass game protection.
 - Never store or log unknown applications or window titles. The list of open windows is read on demand, for the screen only.
-- Store files are read only, at start and on demand. Never list a whole drive.
+- Store files are read only, at start and on demand. Never list a whole drive. Every path found in them goes through `Place::of` (`sources/place.rs`) before anything touches the disk: a network location is never opened.
 - Test fixtures use invented game libraries, never a copy of a real one.
 - A shared card carries no file path, Windows identifier or precise connection time.
 - This repository is public: never commit secrets, personal data or paths from a developer's machine.

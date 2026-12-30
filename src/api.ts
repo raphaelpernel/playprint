@@ -29,6 +29,8 @@ export interface SourceRow {
   state: "ready" | "missing" | "partial" | "unreadable" | "unsaved";
   found: number;
   unread: number;
+  /** Places on the network, which were not opened. */
+  network: number;
 }
 
 export interface OpenWindow {

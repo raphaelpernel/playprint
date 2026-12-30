@@ -12,6 +12,13 @@ const plural = (count: number, one: string, many: string) =>
 
 /** What the last detection found in one store, in words. */
 export function sourceLine(row: SourceRow): string {
+  const line = stateLine(row);
+  return row.network === 0
+    ? line
+    : `${line} Les jeux installés sur un disque réseau ne sont pas recherchés. Tu peux les ajouter à la main avec « Ajouter un jeu ».`;
+}
+
+function stateLine(row: SourceRow): string {
   const name = SOURCES[row.source];
   const found =
     row.found === 0

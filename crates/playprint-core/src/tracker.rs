@@ -87,6 +87,8 @@ pub struct SourceRow {
     pub found: usize,
     /// Entries that could not be read.
     pub unread: usize,
+    /// Libraries or games on the network, which were not opened.
+    pub network: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -576,7 +578,7 @@ impl Detected {
         }
         Self {
             source: scan.source,
-            complete: scan.state.is_complete() && unread == 0,
+            complete: scan.is_complete() && unread == 0,
             hints,
             row: SourceRow {
                 source: scan.source.key(),
@@ -588,6 +590,7 @@ impl Detected {
                 },
                 found: found.len(),
                 unread,
+                network: scan.network,
             },
             found,
         }
@@ -650,6 +653,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::detection::Detection;
     use crate::observe::ProcessId;
     use crate::sources::{Places, scan_all};
 
@@ -1643,5 +1647,134 @@ mod tests {
         bench.tracker.stop();
         assert_eq!(bench.games().len(), 1);
         assert_eq!(bench.total(), 120);
+    }
+
+    #[test]
+    fn a_known_game_that_moves_to_the_network_keeps_everything() {
+        let mut bench = Bench::new();
+        let manifest = r"ProgramData\Epic\EpicGamesLauncher\Data\Manifests\one.item";
+        let files = bench.exe(r"Etoile\etoile.exe");
+        let manifest = bench.exe(manifest);
+        let install = |folder: &str| {
+            let item = serde_json::json!({
+                "AppName": "Star", "DisplayName": "Étoile", "InstallLocation": folder,
+            });
+            std::fs::write(&manifest, item.to_string()).unwrap();
+        };
+        install(&files.parent().unwrap().to_string_lossy());
+        let steam = bench.install(10, "Lune", "Lune", &["lune.exe"]);
+        bench.refresh();
+        bench.show(Some(&files), 60);
+        bench.show(None, 200);
+        let game = |bench: &Bench| {
+            let games = bench.games();
+            let row = games.iter().find(|row| row.name == "Étoile").unwrap();
+            assert_eq!(games.len(), 2);
+            (row.id, row.total_ms, row.sessions, row.ignored, row.state)
+        };
+        let before = game(&bench);
+        assert_eq!((before.1, before.4), (60_000, GameState::Ready));
+
+        for ignored in [false, true] {
+            bench.tracker.set_ignored(before.0, ignored).unwrap();
+            for folder in [r"\\nas\jeux\Etoile", "//?/UNC/nas/jeux/Etoile"] {
+                install(folder);
+                bench.refresh();
+                bench.restart();
+                bench.refresh();
+                let expected = (before.0, before.1, before.2, ignored, GameState::Ready);
+                assert_eq!(game(&bench), expected);
+                let sources = bench.tracker.overview(&Utc).unwrap().sources;
+                let rows: Vec<_> = sources
+                    .iter()
+                    .map(|row| (row.state, row.found, row.unread, row.network))
+                    .collect();
+                assert_eq!(rows[..2], [("ready", 1, 0, 0), ("ready", 0, 0, 1)]);
+            }
+        }
+        // The game of the other store still counts.
+        bench.show(Some(&steam[0]), 60);
+        bench.show(None, 200);
+        assert_eq!(bench.total(), 120);
+    }
+
+    #[test]
+    fn a_detection_that_never_ends_stops_nothing() {
+        let bench = Bench::new();
+        let file = bench.exe("game.exe");
+        let Bench {
+            folder,
+            computer,
+            mut tracker,
+        } = bench;
+        tracker.add_game("Game", &file).unwrap();
+        let tracker = Arc::new(Mutex::new(tracker));
+        let detection = Arc::new(Detection::default());
+        let reads = Arc::new(Mutex::new(0));
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let (finished, end) = std::sync::mpsc::channel();
+        let blocked = Arc::new(Mutex::new(blocked));
+        let refresh = || {
+            let (reads, blocked) = (Arc::clone(&reads), Arc::clone(&blocked));
+            let (told, held, finished) =
+                (Arc::clone(&tracker), Arc::clone(&tracker), finished.clone());
+            let root = folder.path().to_path_buf();
+            detection.start(
+                move || told.lock().unwrap().set_detecting(true),
+                move || {
+                    *reads.lock().unwrap() += 1;
+                    // The folder that does not answer.
+                    blocked.lock().unwrap().recv().unwrap();
+                    scan_all(&Places::under(&root))
+                },
+                move |detected| {
+                    let mut tracker = held.lock().unwrap();
+                    tracker.apply_detection(detected).unwrap();
+                    tracker.set_detecting(false);
+                    finished.send(()).unwrap();
+                },
+            )
+        };
+        let play = |seconds: u64| {
+            for _ in 0..seconds / 2 {
+                tracker.lock().unwrap().tick();
+                let moment = &mut computer.0.lock().unwrap().now;
+                moment.mono_ms += 2_000;
+                moment.utc_ms += 2_000;
+            }
+        };
+        let overview = || tracker.lock().unwrap().overview(&Utc).unwrap();
+        computer.0.lock().unwrap().foreground = Some(file.to_string_lossy().into());
+
+        assert!(refresh());
+        // It counts, and asking again adds nothing.
+        play(60);
+        assert!((0..20).all(|_| !refresh()));
+        assert!(overview().detecting);
+        assert!(overview().total_ms >= 58_000);
+        // Pause.
+        tracker.lock().unwrap().set_paused(true);
+        let paused = overview().total_ms;
+        play(60);
+        assert_eq!(overview().total_ms, paused);
+        assert!(matches!(overview().status, Status::Paused));
+        tracker.lock().unwrap().set_paused(false);
+        play(40);
+        // Quitter: the session is closed and saved.
+        tracker.lock().unwrap().stop();
+        assert!(overview().recent.iter().all(|session| !session.open));
+        assert!(overview().total_ms > paused);
+        assert_eq!(*reads.lock().unwrap(), 1);
+
+        // Once the folder answers, everything is as usual.
+        release.send(()).unwrap();
+        end.recv().unwrap();
+        assert!(!overview().detecting);
+        while !refresh() {
+            std::thread::yield_now();
+        }
+        release.send(()).unwrap();
+        end.recv().unwrap();
+        assert_eq!(*reads.lock().unwrap(), 2);
     }
 }

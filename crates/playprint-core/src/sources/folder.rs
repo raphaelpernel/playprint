@@ -3,6 +3,8 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
+use super::Place;
+
 const MAX_DEPTH: usize = 16;
 const MAX_ENTRIES: usize = 50_000;
 
@@ -21,12 +23,17 @@ pub struct Listing {
 }
 
 /// Breadth first, so that a limit cuts the deepest files. Links and junctions
-/// are not followed: they could lead anywhere.
+/// are not followed: they could lead anywhere. A folder on the network is not
+/// opened: a stored one may have become so since it was found.
 pub fn list(folder: &Path) -> Listing {
     let mut listing = Listing {
         files: Vec::new(),
         complete: true,
     };
+    if Place::of(folder) != Place::Local {
+        listing.complete = false;
+        return listing;
+    }
     let mut entries = 0;
     let mut folders = VecDeque::from([(PathBuf::from(folder), String::new(), 0)]);
     while let Some((path, relative, depth)) = folders.pop_front() {
@@ -72,6 +79,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::sources::place::tests::refused;
     use crate::sources::tests::write;
 
     #[test]
@@ -101,5 +109,15 @@ mod tests {
         let listing = list(folder.path());
         assert!(!listing.complete && listing.files.is_empty());
         assert!(!list(&folder.path().join("absent")).complete);
+    }
+
+    #[test]
+    fn a_folder_on_the_network_is_not_listed() {
+        let folder = TempDir::new().unwrap();
+        write(folder.path(), "game.exe", "x");
+        for path in refused(folder.path()) {
+            let listing = list(Path::new(&path));
+            assert!(!listing.complete && listing.files.is_empty(), "{path}");
+        }
     }
 }

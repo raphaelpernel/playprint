@@ -7,9 +7,11 @@ mod tracking;
 mod tray;
 mod window;
 
+use std::sync::Arc;
+
+use playprint_core::detection::Detection;
 use tauri::{Manager, RunEvent, WindowEvent};
 
-use crate::detection::Detection;
 use crate::tracking::Tracking;
 
 fn main() {
@@ -43,7 +45,7 @@ fn main() {
             window::prepare(app.handle())?;
             let tray = tray::create(app.handle())?;
             tracking::start(app.handle().clone(), tray);
-            app.manage(Detection::default());
+            app.manage(Arc::new(Detection::default()));
             detection::start(app.handle());
             Ok(())
         })

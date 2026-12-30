@@ -6,15 +6,17 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub mod battle_net;
 pub mod epic;
 pub mod folder;
+mod place;
 pub mod steam;
 mod vdf;
 
 pub use folder::{Exe, Listing};
+use place::Place;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceId {
@@ -52,13 +54,6 @@ pub enum SourceState {
     Unreadable,
 }
 
-impl SourceState {
-    /// Only then does a title that was not found mean it is not installed.
-    pub fn is_complete(self) -> bool {
-        matches!(self, Self::Ready | Self::Missing)
-    }
-}
-
 #[derive(Debug)]
 pub struct Title {
     /// The store's own identifier. For Steam, the AppID.
@@ -83,6 +78,8 @@ pub struct Scan {
     pub source: SourceId,
     pub titles: Vec<Title>,
     pub state: SourceState,
+    /// Libraries or games on the network, which were not opened.
+    pub network: usize,
 }
 
 impl Scan {
@@ -91,10 +88,11 @@ impl Scan {
             source,
             titles: Vec::new(),
             state,
+            network: 0,
         }
     }
 
-    fn of(source: SourceId, titles: Vec<Title>, unread: usize) -> Self {
+    fn of(source: SourceId, titles: Vec<Title>, unread: usize, network: usize) -> Self {
         let state = match unread {
             0 => SourceState::Ready,
             unread => SourceState::Partial { unread },
@@ -103,9 +101,26 @@ impl Scan {
             source,
             titles,
             state,
+            network,
         }
     }
+
+    /// Only then does a title that was not found mean it is not installed.
+    pub fn is_complete(&self) -> bool {
+        matches!(self.state, SourceState::Ready | SourceState::Missing) && self.network == 0
+    }
 }
+
+/// What one entry of a store turns out to be.
+enum Found {
+    Game(Title),
+    /// Not opened.
+    Network,
+    /// An extension, a tool, or something that is not installed.
+    Nothing,
+}
+
+struct Unreadable;
 
 /// Where the stores keep their files.
 #[derive(Debug, Clone)]
@@ -161,6 +176,9 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 120;
 
 fn read_bytes(path: &Path) -> Option<Vec<u8>> {
+    if Place::of(path) != Place::Local {
+        return None;
+    }
     let mut bytes = Vec::new();
     let read = File::open(path)
         .ok()?
@@ -179,18 +197,6 @@ fn clean_name(name: &str) -> Option<String> {
     let name: String = name.chars().filter(|c| !c.is_control()).collect();
     let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
     (!name.is_empty()).then_some(name)
-}
-
-/// The whole drive is absent, so nothing can be said about what it holds.
-fn is_offline(path: &Path) -> bool {
-    match path.components().next() {
-        Some(Component::Prefix(drive)) => {
-            let mut root = PathBuf::from(drive.as_os_str());
-            root.push(r"\");
-            !root.exists()
-        }
-        _ => false,
-    }
 }
 
 #[cfg(test)]
