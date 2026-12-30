@@ -32,6 +32,7 @@ function Start-Game([string]$file, [string[]]$options) {
 }
 function Click([string]$selector) { [void](Invoke-Page "document.querySelector('$selector').click()") }
 function Get-Text([string]$selector) { Invoke-Page "document.querySelector('$selector')?.textContent ?? ''" }
+function Get-PauseName { Invoke-Page "document.querySelector('#pause')?.title ?? ''" }
 # What Windows would send, to this process's hidden window only.
 function Send-SystemEvent([int]$message, [int]$detail) {
   $listener = [Win]::Find($process.Id, 'PlayprintSystemEvents', $false)
@@ -55,7 +56,7 @@ function Test-Pause {
   $front = Start-Game $game
   Hold $front 7
   Check 'The game counts' ((Get-Overview).status.kind -eq 'inGame')
-  Click '.pause button'
+  Click '#pause'
   $paused = Get-Overview
   Check 'Pause from the screen ends the session at once' ($paused.status.kind -eq 'paused' -and -not $paused.recent[0].open)
   Hold $front 5
@@ -63,14 +64,14 @@ function Test-Pause {
   Invoke-TrayMenu $process.Id 'Reprendre' "$Out\menu-en-pause.png"
   Check 'The menu shows the pause' ($menuTexts[0] -match '^En pause' -and $menuTexts -contains 'Reprendre') ($menuTexts -join ', ')
   $resumed = Get-Overview
-  Check 'Reprendre from the menu' (-not $resumed.paused -and (Get-Text '.pause button') -eq 'Mettre en pause')
+  Check 'Reprendre from the menu' (-not $resumed.paused -and (Get-PauseName) -eq 'Mettre en pause')
   Hold $front 6
   $again = Get-Overview
   Check 'After resuming, another session' ($again.recent.Count -eq 2 -and $again.recent[0].open -and -not $again.recent[1].open)
   Invoke-TrayMenu $process.Id 'Mettre en pause' "$Out\menu-en-jeu.png"
   Check 'The menu names the current game' ($menuTexts[0] -match 'Jeu de test') ($menuTexts -join ', ')
-  [void](Wait-For { (Get-Text '.status strong') -eq 'En pause' })
-  Check 'Pause from the menu shows on the screen' ((Get-Text '.status strong') -eq 'En pause' -and (Get-Text '.pause button') -eq 'Reprendre')
+  [void](Wait-For { (Get-Text '.tracking .badge') -eq 'En pause' })
+  Check 'Pause from the menu shows on the screen' ((Get-Text '.tracking .badge') -eq 'En pause' -and (Get-PauseName) -eq 'Reprendre')
 
   $before = Get-Overview
   Invoke-TrayMenu $process.Id 'Quitter'
@@ -80,7 +81,7 @@ function Test-Pause {
   $kept = Get-Overview
   Check 'Still paused after quitting and reopening' ($kept.paused -and $kept.status.kind -eq 'paused' -and (Test-Same $before $kept))
   & node "$PSScriptRoot\page.mjs" $Port shot "$Out\ecran-en-pause.png"
-  Click '.pause button'
+  Click '#pause'
 }
 
 # The messages are simulated; the window, the build and the answers of Windows
@@ -105,7 +106,7 @@ function Test-System {
   Hold $front 5
   $still = Get-Overview
   Check 'A suspend message ends the session and adds nothing' (-not $ended.recent[0].open -and $still.status.kind -eq 'asleep' -and (Test-Same $ended $still))
-  [void](Wait-For { (Get-Text '.status strong') -match 'arr' })
+  [void](Wait-For { (Get-Text '.tracking .badge') -match 'arr' })
   & node "$PSScriptRoot\page.mjs" $Port shot "$Out\suivi-arrete.png"
   Send-SystemEvent $power 18
   Hold $front 5
@@ -120,7 +121,7 @@ function Test-System {
   $after = Get-Overview
   Check 'Missed resume: counts again by itself, in another session' ($after.status.kind -eq 'inGame' -and $after.recent.Count -eq 4)
 
-  Click '.pause button'
+  Click '#pause'
   Send-SystemEvent $lock 7
   Hold $front 8
   Check 'A missed unlock does not lift the pause' ((Get-Overview).status.kind -eq 'paused')
@@ -168,17 +169,20 @@ function Test-Games {
   $script:process = Start-App
   Add-TestGame 'Jeu de test' $game
   Add-TestGame 'Second jeu' $second
-  [void](Wait-For { Invoke-Page "document.querySelectorAll('[id^=change-]').length === 2" })
+  [void](Wait-For { Invoke-Page "document.querySelectorAll('[id^=game-]').length === 2" })
   $old = Start-Game $game
   Hold $old 7
   $before = Get-Overview
 
-  Click '[id^=change-]'
+  $id = $before.games[0].id
+  Use-GameMenu $id "#change-$id"
+  [void](Wait-For { Invoke-Page "document.querySelector('#choose-file') !== null" })
+  Click '#choose-file'
   Submit-FilePicker $second
-  [void](Wait-For { (Get-Text 'li .error') -ne '' })
-  Check 'A file of another game is refused' ((Get-Text 'li .error') -match 'Second jeu') (Get-Text 'li .error')
+  [void](Wait-For { (Get-Text '.dialog [role=alert]') -ne '' })
+  Check 'A file of another game is refused' ((Get-Text '.dialog [role=alert]') -match 'Second jeu') (Get-Text '.dialog [role=alert]')
   & node "$PSScriptRoot\page.mjs" $Port shot "$Out\fichier-refuse.png"
-  Click '[id^=change-]'
+  Click '#choose-file'
   Submit-FilePicker $moved
   $changed = Wait-For { Get-Overview | Where-Object { $_.games[0].path -eq $moved } }
   Check 'The file is changed, name and hours kept' ($changed.games[0].id -eq $before.games[0].id -and $changed.games[0].name -eq 'Jeu de test' -and (Get-Played $changed) -ge (Get-Played $before))
@@ -189,17 +193,16 @@ function Test-Games {
   $counting = Get-Overview
   Check 'The new file counts' ($counting.status.kind -eq 'inGame' -and $counting.recent.Count -eq $changed.recent.Count + 1)
 
-  $id = $counting.games[0].id
-  [void](Invoke-Page "(() => { const b = document.querySelector('#ignore-$id'); b.focus(); b.click(); })()")
+  Use-GameMenu $id "#ignore-$id"
   $ignored = Wait-For { Get-Overview | Where-Object { $_.games[0].ignored } }
   Check 'Ignorer ends the running session and keeps the hours' (-not $ignored.recent[0].open -and (Get-Played $ignored) -ge (Get-Played $counting))
   Hold $new 5
   Check 'An ignored game does not count' (Test-Same $ignored (Get-Overview))
-  $list = Get-Text 'section[aria-labelledby=ignored]'
+  $said = Get-Text '.game-notices'
   $focused = Invoke-Page 'document.activeElement.getAttribute("aria-label")'
-  Check 'It is shown apart, and the keyboard focus followed it' ($list -match 'Jeu de test' -and $focused -eq 'Ne plus ignorer Jeu de test') $focused
+  Check 'Its page says it, and the keyboard focus stays on its menu' ($said -match 'est ignor' -and $focused -eq 'Actions pour Jeu de test') $focused
   & node "$PSScriptRoot\page.mjs" $Port shot "$Out\jeu-ignore.png"
-  Click "#ignore-$id"
+  Use-GameMenu $id "#ignore-$id"
   Hold $new 6
   Check 'Ne plus ignorer counts again' ((Get-Overview).recent.Count -eq $ignored.recent.Count + 1)
 
