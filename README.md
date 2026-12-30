@@ -22,6 +22,8 @@ The games are still on the plain screen of the first lots.
 
 Nothing leaves the PC. There is no account, telemetry or log file, and unknown applications are never recorded. The stores' files are only read, at start and when you ask for it.
 
+The engine that will show a cover for each game is built but not connected to the app yet: the overview shows the initials of the games. It takes the images already on the PC (yours, Steam's, Battle.net's), and will ask Steam for a missing one only if you allow downloading and have confirmed the game, sending the game's number or title and nothing else.
+
 ## Build it (Windows 11 x64)
 
 Tools (only the C++ Build Tools and Node.js need administrator rights):
