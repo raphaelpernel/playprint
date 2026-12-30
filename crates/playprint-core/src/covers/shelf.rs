@@ -140,6 +140,22 @@ impl Shelf {
         found
     }
 
+    /// The image alone, without what was written after it.
+    pub fn bytes(&self, game: GameId, name: &str) -> Option<(Vec<u8>, &'static str)> {
+        EXTENSIONS.iter().find_map(|extension| {
+            let path = self.folder(game).join(format!("{name}.{extension}"));
+            let mut bytes = kept_bytes(&path).ok()?;
+            let length = sealed(&bytes)?.len();
+            bytes.truncate(length);
+            let kind = if *extension == "png" {
+                "image/png"
+            } else {
+                "image/jpeg"
+            };
+            Some((bytes, kind))
+        })
+    }
+
     pub fn keep(
         &self,
         game: GameId,

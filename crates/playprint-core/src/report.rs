@@ -33,6 +33,10 @@ impl SessionRecord {
             .sum()
     }
 
+    pub fn end_utc_ms(&self) -> Option<i64> {
+        self.segments.last().map(|segment| segment.end_utc_ms)
+    }
+
     pub fn is_counted(&self) -> bool {
         !self.closed || self.duration_ms() >= MIN_SESSION_MS
     }
@@ -42,6 +46,8 @@ impl SessionRecord {
 pub struct GameTotal {
     pub duration_ms: u64,
     pub sessions: usize,
+    /// End of the last session that counts.
+    pub last_utc_ms: Option<i64>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -92,6 +98,7 @@ pub fn report_between<Tz: TimeZone>(
         let game = report.by_game.entry(session.game).or_default();
         game.duration_ms += duration;
         game.sessions += 1;
+        game.last_utc_ms = game.last_utc_ms.max(session.end_utc_ms());
     }
     for (day, duration) in &report.by_day {
         *report

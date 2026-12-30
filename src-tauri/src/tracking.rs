@@ -14,6 +14,7 @@ use playprint_core::windows::WindowsObserver;
 use playprint_core::windows_events;
 use tauri::{AppHandle, Manager};
 
+use crate::covers;
 use crate::tray::Tray;
 use crate::window;
 
@@ -87,16 +88,51 @@ pub fn refresh(app: &AppHandle) {
     }
 }
 
+/// Sends the time of the running session each time its second changes. The
+/// thread only turns while a game counts and the window can be seen; the rest
+/// of the time it waits to be woken. It observes nothing.
+fn show_time(app: AppHandle) -> SyncSender<()> {
+    let (playing, woken) = mpsc::sync_channel::<()>(1);
+    thread::spawn(move || {
+        while woken.recv().is_ok() {
+            while window::is_seen(&app)
+                && let Ok(Some(now)) = app
+                    .state::<Tracking>()
+                    .with(|tracker| tracker.session_now())
+            {
+                window::tell_time(&app, now);
+                thread::sleep(until_next_second(now.duration_ms));
+            }
+        }
+    });
+    playing
+}
+
+fn until_next_second(duration_ms: u64) -> Duration {
+    // A little after, so that the second has really changed.
+    Duration::from_millis(1_000 - duration_ms % 1_000 + 5)
+}
+
 /// Separate threads: updating the icon and the window waits for the main thread,
 /// and nothing that happens there may delay an observation.
 pub fn start(app: AppHandle, mut tray: Tray) {
     let (changed, changes) = mpsc::sync_channel::<()>(1);
     app.manage(Display(changed));
 
+    let playing = show_time(app.clone());
     let display = app.clone();
     thread::spawn(move || {
+        let mut shown = None;
         while changes.recv().is_ok() {
             let state = display.state::<Tracking>().state();
+            if matches!(state.status, Status::InGame { .. }) && window::is_seen(&display) {
+                let _ = playing.try_send(());
+            }
+            // A game that starts for the first time may now have its cover.
+            if shown.as_ref() != Some(&state) {
+                covers::wake(&display);
+            }
+            shown = Some(state.clone());
             tray.show(state);
             window::notify(&display);
         }
@@ -131,4 +167,16 @@ pub fn start(app: AppHandle, mut tray: Tray) {
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_is_sent_when_its_second_changes() {
+        for (now, wait) in [(0, 1_005), (999, 6), (1_000, 1_005), (4_200_400, 605)] {
+            assert_eq!(until_next_second(now), Duration::from_millis(wait));
+        }
+    }
 }

@@ -3,30 +3,40 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use playprint_core::store::Theme;
+use playprint_core::tracker::SessionNow;
 use tauri::webview::Color;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalRect, WebviewWindow,
     WebviewWindowBuilder, Window,
 };
 
+use crate::covers;
 use crate::snap::MaximizeZone;
 use crate::tracking::Tracking;
 
 const LABEL: &str = "main";
 const CHANGED: &str = "overview-changed";
 const MAXIMIZE_HOVERED: &str = "maximize-hovered";
+const SESSION_TIME: &str = "session-time";
+const COVERS_CHANGED: &str = "covers-changed";
 
 /// `--canvas` in `src/styles/tokens.css`: what is seen before the page.
 const LIGHT: Color = Color(0xF7, 0xF9, 0xFD, 0xFF);
 const DARK: Color = Color(0x09, 0x0B, 0x11, 0xFF);
 
-/// Lets the tracking thread leave the page alone while it is hidden.
-struct Shown(AtomicBool);
+/// Lets the other threads leave the page alone while nobody can see it.
+struct Shown {
+    open: AtomicBool,
+    minimized: AtomicBool,
+}
 
 /// Creates the window hidden, so that it is only ever seen with its theme and
 /// entirely on the screen.
 pub fn prepare(app: &AppHandle) -> tauri::Result<()> {
-    app.manage(Shown(AtomicBool::new(true)));
+    app.manage(Shown {
+        open: AtomicBool::new(true),
+        minimized: AtomicBool::new(false),
+    });
     let Some(config) = app.config().app.windows.first() else {
         return Ok(());
     };
@@ -148,22 +158,57 @@ pub fn show(app: &AppHandle) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
-        app.state::<Shown>().0.store(true, Ordering::Relaxed);
-        notify(app);
+        let shown = app.state::<Shown>();
+        shown.open.store(true, Ordering::Relaxed);
+        shown.minimized.store(false, Ordering::Relaxed);
+        seen_again(app);
     }
 }
 
 pub fn hide(window: &Window) {
     if window.hide().is_ok() {
-        window.state::<Shown>().0.store(false, Ordering::Relaxed);
+        window.state::<Shown>().open.store(false, Ordering::Relaxed);
     }
+}
+
+/// Called when the size or the focus changes, which is how Windows tells that
+/// the window goes to the taskbar and comes back.
+pub fn check_minimized(window: &Window) {
+    let Some(shown) = window.try_state::<Shown>() else {
+        return;
+    };
+    let minimized = window.is_minimized().unwrap_or(false);
+    let before = shown.minimized.swap(minimized, Ordering::Relaxed);
+    if before && !minimized {
+        seen_again(window.app_handle());
+    }
+}
+
+fn seen_again(app: &AppHandle) {
+    notify(app);
+    covers::wake(app);
+}
+
+/// Whether the player can see the page: neither hidden nor in the taskbar.
+pub fn is_seen(app: &AppHandle) -> bool {
+    let shown = app.state::<Shown>();
+    shown.open.load(Ordering::Relaxed) && !shown.minimized.load(Ordering::Relaxed)
 }
 
 /// Tells the page to read the overview again, if someone can see it.
 pub fn notify(app: &AppHandle) {
-    if app.state::<Shown>().0.load(Ordering::Relaxed) {
+    if is_seen(app) {
         let _ = app.emit(CHANGED, ());
     }
+}
+
+pub fn tell_time(app: &AppHandle, now: SessionNow) {
+    let _ = app.emit(SESSION_TIME, now);
+}
+
+/// The page keeps its pictures while hidden, so this is always told.
+pub fn tell_covers(app: &AppHandle) {
+    let _ = app.emit(COVERS_CHANGED, ());
 }
 
 pub fn product_name(app: &AppHandle) -> &str {

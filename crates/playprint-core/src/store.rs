@@ -70,6 +70,7 @@ const MIGRATIONS: &[&str] = &[
 
 const PAUSED: &str = "paused";
 const THEME: &str = "theme";
+const COVER_DOWNLOAD: &str = "cover_download";
 
 /// Short, so that a locked database cannot delay the observations.
 const WRITE_PATIENCE: Duration = Duration::from_millis(250);
@@ -106,6 +107,10 @@ pub enum StoreError {
     SeveralGames,
     #[error("Ce jeu n'existe plus.")]
     UnknownGame,
+    #[error("Cette session n'existe plus.")]
+    UnknownSession,
+    #[error("Cette session est en cours. Elle pourra être supprimée une fois terminée.")]
+    SessionRunning,
     #[error(
         "Tes données n'ont pas pu être sauvegardées avant leur mise à jour. Elles n'ont pas été modifiées ({0})."
     )]
@@ -340,6 +345,50 @@ impl Store {
         }
     }
 
+    /// A refresh of the stores never replaces this name.
+    pub fn rename(&mut self, game: GameId, name: &str) -> Result<(), StoreError> {
+        match self.connection.execute(
+            "UPDATE games SET name = ?1 WHERE id = ?2",
+            params![name, game],
+        )? {
+            0 => Err(StoreError::UnknownGame),
+            _ => Ok(()),
+        }
+    }
+
+    /// Removes a finished session and its segments, or nothing at all.
+    pub fn delete_session(&mut self, session: i64) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        let closed = transaction
+            .query_row(
+                "SELECT closed FROM sessions WHERE id = ?1",
+                [session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match closed {
+            None => return Err(StoreError::UnknownSession),
+            Some(false) => return Err(StoreError::SessionRunning),
+            Some(true) => {}
+        }
+        transaction.execute("DELETE FROM segments WHERE session_id = ?1", [session])?;
+        transaction.execute("DELETE FROM sessions WHERE id = ?1", [session])?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Whether a missing cover may be asked of Steam. Yes until the player
+    /// says no; anything but a clear yes is a no.
+    pub fn cover_download(&self) -> Result<bool, StoreError> {
+        Ok(self
+            .preference(COVER_DOWNLOAD)?
+            .is_none_or(|saved| saved == "1"))
+    }
+
+    pub fn set_cover_download(&mut self, allowed: bool) -> Result<(), StoreError> {
+        self.set_preference(COVER_DOWNLOAD, if allowed { "1" } else { "0" })
+    }
+
     /// Whether the player paused the tracking, even in a previous run.
     pub fn paused(&self) -> Result<bool, StoreError> {
         Ok(self.preference(PAUSED)?.as_deref() == Some("1"))
@@ -478,12 +527,22 @@ impl Store {
 
     /// Every session, oldest first.
     pub fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
+        self.read_sessions(None)
+    }
+
+    /// Those of one game, oldest first.
+    pub fn sessions_of(&self, game: GameId) -> Result<Vec<SessionRecord>, StoreError> {
+        self.read_sessions(Some(game))
+    }
+
+    fn read_sessions(&self, game: Option<GameId>) -> Result<Vec<SessionRecord>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT s.id, s.game_id, s.closed, g.start_utc_ms, g.end_utc_ms, g.duration_ms
              FROM sessions s JOIN segments g ON g.session_id = s.id
+             WHERE ?1 IS NULL OR s.game_id = ?1
              ORDER BY s.id, g.id",
         )?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query([game])?;
         let mut sessions: Vec<SessionRecord> = Vec::new();
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
@@ -828,6 +887,99 @@ mod tests {
         assert_eq!(store.tracking_since().unwrap(), Some(5_000));
         store.apply(&play(added.unwrap().game)).unwrap();
         assert_eq!(store.tracking_since().unwrap(), Some(1_000));
+    }
+
+    fn add_session(store: &mut Store, game: GameId) -> i64 {
+        store.apply(&play(game)).unwrap();
+        store.apply(&[Change::Close]).unwrap();
+        store.sessions().unwrap().last().unwrap().id
+    }
+
+    #[test]
+    fn a_deleted_session_is_gone_with_its_segments_only() {
+        let folder = TempDir::new().unwrap();
+        let mut store = open(&folder);
+        let game = add(&mut store, "A", r"c:\a.exe").unwrap();
+        let (first, second) = (add_session(&mut store, game), add_session(&mut store, game));
+        store.delete_session(first).unwrap();
+        let left: i64 = store
+            .connection
+            .query_row("SELECT count(*) FROM segments", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((left, store.sessions().unwrap()[0].id), (1, second));
+        assert!(matches!(
+            store.delete_session(first),
+            Err(StoreError::UnknownSession)
+        ));
+        // Its number is never given again.
+        assert!(add_session(&mut store, game) > second);
+        store.apply(&play(game)).unwrap();
+        let running = store.sessions().unwrap().last().unwrap().id;
+        assert!(matches!(
+            store.delete_session(running),
+            Err(StoreError::SessionRunning)
+        ));
+        assert_eq!(store.sessions().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_deletion_stopped_in_the_middle_leaves_the_session_whole() {
+        let folder = TempDir::new().unwrap();
+        let mut store = open(&folder);
+        let game = add(&mut store, "A", r"c:\a.exe").unwrap();
+        let session = add_session(&mut store, game);
+        let before = store.sessions().unwrap();
+        store
+            .connection
+            .execute_batch(
+                "CREATE TEMP TRIGGER stop BEFORE DELETE ON sessions
+                 BEGIN SELECT raise(ABORT, 'stopped'); END",
+            )
+            .unwrap();
+        assert!(store.delete_session(session).is_err());
+        assert_eq!(store.sessions().unwrap(), before);
+
+        // The app dies between the two deletions: what is on the disk then.
+        let data = folder.path().join("data");
+        let crashed = TempDir::new().unwrap();
+        let copy = |to: &Path| {
+            std::fs::create_dir_all(to).unwrap();
+            for file in std::fs::read_dir(&data).unwrap() {
+                let file = file.unwrap();
+                // The index of the log is locked, and made again when missing.
+                if !file.file_name().to_string_lossy().ends_with("-shm") {
+                    std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+                }
+            }
+        };
+        let transaction = store.connection.transaction().unwrap();
+        transaction
+            .execute("DELETE FROM segments WHERE session_id = ?1", [session])
+            .unwrap();
+        copy(&crashed.path().join("data"));
+        drop(transaction);
+        assert_eq!(open(&crashed).sessions().unwrap(), before);
+
+        store.connection.execute_batch("DROP TRIGGER stop").unwrap();
+        store.delete_session(session).unwrap();
+        let after = TempDir::new().unwrap();
+        copy(&after.path().join("data"));
+        assert!(open(&after).sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn covers_may_be_downloaded_until_the_player_says_no() {
+        let folder = TempDir::new().unwrap();
+        let mut store = open(&folder);
+        assert!(store.cover_download().unwrap());
+        for allowed in [false, true] {
+            store.set_cover_download(allowed).unwrap();
+            drop(store);
+            store = open(&folder);
+            assert_eq!(store.cover_download().unwrap(), allowed);
+        }
+        store.set_preference(COVER_DOWNLOAD, "maybe").unwrap();
+        assert!(!store.cover_download().unwrap());
     }
 
     #[test]
