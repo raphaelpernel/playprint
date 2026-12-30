@@ -178,7 +178,8 @@ pub(crate) mod tests {
     fn metadata_is_dropped_after_the_rotation_is_applied() {
         let plain = picture(60, 90, ImageFormat::Jpeg);
         // Exif with one entry: orientation 6, a quarter turn.
-        let exif: &[u8] = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let exif: &[u8] =
+            b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
         let mut marked = vec![0xff, 0xd8, 0xff, 0xe1];
         marked.extend((exif.len() as u16 + 2).to_be_bytes());
         marked.extend(exif);

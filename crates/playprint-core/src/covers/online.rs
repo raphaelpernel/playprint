@@ -47,12 +47,7 @@ pub(super) fn image_address(app: u32, kind: Kind) -> String {
     format!("{IMAGES}/{app}/{file}")
 }
 
-pub(super) fn cover(
-    network: &dyn Transport,
-    app: u32,
-    kind: Kind,
-    cancel: &Cancel,
-) -> Download {
+pub(super) fn cover(network: &dyn Transport, app: u32, kind: Kind, cancel: &Cancel) -> Download {
     follow(network, image_address(app, kind), MAX_BYTES, cancel)
 }
 
@@ -214,8 +209,10 @@ pub(super) mod tests {
         search(&network, "Éclat & Co #2?", &Cancel::default());
         assert_eq!(
             *network.asked.lock().unwrap(),
-            ["https://store.steampowered.com/api/storesearch/?l=english&cc=FR&term=\
-              %C3%89clat%20%26%20Co%20%232%3F"]
+            [
+                "https://store.steampowered.com/api/storesearch/?l=english&cc=FR&term=\
+              %C3%89clat%20%26%20Co%20%232%3F"
+            ]
         );
         assert_eq!(
             image_address(10, Kind::Cover),

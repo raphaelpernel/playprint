@@ -74,8 +74,9 @@ impl Transport for WinHttp {
                 std::ptr::null(),
                 WINHTTP_FLAG_SECURE,
             ))?;
-            let off =
-                WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
+            let off = WINHTTP_DISABLE_COOKIES
+                | WINHTTP_DISABLE_REDIRECTS
+                | WINHTTP_DISABLE_AUTHENTICATION;
             set(&request, WINHTTP_OPTION_DISABLE_FEATURE, off)?;
             // Never sends the Windows session's credentials.
             set(

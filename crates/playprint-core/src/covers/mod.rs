@@ -1,11 +1,31 @@
 //! The covers of the games, found, checked and kept on this PC.
+//!
+//! For each game, the first valid image wins: the player's own, Steam's cache,
+//! Battle.net's, Steam's public images, then nothing (the screen draws the
+//! initials). A request leaves only with the two permissions of `Consent`.
+//!
+//! `fetch` reads caches and may wait for the network: call it from a thread of
+//! its own, never from the tracking thread nor while holding the tracker. To
+//! draw, `kept` reads the covers folder only. To quit, cancel: files are only
+//! ever complete, so the thread needs no join.
 
-use std::sync::Arc;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+
+use crate::engine::GameId;
+use crate::sources::SourceId;
 
 mod local;
 mod online;
 mod picture;
+mod shelf;
+#[cfg(test)]
+mod tests;
 #[cfg(windows)]
 mod winhttp;
 
@@ -13,6 +33,76 @@ pub use local::Caches;
 pub use online::{Failed, Reply, Transport};
 #[cfg(windows)]
 pub use winhttp::WinHttp;
+
+use online::{Download, Search};
+use picture::{MAX_BYTES, MAX_PLAYER_BYTES};
+use shelf::{Absent, Found, PLAYER, Retry, Shelf, State};
+
+/// "Steam has no such image" is asked again after this.
+const ABSENT_FOR_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// After a network failure, doubled each time.
+const FIRST_RETRY_MS: i64 = 10 * 60 * 1000;
+const LAST_RETRY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What the player agreed to. Both are needed for a request, both default to no.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Consent {
+    /// Downloading is allowed.
+    pub download: bool,
+    /// The player confirmed this game.
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Game<'a> {
+    pub id: GameId,
+    pub name: &'a str,
+    /// The store title behind the game: `TitleRecord::source` and `id`.
+    pub source: Option<(SourceId, &'a str)>,
+    pub consent: Consent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Origin {
+    Player,
+    SteamCache,
+    BattleNetCache,
+    SteamOnline,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// In the covers folder.
+    pub path: PathBuf,
+    /// Pixels, for the screen to crop: covers are 2:3 or 3:4.
+    pub width: u32,
+    pub height: u32,
+    pub origin: Origin,
+}
+
+/// Why there is no image. Holds no title and no path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// Nothing on this PC, and no permission to ask Steam.
+    NotAllowed,
+    NotFound,
+    /// Offline or a failing server: asked again later.
+    Unreachable,
+    /// Not an image that can be shown safely.
+    Refused,
+    /// The covers folder cannot be written.
+    NotSaved,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Art {
+    pub cover: Option<Image>,
+    /// Steam games only, and optional.
+    pub wide: Option<Image>,
+    /// Why `fetch` found no cover.
+    pub missing: Option<Missing>,
+}
 
 /// The cover, or the optional wide image of a Steam game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,5 +122,279 @@ impl Cancel {
 
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
+    }
+}
+
+pub struct Covers {
+    shelf: Shelf,
+    caches: Caches,
+    network: Box<dyn Transport>,
+    /// One fetch at a time, so one request at a time.
+    fetching: Mutex<()>,
+}
+
+impl Covers {
+    /// Everything is kept in `folder`, which the caller chooses.
+    pub fn new(folder: PathBuf, caches: Caches, network: Box<dyn Transport>) -> Self {
+        Self {
+            shelf: Shelf(folder),
+            caches,
+            network,
+            fetching: Mutex::new(()),
+        }
+    }
+
+    /// What is already kept. No store is read and nothing is requested.
+    pub fn kept(&self, game: GameId) -> Art {
+        let mut state = self.shelf.state(game);
+        Art {
+            cover: self.kept_image(game, Kind::Cover, &mut state),
+            wide: self.kept_image(game, Kind::Wide, &mut state),
+            missing: None,
+        }
+    }
+
+    /// Finds what is not kept yet. An ignored or uninstalled game keeps what it
+    /// has. `now_utc_ms` dates what is remembered.
+    pub fn fetch(&self, game: &Game, now_utc_ms: i64, cancel: &Cancel) -> Art {
+        let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.shelf.state(game.id);
+        let before = state.clone();
+        let mut search = Lookup {
+            covers: self,
+            game,
+            state: &mut state,
+            now: now_utc_ms,
+            cancel,
+        };
+        let cover = search.image(Kind::Cover);
+        let wide = match steam_app(game) {
+            Some(_) => search.image(Kind::Wide).ok(),
+            None => None,
+        };
+        // Losing the memory only means asking again.
+        if state != before {
+            let _ = self.shelf.save_state(game.id, &state);
+        }
+        Art {
+            missing: cover.as_ref().err().copied(),
+            cover: cover.ok(),
+            wide,
+        }
+    }
+
+    /// Copies the player's image: the original can then move or disappear.
+    pub fn set_player_image(&self, game: GameId, original: &Path) -> Result<Image, Missing> {
+        let bytes = player_file(original).map_err(|_| Missing::Refused)?;
+        let picture = picture::clean(&bytes, MAX_PLAYER_BYTES).ok_or(Missing::Refused)?;
+        self.shelf
+            .keep(game, PLAYER, &picture, Origin::Player)
+            .map_err(|_| Missing::NotSaved)
+    }
+
+    /// The next `fetch` or `kept` goes back to the image that was found.
+    pub fn remove_player_image(&self, game: GameId) -> Result<(), Missing> {
+        self.shelf
+            .remove_image(game, PLAYER)
+            .map_err(|_| Missing::NotSaved)
+    }
+
+    /// Deletes everything kept, images chosen by the player included. Cancel
+    /// the fetches first: this waits for the one that is running.
+    pub fn delete_all(&self) -> io::Result<()> {
+        let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+        self.shelf.delete_all()
+    }
+
+    fn kept_image(&self, game: GameId, kind: Kind, state: &mut State) -> Option<Image> {
+        let player = (kind == Kind::Cover)
+            .then(|| self.shelf.image(game, PLAYER, Origin::Player))
+            .flatten();
+        player.or_else(|| {
+            let origin = state.slot(kind).origin?;
+            self.shelf.image(game, shelf::name(kind), origin)
+        })
+    }
+}
+
+fn steam_app(game: &Game) -> Option<u32> {
+    match game.source {
+        Some((SourceId::Steam, id)) => id.parse().ok(),
+        _ => None,
+    }
+}
+
+/// The file the player pointed at, wherever it is.
+fn player_file(original: &Path) -> io::Result<Vec<u8>> {
+    if !original.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = Vec::new();
+    File::open(original)?
+        .take(MAX_PLAYER_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// One `fetch`, source after source.
+struct Lookup<'a> {
+    covers: &'a Covers,
+    game: &'a Game<'a>,
+    state: &'a mut State,
+    now: i64,
+    cancel: &'a Cancel,
+}
+
+impl Lookup<'_> {
+    fn image(&mut self, kind: Kind) -> Result<Image, Missing> {
+        if let Some(image) = self.covers.kept_image(self.game.id, kind, self.state) {
+            return Ok(image);
+        }
+        let app = steam_app(self.game);
+        if let Some(image) = app.and_then(|app| self.steam_cached(app, kind)) {
+            return image;
+        }
+        if let (Kind::Cover, Some((SourceId::BattleNet, product))) = (kind, self.game.source) {
+            let files = self.covers.caches.battle_net_images(product, self.cancel);
+            if let Some(image) = self.first_valid(files, kind, Origin::BattleNetCache) {
+                return image;
+            }
+        }
+        if self.cancel.is_cancelled() {
+            return Err(Missing::Cancelled);
+        }
+        self.online(kind)
+    }
+
+    fn steam_cached(&mut self, app: u32, kind: Kind) -> Option<Result<Image, Missing>> {
+        let files = self.covers.caches.steam_images(app, kind);
+        self.first_valid(files, kind, Origin::SteamCache)
+    }
+
+    /// The first of these files that is a valid image, kept.
+    fn first_valid(
+        &mut self,
+        files: Vec<PathBuf>,
+        kind: Kind,
+        origin: Origin,
+    ) -> Option<Result<Image, Missing>> {
+        let picture = files.iter().find_map(|file| {
+            let bytes = local::read(file, MAX_BYTES as u64)?;
+            picture::clean(&bytes, MAX_BYTES)
+        })?;
+        Some(self.keep(kind, &picture, origin))
+    }
+
+    fn keep(
+        &mut self,
+        kind: Kind,
+        picture: &picture::Clean,
+        origin: Origin,
+    ) -> Result<Image, Missing> {
+        let image = self
+            .covers
+            .shelf
+            .keep(self.game.id, shelf::name(kind), picture, origin)
+            .map_err(|_| Missing::NotSaved)?;
+        let slot = self.state.slot(kind);
+        slot.origin = Some(origin);
+        slot.absent = None;
+        Ok(image)
+    }
+
+    fn online(&mut self, kind: Kind) -> Result<Image, Missing> {
+        let Consent {
+            download,
+            confirmed,
+        } = self.game.consent;
+        if !(download && confirmed) {
+            return Err(Missing::NotAllowed);
+        }
+        let app = steam_app(self.game);
+        let title = online::title_key(self.game.name);
+        if app.is_none() && title.is_empty() {
+            return Err(Missing::NotFound);
+        }
+        let asked = match app {
+            Some(app) => format!("app:{app}"),
+            None => format!("title:{title}"),
+        };
+        let recent = |at: i64| (0..ABSENT_FOR_MS).contains(&(self.now - at));
+        let absent = self.state.slot(kind).absent.as_ref();
+        if absent.is_some_and(|absent| absent.asked == asked && recent(absent.at_ms)) {
+            return Err(Missing::NotFound);
+        }
+        // A wait longer than the longest one means the clock was set back.
+        let waiting = |retry: &Retry| (1..=LAST_RETRY_MS).contains(&(retry.at_ms - self.now));
+        if self.state.retry.as_ref().is_some_and(waiting) {
+            return Err(Missing::Unreachable);
+        }
+        // Nothing is asked for what could not be kept.
+        let shelf = &self.covers.shelf;
+        shelf.prepare(self.game.id).map_err(|_| Missing::NotSaved)?;
+
+        let network = self.covers.network.as_ref();
+        let app = match app {
+            Some(app) => app,
+            None => {
+                let known = self.state.found.as_ref();
+                let app = match known.filter(|found| found.title == title) {
+                    Some(found) => found.app,
+                    None => match online::search(network, self.game.name, self.cancel) {
+                        Search::Found(app) => {
+                            self.state.found = Some(Found { title, app });
+                            app
+                        }
+                        Search::None => return Err(self.absent(kind, asked, Missing::NotFound)),
+                        Search::Failed => return Err(self.failed()),
+                    },
+                };
+                // The cache of this PC comes before the public images.
+                if let Some(image) = self.steam_cached(app, kind) {
+                    return image;
+                }
+                app
+            }
+        };
+        match online::cover(network, app, kind, self.cancel) {
+            Download::Body(bytes) => {
+                self.state.retry = None;
+                match picture::clean(&bytes, MAX_BYTES) {
+                    Some(picture) => self.keep(kind, &picture, Origin::SteamOnline),
+                    None => Err(self.absent(kind, asked, Missing::Refused)),
+                }
+            }
+            Download::NotFound => {
+                self.state.retry = None;
+                Err(self.absent(kind, asked, Missing::NotFound))
+            }
+            Download::Refused => Err(self.absent(kind, asked, Missing::Refused)),
+            Download::Failed => Err(self.failed()),
+        }
+    }
+
+    fn absent(&mut self, kind: Kind, asked: String, reason: Missing) -> Missing {
+        self.state.slot(kind).absent = Some(Absent {
+            asked,
+            at_ms: self.now,
+        });
+        reason
+    }
+
+    fn failed(&mut self) -> Missing {
+        // Closing the app is not a failure of the network.
+        if self.cancel.is_cancelled() {
+            return Missing::Cancelled;
+        }
+        let failures = self.state.retry.as_ref().map_or(0, |retry| retry.failures);
+        let failures = failures.saturating_add(1);
+        let wait = FIRST_RETRY_MS
+            .saturating_mul(1 << (failures - 1).min(20))
+            .min(LAST_RETRY_MS);
+        self.state.retry = Some(Retry {
+            at_ms: self.now.saturating_add(wait),
+            failures,
+        });
+        Missing::Unreachable
     }
 }

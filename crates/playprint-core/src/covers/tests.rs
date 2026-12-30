@@ -1,0 +1,393 @@
+//! Invented stores, images made here and a network that only exists here.
+
+use image::ImageFormat;
+use tempfile::TempDir;
+
+use super::local::tests::{cached, catalogue};
+use super::online::tests::{Fake, results};
+use super::picture::tests::picture;
+use super::*;
+use crate::sources::tests::write;
+
+const NOW: i64 = 1_800_000_000_000;
+const MINUTE: i64 = 60_000;
+const DAY: i64 = 24 * 60 * MINUTE;
+const YES: Consent = Consent {
+    download: true,
+    confirmed: true,
+};
+
+/// The stores and the covers folder of one invented PC.
+struct Pc(TempDir);
+
+impl Pc {
+    fn new() -> Self {
+        Self(TempDir::new().unwrap())
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.0.path().join("covers")
+    }
+
+    fn covers(&self, network: &Fake) -> Covers {
+        let caches = Caches::under(self.0.path());
+        Covers::new(self.folder(), caches, Box::new(network.clone()))
+    }
+
+    fn put(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.path().join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn steam_cache(&self, app: u32, file: &str, width: u32, height: u32) {
+        let relative = format!(r"Steam\appcache\librarycache\{app}\{file}");
+        self.put(&relative, &picture(width, height, ImageFormat::Jpeg));
+    }
+
+    fn battle_net(&self, width: u32, height: u32) {
+        let hash = "1".repeat(32);
+        let files = [("fenris#FENRIS_KEY_ART", hash.as_str(), "art.jpg")];
+        catalogue(self.0.path(), &"a".repeat(32), 1, &files);
+        let image = cached(self.0.path(), &hash);
+        std::fs::create_dir_all(image.parent().unwrap()).unwrap();
+        std::fs::write(image, picture(width, height, ImageFormat::Jpeg)).unwrap();
+    }
+}
+
+fn steam<'a>(app: &'a str) -> Game<'a> {
+    Game {
+        id: 1,
+        name: "Lune Rouge",
+        source: Some((SourceId::Steam, app)),
+        consent: YES,
+    }
+}
+
+fn manual(name: &str) -> Game<'_> {
+    Game {
+        id: 2,
+        name,
+        source: None,
+        consent: YES,
+    }
+}
+
+/// Every address of a cover or of a wide image answers with a small picture.
+fn online() -> Fake {
+    Fake::new(|url| {
+        Ok(Reply::Body(if url.contains("storesearch") {
+            results(&[("app", "Lune Rouge", 10)])
+        } else if url.ends_with("library_hero.jpg") {
+            picture(96, 31, ImageFormat::Jpeg)
+        } else {
+            picture(60, 90, ImageFormat::Jpeg)
+        }))
+    })
+}
+
+fn offline() -> Fake {
+    Fake::new(|_| Err(Failed))
+}
+
+fn fetch(covers: &Covers, game: &Game, now: i64) -> Art {
+    covers.fetch(game, now, &Cancel::default())
+}
+
+fn size(image: &Option<Image>) -> Option<(u32, u32, Origin)> {
+    image.as_ref().map(|i| (i.width, i.height, i.origin))
+}
+
+#[test]
+fn the_first_valid_source_wins() {
+    let pc = Pc::new();
+    let network = online();
+    let covers = pc.covers(&network);
+    let mine = pc.put("mine.png", &picture(30, 40, ImageFormat::Png));
+    pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+    pc.steam_cache(10, "library_hero.jpg", 96, 31);
+    covers.set_player_image(1, &mine).unwrap();
+
+    let art = fetch(&covers, &steam("10"), NOW);
+    assert_eq!(size(&art.cover), Some((30, 40, Origin::Player)));
+    assert_eq!(size(&art.wide), Some((96, 31, Origin::SteamCache)));
+
+    covers.remove_player_image(1).unwrap();
+    let art = fetch(&covers, &steam("10"), NOW);
+    assert_eq!(size(&art.cover), Some((20, 30, Origin::SteamCache)));
+    assert_eq!(network.count(), 0);
+}
+
+#[test]
+fn a_damaged_cache_file_gives_way_to_the_next_source() {
+    let pc = Pc::new();
+    let network = online();
+    pc.put(
+        r"Steam\appcache\librarycache\10\library_600x900.jpg",
+        b"damaged",
+    );
+    let art = fetch(&pc.covers(&network), &steam("10"), NOW);
+    assert_eq!(size(&art.cover), Some((60, 90, Origin::SteamOnline)));
+}
+
+#[test]
+fn battle_net_games_use_its_cache() {
+    let pc = Pc::new();
+    pc.battle_net(60, 80);
+    let network = online();
+    let mut game = manual("Diablo IV");
+    game.source = Some((SourceId::BattleNet, "diablo4"));
+    let art = fetch(&pc.covers(&network), &game, NOW);
+    assert_eq!(size(&art.cover), Some((60, 80, Origin::BattleNetCache)));
+    assert_eq!((art.wide, network.count()), (None, 0));
+}
+
+#[test]
+fn nothing_leaves_without_both_permissions() {
+    let pc = Pc::new();
+    let network = online();
+    let covers = pc.covers(&network);
+    for (download, confirmed) in [(false, false), (true, false), (false, true)] {
+        for mut game in [steam("10"), manual("Lune Rouge")] {
+            game.consent = Consent {
+                download,
+                confirmed,
+            };
+            let art = fetch(&covers, &game, NOW);
+            assert_eq!(art.missing, Some(Missing::NotAllowed));
+            assert_eq!((art.cover, art.wide), (None, None));
+        }
+    }
+    assert_eq!(
+        Consent::default(),
+        Consent {
+            download: false,
+            confirmed: false
+        }
+    );
+    assert_eq!(network.count(), 0);
+    assert!(!pc.folder().exists());
+}
+
+#[test]
+fn downloaded_once_then_kept_even_offline() {
+    let pc = Pc::new();
+    let network = online();
+    let art = fetch(&pc.covers(&network), &steam("10"), NOW);
+    assert_eq!(size(&art.cover), Some((60, 90, Origin::SteamOnline)));
+    assert_eq!(size(&art.wide), Some((96, 31, Origin::SteamOnline)));
+    assert_eq!(
+        art.cover.as_ref().unwrap().path,
+        pc.folder().join(r"1\cover.jpg")
+    );
+    assert_eq!(network.count(), 2);
+
+    let unplugged = offline();
+    let covers = pc.covers(&unplugged);
+    let mut game = steam("10");
+    game.consent = Consent::default();
+    assert_eq!(fetch(&covers, &game, NOW + 100 * DAY), art);
+    assert_eq!(covers.kept(1), art);
+    assert_eq!(unplugged.count(), 0);
+    // Only final names are left.
+    let mut files: Vec<_> = std::fs::read_dir(pc.folder().join("1"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["cover.jpg", "state.json", "wide.jpg"]);
+}
+
+#[test]
+fn a_game_without_appid_is_searched_by_its_identical_title() {
+    let pc = Pc::new();
+    let network = online();
+    let art = fetch(&pc.covers(&network), &manual("LUNE ROUGE®"), NOW);
+    assert_eq!(size(&art.cover), Some((60, 90, Origin::SteamOnline)));
+    assert_eq!(art.wide, None);
+    assert_eq!(network.count(), 2);
+
+    let network = online();
+    let other = Game {
+        id: 3,
+        ..manual("Lune")
+    };
+    let art = fetch(&pc.covers(&network), &other, NOW);
+    assert_eq!(art.missing, Some(Missing::NotFound));
+    assert_eq!(network.count(), 1);
+}
+
+#[test]
+fn a_searched_game_takes_the_steam_cache_before_downloading() {
+    let pc = Pc::new();
+    pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+    let network = online();
+    let art = fetch(&pc.covers(&network), &manual("Lune Rouge"), NOW);
+    assert_eq!(size(&art.cover), Some((20, 30, Origin::SteamCache)));
+    assert_eq!(network.count(), 1);
+}
+
+#[test]
+fn an_absence_is_remembered_then_asked_again() {
+    let pc = Pc::new();
+    let network = Fake::new(|url| {
+        Ok(if url.contains("storesearch") {
+            Reply::Body(results(&[]))
+        } else {
+            Reply::NotFound
+        })
+    });
+    let count = |game: &Game, now| {
+        let art = fetch(&pc.covers(&network), game, now);
+        assert_eq!(art.missing, Some(Missing::NotFound));
+        network.count()
+    };
+    assert_eq!(count(&steam("10"), NOW), 2);
+    assert_eq!(count(&steam("10"), NOW + 29 * DAY), 2);
+    assert_eq!(count(&steam("10"), NOW + 30 * DAY), 4);
+    assert_eq!(count(&manual("Lune"), NOW), 5);
+    assert_eq!(count(&manual("LUNE™"), NOW + DAY), 5);
+    assert_eq!(count(&manual("Lune II"), NOW + DAY), 6);
+}
+
+#[test]
+fn what_is_not_an_image_is_refused_and_not_asked_again() {
+    let pc = Pc::new();
+    for reply in [0, 1] {
+        let network = Fake::new(move |_| {
+            Ok(match reply {
+                0 => Reply::Body(b"<html>Sorry</html>".to_vec()),
+                _ => Reply::TooLarge,
+            })
+        });
+        let game = Game {
+            id: reply + 10,
+            ..steam("10")
+        };
+        let art = fetch(&pc.covers(&network), &game, NOW);
+        assert_eq!(art.missing, Some(Missing::Refused));
+        fetch(&pc.covers(&network), &game, NOW + DAY);
+        assert_eq!(network.count(), 2);
+        let folder = pc.folder().join(game.id.to_string());
+        assert!(!folder.join("cover.jpg").exists());
+    }
+}
+
+#[test]
+fn a_network_failure_is_tried_again_later_and_less_and_less() {
+    let pc = Pc::new();
+    let network = offline();
+    let covers = pc.covers(&network);
+    let tried = |now| {
+        let art = fetch(&covers, &steam("10"), now);
+        assert_eq!(art.missing, Some(Missing::Unreachable));
+        network.count()
+    };
+    // The wide image waits with the cover.
+    assert_eq!(tried(NOW), 1);
+    assert_eq!(tried(NOW + 9 * MINUTE), 1);
+    assert_eq!(tried(NOW + 10 * MINUTE), 2);
+    assert_eq!(tried(NOW + 29 * MINUTE), 2);
+    assert_eq!(tried(NOW + 30 * MINUTE), 3);
+    // A clock set back does not block for ever.
+    assert_eq!(tried(NOW - 10 * DAY), 4);
+
+    let network = online();
+    let art = fetch(&pc.covers(&network), &steam("10"), NOW + 100 * DAY);
+    assert!(art.cover.is_some() && art.wide.is_some());
+}
+
+#[test]
+fn a_cancelled_call_asks_nothing_and_remembers_nothing() {
+    let pc = Pc::new();
+    let network = online();
+    let covers = pc.covers(&network);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let art = covers.fetch(&steam("10"), NOW, &cancel);
+    assert_eq!(art.missing, Some(Missing::Cancelled));
+    assert_eq!(network.count(), 0);
+    assert!(fetch(&covers, &steam("10"), NOW).cover.is_some());
+}
+
+#[test]
+fn the_players_image_is_copied_replaced_and_removed() {
+    let pc = Pc::new();
+    let network = online();
+    let covers = pc.covers(&network);
+    let first = pc.put("first.jpg", &picture(30, 40, ImageFormat::Png));
+    let second = pc.put("second.bin", &picture(50, 70, ImageFormat::WebP));
+    let kept = covers.set_player_image(1, &first).unwrap();
+    std::fs::remove_file(&first).unwrap();
+    assert_eq!(covers.kept(1).cover, Some(kept));
+    let replaced = covers.set_player_image(1, &second).unwrap();
+    assert_eq!(size(&covers.kept(1).cover), Some((50, 70, Origin::Player)));
+
+    for refused in [
+        pc.put("text.png", b"not an image"),
+        pc.0.path().join("absent.png"),
+        pc.0.path().to_path_buf(),
+    ] {
+        assert_eq!(covers.set_player_image(1, &refused), Err(Missing::Refused));
+    }
+    assert_eq!(covers.kept(1).cover, Some(replaced));
+    covers.remove_player_image(1).unwrap();
+    covers.remove_player_image(1).unwrap();
+    assert_eq!(covers.kept(1).cover, None);
+}
+
+#[test]
+fn a_damaged_memory_is_an_empty_one() {
+    let pc = Pc::new();
+    let network = online();
+    let covers = pc.covers(&network);
+    let mine = pc.put("mine.png", &picture(30, 40, ImageFormat::Png));
+    covers.set_player_image(1, &mine).unwrap();
+    write(&pc.folder(), r"1\state.json", "{broken");
+    assert_eq!(size(&covers.kept(1).cover), Some((30, 40, Origin::Player)));
+    let art = fetch(&covers, &steam("10"), NOW);
+    assert!(art.cover.is_some() && art.wide.is_some());
+}
+
+#[test]
+fn a_folder_that_cannot_be_written_is_told_before_any_request() {
+    let pc = Pc::new();
+    pc.put("covers", b"a file where the folder should be");
+    pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+    let network = online();
+    let covers = pc.covers(&network);
+    assert_eq!(
+        fetch(&covers, &steam("10"), NOW).missing,
+        Some(Missing::NotSaved)
+    );
+    assert_eq!(
+        fetch(&covers, &steam("11"), NOW).missing,
+        Some(Missing::NotSaved)
+    );
+    assert_eq!(network.count(), 0);
+}
+
+#[test]
+fn delete_all_removes_what_was_kept_and_nothing_else() {
+    let pc = Pc::new();
+    let covers = pc.covers(&online());
+    covers.delete_all().unwrap();
+    let mine = pc.put("mine.png", &picture(30, 40, ImageFormat::Png));
+    fetch(&covers, &steam("10"), NOW);
+    covers.set_player_image(2, &mine).unwrap();
+    write(&pc.folder(), r"2\cover.jpg.99-0.tmp", "half");
+    for other in ["notes.txt", r"2\notes.txt", r"backup\cover.jpg"] {
+        write(&pc.folder(), other, "x");
+    }
+    covers.delete_all().unwrap();
+    assert!(!pc.folder().join("1").exists());
+    let left: Vec<_> = std::fs::read_dir(pc.folder().join("2"))
+        .unwrap()
+        .map(|file| file.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["notes.txt"]);
+    assert!(pc.folder().join("notes.txt").exists());
+    assert!(pc.folder().join(r"backup\cover.jpg").exists());
+    assert!(mine.exists());
+}
