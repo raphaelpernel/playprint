@@ -20,6 +20,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::overview,
             commands::add_game,
+            commands::change_file,
+            commands::set_ignored,
+            commands::set_paused,
             commands::copy_test_image
         ])
         .on_window_event(|window, event| {

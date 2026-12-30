@@ -20,6 +20,7 @@ fn every_handle_is_closed() {
     let mut observer = WindowsObserver;
     let mut observe = || {
         observer.foreground();
+        observer.session_locked();
         assert!(!observer.is_running(own));
     };
     observe();

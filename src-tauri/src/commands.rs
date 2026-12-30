@@ -3,12 +3,13 @@
 use std::path::Path;
 
 use chrono::Local;
+use playprint_core::engine::GameId;
 use playprint_core::tracker::Overview;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, State};
 
-use crate::tracking::Tracking;
-use crate::{clipboard, window};
+use crate::clipboard;
+use crate::tracking::{self, Tracking};
 
 #[tauri::command(async)]
 pub fn overview(tracking: State<'_, Tracking>) -> Result<Overview, String> {
@@ -27,7 +28,46 @@ pub fn add_game(
     tracking
         .with(|tracker| tracker.add_game(&name, Path::new(&path)))?
         .map_err(|error| error.to_string())?;
-    window::notify(&app);
+    tracking::refresh(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn change_file(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    game: GameId,
+    path: String,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.change_file(game, Path::new(&path)))?
+        .map_err(|error| error.to_string())?;
+    tracking::refresh(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn set_ignored(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    game: GameId,
+    ignored: bool,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.set_ignored(game, ignored))?
+        .map_err(|error| error.to_string())?;
+    tracking::refresh(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn set_paused(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    paused: bool,
+) -> Result<(), String> {
+    tracking.with(|tracker| tracker.set_paused(paused))?;
+    tracking::refresh(&app);
     Ok(())
 }
 

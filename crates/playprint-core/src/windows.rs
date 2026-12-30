@@ -1,10 +1,14 @@
 //! Foreground observation on real Windows.
 //!
-//! Only three facts are read: which process owns the foreground window, its
-//! executable path, and whether it still runs. Window titles are never read.
+//! Only four facts are read: which process owns the foreground window, its
+//! executable path, whether it still runs, and whether the session is locked.
+//! Window titles are never read.
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, STILL_ACTIVE,
+};
+use windows::Win32::System::RemoteDesktop::{
+    WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
@@ -39,6 +43,47 @@ impl Observer for WindowsObserver {
         Process::open(id.pid)
             .is_ok_and(|process| process.is_active() && process.created() == Ok(id.created))
     }
+
+    fn session_locked(&mut self) -> Option<bool> {
+        locked_from(session_flags()?)
+    }
+}
+
+/// `WTS_SESSIONSTATE_LOCK` and `WTS_SESSIONSTATE_UNLOCK`; anything else means
+/// that Windows does not know.
+fn locked_from(flags: i32) -> Option<bool> {
+    match flags {
+        0 => Some(true),
+        1 => Some(false),
+        _ => None,
+    }
+}
+
+/// Windows answers with more about the session, such as the account name. Only
+/// the flags are read, and the answer is freed at once.
+fn session_flags() -> Option<i32> {
+    let mut answer = PWSTR::null();
+    let mut size = 0;
+    // SAFETY: both pointers outlive the call.
+    unsafe {
+        WTSQuerySessionInformationW(
+            None,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut answer,
+            &mut size,
+        )
+    }
+    .ok()?;
+    let info = answer.0.cast::<WTSINFOEXW>();
+    // SAFETY: read only if Windows returned a whole structure, of level 1.
+    let flags = unsafe {
+        (!info.is_null() && size as usize >= size_of::<WTSINFOEXW>() && (*info).Level == 1)
+            .then(|| (*info).Data.WTSInfoExLevel1.SessionFlags)
+    };
+    // SAFETY: allocated by Windows for this call, and not used afterwards.
+    unsafe { WTSFreeMemory(answer.0.cast()) };
+    flags
 }
 
 fn identify(pid: u32) -> Foreground {
@@ -153,6 +198,13 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!observer.is_running(id));
+    }
+
+    #[test]
+    fn windows_tells_whether_the_session_is_locked() {
+        // Either answer is right: the tests may run while the PC is locked.
+        assert!(WindowsObserver.session_locked().is_some());
+        assert_eq!([0, 1, -1].map(locked_from), [Some(true), Some(false), None]);
     }
 
     #[test]

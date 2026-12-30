@@ -128,6 +128,7 @@ impl Engine {
     }
 
     /// Ends everything now, or at the last observation if the loop was frozen.
+    /// Counting can start again, from new observations only.
     pub fn stop(&mut self, now: Moment) -> Vec<Change> {
         let mut changes = Vec::new();
         let end = match self.last {
@@ -137,6 +138,24 @@ impl Engine {
         self.suspend(end, &mut changes);
         self.close(&mut changes);
         self.candidate = None;
+        changes
+    }
+
+    /// Same, when it is only known now that the time since then must not count.
+    pub fn stop_at_last_observation(&mut self) -> Vec<Change> {
+        self.last.map_or_else(Vec::new, |last| self.stop(last))
+    }
+
+    /// Ends what concerns this game only: its session, and an observation of
+    /// it that was not confirmed yet.
+    pub fn forget(&mut self, game: GameId, now: Moment) -> Vec<Change> {
+        let candidate = self.candidate.filter(|first| first.seen.game != game);
+        let changes = if self.session.is_some_and(|open| open.seen.game == game) {
+            self.stop(now)
+        } else {
+            Vec::new()
+        };
+        self.candidate = candidate;
         changes
     }
 
@@ -228,7 +247,7 @@ fn extend(start: Moment, end: Moment) -> Change {
 }
 
 /// True after a sleep or a freeze, and when the Windows clock was changed.
-fn is_discontinuous(last: Moment, now: Moment) -> bool {
+pub(crate) fn is_discontinuous(last: Moment, now: Moment) -> bool {
     let elapsed = now.mono_ms - last.mono_ms;
     let utc_elapsed = now.utc_ms - last.utc_ms;
     elapsed > MAX_GAP_MS || utc_elapsed.abs_diff(elapsed as i64) > MAX_GAP_MS
@@ -494,6 +513,37 @@ mod tests {
         let mut run = Run::new();
         run.show(seen(A, 1), 60).skip(600_000).stop();
         assert_eq!(run.sessions, [(A, vec![58_000], true)]);
+    }
+
+    #[test]
+    fn after_a_stop_the_game_counts_from_new_observations() {
+        let mut run = Run::new();
+        run.show(seen(A, 1), 60).stop();
+        run.observe(seen(A, 1));
+        assert_eq!(run.sessions.len(), 1, "one observation is not enough");
+        run.skip(2_000).show(seen(A, 1), 30).stop();
+        assert_eq!(
+            run.sessions,
+            [(A, vec![60_000], true), (A, vec![32_000], true)]
+        );
+    }
+
+    #[test]
+    fn forgetting_a_game_leaves_the_others_alone() {
+        let mut run = Run::new();
+        run.show(seen(A, 1), 60);
+        let changes = run.engine.forget(B, run.now);
+        assert_eq!(changes, []);
+        assert_eq!(run.engine.state(), EngineState::InGame { game: A });
+        let changes = run.engine.forget(A, run.now);
+        run.record(changes);
+        assert_eq!(run.sessions, [(A, vec![60_000], true)]);
+
+        // Seen once, then forgotten: the next observation is a first one.
+        run.observe(seen(B, 2)).skip(2_000);
+        assert_eq!(run.engine.forget(B, run.now), []);
+        run.observe(seen(B, 2));
+        assert_eq!(run.sessions.len(), 1);
     }
 
     #[test]

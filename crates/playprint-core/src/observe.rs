@@ -65,4 +65,15 @@ pub enum Foreground {
 pub trait Observer: Send {
     fn foreground(&mut self) -> Foreground;
     fn is_running(&mut self, id: ProcessId) -> bool;
+    /// Whether the player's session is locked right now, if Windows can tell.
+    fn session_locked(&mut self) -> Option<bool>;
+}
+
+/// What Windows announces about the PC. The same event may come twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemEvent {
+    Locked,
+    Unlocked,
+    Suspending,
+    Resumed,
 }
