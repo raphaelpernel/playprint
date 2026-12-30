@@ -1,4 +1,59 @@
-# Lot 2A · What was checked, and how
+# Lot 2 · What was checked, and how
+
+Part B (finding the games) comes first, then part A (reliable tracking).
+
+# Part B · Finding the games
+
+Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with version 0.2.0 under the `.test` identity.
+
+## How a game is recognised
+
+At each observation, the program in front is looked up in this order. The first answer wins; without one, nothing counts.
+
+1. **Files of ignored games:** never counted.
+2. **Files the player chose,** by hand or as an answer. They win over everything below, even a launcher.
+3. **Known files:** World of Warcraft (a client name such as `Wow.exe` or `WowClassic.exe`, directly in a `_flavour_` folder of the installation) and Diablo IV (`Diablo IV.exe`, directly in the installation folder). The folder comes from Battle.net's own list (`product.db`), or is the standard one under Program Files. Never by name alone.
+4. **The file decided in the folder of a detected game.**
+
+For step 4, the `.exe` files of the folder are listed at each detection (16 levels and 50 000 entries at most, links not followed). Then:
+
+- **Never the game:** stores, launchers, updaters, installers, crash reporters, anti-cheat and helpers, by name; everything in a redistributable, installer or anti-cheat folder; everything in `X_Data` beside `X.exe` (Unity).
+- **Tools** (server, editor, settings, benchmark, Java runtime...) give way to any other file.
+- **A small starter gives way to the real game** when every other file is in a folder above it, and it is either the only `Binaries\Win*\...-Shipping.exe` (Unreal), or at least 10 times bigger with the same name or under a `bin`, `x64`, `win64`... folder.
+- **One file left:** it is the game. **None, several, or a list cut short:** nothing counts and the screen asks. The answer is kept as a choice of the player.
+- **Two detected games sharing the file:** nothing counts for either until the player chooses a file or ignores one of them.
+
+A detected game joins the one the player had already associated in its folder: same record, name and hours. A file added by hand inside the folder of a detected game that has no chosen file answers for that game.
+
+@@REAL@@
+
+## Simulated only
+
+With invented libraries in temporary folders (`cargo test -p playprint-core`):
+
+- **Steam:** two libraries, both formats of the library list, accents, tools and redistributables, a download in progress, install folders that are empty, `..` or absolute, damaged, empty and binary files, an unplugged drive.
+- **Epic:** simulated only, no real installation available. Extensions, engine, unfinished installation, missing or wrong fields.
+- **World of Warcraft and Diablo IV:** every rule, with invented installations, including leftovers of an uninstalled game, which are not taken for the game. Not every supported game was tried with a real installation.
+- **Joining:** associated then detected, ignored, uninstalled and back, moved by its store, ten refreshes during a session, two games in one folder, a detection that cannot be saved.
+- **Data from lots 1 and 2A:** `lot-1.db` and `lot-2a.db`, each written by the code of its lot with fictional games, open with the same games, sessions, totals, pause and ignored games. The copy made first holds the same rows; without that copy, nothing changes.
+
+## Not verified
+
+- **A real game** found by the detection and played, on Steam, Epic or Battle.net. No game or launcher was started. For the owner.
+- **The real setup:** `Playprint_0.2.0_x64-setup.exe` was built, and never run here.
+- Whether the file in front of a game is always the one decided from its folder: only playing tells.
+
+## Known limits
+
+- **A game installed or updated while Playprint runs** is seen at the next start or with "Actualiser".
+- **Only one file is chosen per game.** For a game with two versions of its program, the second one can be added as another game.
+- **Steam does not say what is a game** in the files read. Common tools are left out by a short list; the player can ignore the others.
+- **A launcher with an ordinary name,** alone in its folder, would count. Ignoring the game or choosing its real file corrects it.
+- **Two records with hours cannot be merged.**
+- **In the setup's assistant,** "Désinstaller avant d'installer" is selected first. The data stays unless the player also ticks the box that deletes it. "Ne pas désinstaller" is simpler.
+- **Store formats are not documented** and may change. The source then says that it cannot be read; the games already known go on counting.
+
+# Part A · Reliable tracking
 
 Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with the optimized `.test` build and the test window. That build has its own identifier, hence its own data folder and its own single-instance lock: it ran beside an installed Playprint without touching it.
 
