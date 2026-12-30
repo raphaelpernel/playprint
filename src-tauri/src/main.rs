@@ -3,6 +3,7 @@
 mod clipboard;
 mod commands;
 mod detection;
+mod snap;
 mod tracking;
 mod tray;
 mod window;
@@ -23,6 +24,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             commands::overview,
+            commands::stats,
+            commands::set_theme,
             commands::add_game,
             commands::change_file,
             commands::set_ignored,
@@ -33,11 +36,16 @@ fn main() {
             commands::open_windows,
             commands::copy_test_image
         ])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 window::hide(window);
             }
+            WindowEvent::ThemeChanged(theme) => window::paint_background(window, *theme),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                window::place_maximize(window);
+            }
+            _ => {}
         })
         .setup(|app| {
             let database = app.path().app_local_data_dir()?.join("playprint.db");

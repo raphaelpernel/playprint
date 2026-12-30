@@ -7,6 +7,8 @@ use playprint_core::engine::GameId;
 use playprint_core::open_windows::{self, OpenWindows};
 use playprint_core::rules::{Decision, decide};
 use playprint_core::sources::folder;
+use playprint_core::stats::{Period, PeriodStats};
+use playprint_core::store::Theme;
 use playprint_core::tracker::Overview;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, State};
@@ -14,12 +16,33 @@ use tauri::{AppHandle, State};
 use crate::clipboard;
 use crate::detection;
 use crate::tracking::{self, Tracking};
+use crate::window;
 
 #[tauri::command(async)]
 pub fn overview(tracking: State<'_, Tracking>) -> Result<Overview, String> {
     tracking
         .with(|tracker| tracker.overview(&Local))?
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn stats(tracking: State<'_, Tracking>, period: Period) -> Result<PeriodStats, String> {
+    tracking
+        .with(|tracker| tracker.stats(period, &Local))?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+pub fn set_theme(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    theme: Theme,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.set_theme(theme))?
+        .map_err(|error| error.to_string())?;
+    window::set_theme(&app, theme);
+    Ok(())
 }
 
 #[tauri::command(async)]

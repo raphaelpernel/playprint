@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Europe::Paris;
 use playprint_core::engine::{Change, GameId};
-use playprint_core::report::{Report, SessionRecord, report};
+use playprint_core::report::{Report, SessionRecord, report, report_between};
 use playprint_core::store::Store;
 use serde_json::Value;
 
@@ -94,6 +94,9 @@ fn check(report: &Report, expected: &Value, games: &HashMap<String, GameId>) {
 fn week_sample_matches_its_expected_totals() {
     let (sample, games, sessions) = load(include_str!("data/semaine.json"));
     check(&report(&sessions, &Paris), &sample["expected"], &games);
+    let day = |text: &str| text.parse::<NaiveDate>().unwrap();
+    let week = report_between(&sessions, &Paris, day("2026-12-07")..=day("2026-12-13"));
+    check(&week, &sample["expected"], &games);
 
     let visible: Vec<_> = sessions
         .into_iter()

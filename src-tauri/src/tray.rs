@@ -1,9 +1,10 @@
 //! The notification icon: real state, Ouvrir, pause, Quitter.
 
 use playprint_core::tracker::Status;
+use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, Manager, Wry, include_image};
 
 use crate::tracking::{self, State, Tracking};
 use crate::window;
@@ -12,8 +13,21 @@ const OPEN: &str = "open";
 const PAUSE: &str = "pause";
 const QUIT: &str = "quit";
 
+/// 16 pixels at 100 %, 20 at 125 %, 24 at 150 %, 32 at 200 % and above.
+const SIZES: [u32; 4] = [16, 20, 24, 32];
+
+/// Each state has its own shape, not only its own colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Tracking,
+    Paused,
+    Error,
+}
+
 pub struct Tray {
     name: String,
+    /// Which of `SIZES` this screen needs.
+    size: usize,
     icon: TrayIcon,
     status_line: MenuItem<Wry>,
     pause: MenuItem<Wry>,
@@ -33,7 +47,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<Tray> {
             &MenuItem::with_id(app, QUIT, "Quitter", true, None::<&str>)?,
         ],
     )?;
-    let mut builder = TrayIconBuilder::new()
+    let scale = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map_or(1.0, |monitor| monitor.scale_factor());
+    let size = size_for(scale);
+    let builder = TrayIconBuilder::new()
+        .icon(image(Look::Tracking, size))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -60,11 +81,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<Tray> {
                 window::show(icon.app_handle());
             }
         });
-    if let Some(image) = app.default_window_icon() {
-        builder = builder.icon(image.clone());
-    }
     Ok(Tray {
         name: window::product_name(app).to_owned(),
+        size,
         icon: builder.build(app)?,
         status_line,
         pause,
@@ -84,12 +103,55 @@ impl Tray {
     fn update(&self, state: &State) -> tauri::Result<()> {
         let text = describe(&state.status);
         self.icon
+            .set_icon(Some(image(look(&state.status), self.size)))?;
+        self.icon
             .set_tooltip(Some(format!("{} · {text}", self.name)))?;
         // In a menu, a single & underlines the next letter.
         self.status_line.set_text(text.replace('&', "&&"))?;
         self.pause
             .set_text(pause_label(state.paused == Some(true)))?;
         self.pause.set_enabled(state.paused.is_some())
+    }
+}
+
+/// The first size that is not too small.
+fn size_for(scale: f64) -> usize {
+    let wanted = 16.0 * scale;
+    let fits = SIZES.iter().position(|size| f64::from(*size) >= wanted);
+    fits.unwrap_or(SIZES.len() - 1)
+}
+
+fn image(look: Look, size: usize) -> Image<'static> {
+    let sizes = match look {
+        Look::Tracking => [
+            include_image!("icons/tray/tracking-16.png"),
+            include_image!("icons/tray/tracking-20.png"),
+            include_image!("icons/tray/tracking-24.png"),
+            include_image!("icons/tray/tracking-32.png"),
+        ],
+        Look::Paused => [
+            include_image!("icons/tray/paused-16.png"),
+            include_image!("icons/tray/paused-20.png"),
+            include_image!("icons/tray/paused-24.png"),
+            include_image!("icons/tray/paused-32.png"),
+        ],
+        Look::Error => [
+            include_image!("icons/tray/error-16.png"),
+            include_image!("icons/tray/error-20.png"),
+            include_image!("icons/tray/error-24.png"),
+            include_image!("icons/tray/error-32.png"),
+        ],
+    };
+    sizes[size].clone()
+}
+
+/// A program that cannot be identified is not always a game: the text says it,
+/// the icon does not raise an alarm.
+fn look(status: &Status) -> Look {
+    match status {
+        Status::Waiting { .. } | Status::InGame { .. } | Status::Unidentified => Look::Tracking,
+        Status::Paused | Status::Locked | Status::Asleep => Look::Paused,
+        Status::Error { .. } => Look::Error,
     }
 }
 
@@ -113,5 +175,32 @@ fn describe(status: &Status) -> String {
         Status::Asleep => "Suivi arrêté · PC en veille".into(),
         Status::Unidentified => "Jeu non identifiable · vérifie son association".into(),
         Status::Error { .. } => "Erreur · ouvre Playprint pour en savoir plus".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_icon_is_never_smaller_than_its_place() {
+        let size = |scale| SIZES[size_for(scale)];
+        assert_eq!([1.0, 1.25, 1.5, 1.75, 2.0].map(size), [16, 20, 24, 32, 32]);
+        assert_eq!(size(3.0), 32);
+        for look in [Look::Tracking, Look::Paused, Look::Error] {
+            for (index, size) in SIZES.into_iter().enumerate() {
+                let image = image(look, index);
+                assert_eq!((image.width(), image.height()), (size, size), "{look:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pause_and_error_have_their_own_icon() {
+        let game = "Game".to_owned();
+        assert_eq!(look(&Status::InGame { game }), Look::Tracking);
+        assert_eq!(look(&Status::Paused), Look::Paused);
+        let message = String::new();
+        assert_eq!(look(&Status::Error { message }), Look::Error);
     }
 }
