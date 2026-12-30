@@ -1,0 +1,13 @@
+/target/
+/dist/
+/node_modules/
+/src-tauri/gen/
+*.log
+*.tsbuildinfo
+
+# Local validation runs
+/.validation/
+
+# Owner's design files, never committed without the owner's go
+/design/
+/elyx.json
