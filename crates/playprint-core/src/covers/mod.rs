@@ -4,9 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod local;
+mod online;
 mod picture;
+#[cfg(windows)]
+mod winhttp;
 
 pub use local::Caches;
+pub use online::{Failed, Reply, Transport};
+#[cfg(windows)]
+pub use winhttp::WinHttp;
 
 /// The cover, or the optional wide image of a Steam game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
