@@ -1,9 +1,11 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  // The contrast test reads the real colours.
+  test: { css: true },
   server: {
     port: 1420,
     strictPort: true,

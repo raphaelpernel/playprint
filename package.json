@@ -16,9 +16,11 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings",
     "test": "vitest run && cargo test --workspace",
-    "check": "npm run typecheck && npm run build && npm run lint && npm test"
+    "check": "npm run typecheck && npm run build && npm run lint && npm test",
+    "screens": "vite --port 1430"
   },
   "dependencies": {
+    "@appica/icons-react": "^1.1.1",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "react": "^19.3.1",

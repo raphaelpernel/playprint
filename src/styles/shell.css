@@ -1,0 +1,308 @@
+.shell {
+  timeline-scope: --content;
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+}
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--sidebar);
+}
+
+.brand {
+  display: flex;
+  flex: none;
+  gap: 5px;
+  align-items: center;
+  height: 114px;
+  padding: 0 21px 6px;
+  color: var(--text);
+  font-size: 25.8px;
+  font-weight: 700;
+  letter-spacing: -0.06em;
+  user-select: none;
+}
+
+.nav {
+  display: grid;
+  gap: 8px;
+  padding: 0 16px;
+}
+
+.nav button {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  width: 100%;
+  height: 46px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  color: var(--text-body);
+  background: none;
+  font-size: 15.5px;
+  letter-spacing: -0.02em;
+  text-align: left;
+  transition: background-color var(--quick);
+}
+
+.nav button:hover {
+  background: var(--hover);
+}
+
+.nav button[aria-current="page"] {
+  color: var(--nav-active-text);
+  background: var(--nav-active);
+  font-weight: 700;
+}
+
+.nav button[aria-current="page"] svg {
+  color: var(--action);
+}
+
+/* Tracking card */
+
+.tracking {
+  position: relative;
+  flex: none;
+  height: 154px;
+  margin: auto 16px 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--tracking);
+}
+
+.tracking .cover {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 84px;
+}
+
+.tracking .cover span {
+  position: absolute;
+  top: 10px;
+  right: 16px;
+  font-size: 40px;
+}
+
+.badge {
+  position: absolute;
+  top: 12px;
+  left: 8px;
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  height: 27px;
+  padding: 0 9px 0 6px;
+  border-radius: 8px;
+  color: var(--tone);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.tracking[data-state="playing"] {
+  border-color: transparent;
+  color: var(--art-text);
+  background: var(--art-panel);
+}
+
+.tracking[data-state="playing"] .badge {
+  color: var(--art-playing);
+  background: var(--art-panel);
+}
+
+.tracking-text {
+  position: absolute;
+  right: 58px;
+  bottom: 14px;
+  left: 14px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.tracking-text > * {
+  min-width: 0;
+}
+
+.tracking-title {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 14.4px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.tracking[data-state="playing"] .tracking-text {
+  bottom: 12px;
+}
+
+.tracking[data-state="playing"] .tracking-title {
+  display: block;
+  color: var(--art-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tracking-time {
+  color: var(--art-text);
+  font: 700 22px/28px var(--headline);
+  letter-spacing: -0.01em;
+}
+
+.round {
+  position: absolute;
+  right: 15px;
+  bottom: 17px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text);
+  background: var(--control);
+  transition: background-color var(--quick);
+}
+
+/* A 44 px target around a 34 px button. */
+.round::after {
+  position: absolute;
+  inset: -5px;
+  content: "";
+}
+
+.round:hover {
+  background: var(--control-hover);
+}
+
+.tracking[data-state="playing"] .round {
+  color: var(--art-on-control);
+  background: var(--art-control);
+}
+
+.tracking[data-state="playing"] :focus-visible {
+  outline-color: var(--art-text);
+}
+
+.tracking .failure {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  color: var(--error);
+  background: var(--tracking);
+  font-size: 13px;
+}
+
+.cover {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--art-text);
+  background: var(--art) url("../assets/cover-empty.svg") center / cover;
+  font-family: var(--headline);
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  user-select: none;
+}
+
+/* Window bar: over the content, on a background as soon as it scrolls. */
+
+.window-bar {
+  position: fixed;
+  z-index: 10;
+  top: 0;
+  right: 0;
+  left: 224px;
+  display: flex;
+  height: 34px;
+  color: var(--text-body);
+  animation: cover-content linear both;
+  animation-timeline: --content;
+  animation-range: 0 24px;
+}
+
+@keyframes cover-content {
+  to {
+    background: var(--canvas);
+  }
+}
+
+.window-bar .drag {
+  flex: 1;
+}
+
+/* 46 x 34, also in `src-tauri/src/snap.rs`. */
+.window-bar button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  transition: background-color var(--quick);
+}
+
+.window-bar button:hover,
+.window-bar button.hovered {
+  background: var(--control);
+}
+
+.window-bar button.close:hover {
+  color: var(--on-close-hover);
+  background: var(--close-hover);
+}
+
+.window-bar button:focus-visible {
+  outline-offset: -3px;
+}
+
+/* Content */
+
+.content {
+  scroll-timeline: --content;
+  container: content / inline-size;
+  min-width: 0;
+  overflow: hidden auto;
+  animation: appear var(--quick);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.content::-webkit-scrollbar {
+  width: 12px;
+}
+
+.content::-webkit-scrollbar-track {
+  margin-top: 34px;
+}
+
+.content::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: var(--border-strong) content-box;
+}
+
+.page {
+  position: relative;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 51px 40px 36px;
+}
