@@ -21,6 +21,7 @@ const SIZES: [u32; 4] = [16, 20, 24, 32];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Look {
     Tracking,
+    Inactive,
     Paused,
     Error,
 }
@@ -131,6 +132,12 @@ fn image(look: Look, size: usize) -> Image<'static> {
             include_image!("icons/tray/tracking-24.png"),
             include_image!("icons/tray/tracking-32.png"),
         ],
+        Look::Inactive => [
+            include_image!("icons/tray/inactive-16.png"),
+            include_image!("icons/tray/inactive-20.png"),
+            include_image!("icons/tray/inactive-24.png"),
+            include_image!("icons/tray/inactive-32.png"),
+        ],
         Look::Paused => [
             include_image!("icons/tray/paused-16.png"),
             include_image!("icons/tray/paused-20.png"),
@@ -152,6 +159,7 @@ fn image(look: Look, size: usize) -> Image<'static> {
 fn look(status: &Status) -> Look {
     match status {
         Status::Waiting { .. } | Status::InGame { .. } | Status::Unidentified => Look::Tracking,
+        Status::Inactive => Look::Inactive,
         Status::Paused | Status::Locked | Status::Asleep => Look::Paused,
         Status::Error { .. } => Look::Error,
     }
@@ -167,6 +175,7 @@ fn pause_label(paused: bool) -> &'static str {
 
 fn describe(status: &Status) -> String {
     match status {
+        Status::Inactive => "Suivi non activé · ouvre Playprint pour l'activer".into(),
         Status::Waiting { suspended: None } => "En attente d'un jeu".into(),
         Status::Waiting {
             suspended: Some(game),
@@ -189,7 +198,7 @@ mod tests {
         let size = |scale| SIZES[size_for(scale)];
         assert_eq!([1.0, 1.25, 1.5, 1.75, 2.0].map(size), [16, 20, 24, 32, 32]);
         assert_eq!(size(3.0), 32);
-        for look in [Look::Tracking, Look::Paused, Look::Error] {
+        for look in [Look::Tracking, Look::Inactive, Look::Paused, Look::Error] {
             for (index, size) in SIZES.into_iter().enumerate() {
                 let image = image(look, index);
                 assert_eq!((image.width(), image.height()), (size, size), "{look:?}");
@@ -198,10 +207,12 @@ mod tests {
     }
 
     #[test]
-    fn pause_and_error_have_their_own_icon() {
+    fn each_state_that_counts_nothing_has_its_own_icon() {
         let game = "Game".to_owned();
         assert_eq!(look(&Status::InGame { game }), Look::Tracking);
         assert_eq!(look(&Status::Paused), Look::Paused);
+        assert_eq!(look(&Status::Inactive), Look::Inactive);
+        assert!(!describe(&Status::Inactive).contains("pause"));
         let message = String::new();
         assert_eq!(look(&Status::Error { message }), Look::Error);
     }
