@@ -8,6 +8,7 @@ import {
   type Game,
   type Overview,
 } from "../api";
+import { ActivateButton } from "../ActivateButton";
 import { Cover } from "../Cover";
 import { useArt } from "../covers";
 import { clock, count, hourText, shortDuration } from "../format";
@@ -43,7 +44,7 @@ export function GamePage(props: { game: Game; overview: Overview; onBack: () => 
     act(
       () => setIgnored(game.id, !game.ignored),
       game.ignored
-        ? `${game.name} est de nouveau suivi.`
+        ? `${game.name} ${overview.active ? "est de nouveau suivi" : "n’est plus ignoré"}.`
         : `${game.name} est ignoré. Ses heures sont conservées.`,
     );
 
@@ -138,6 +139,11 @@ export function GamePage(props: { game: Game; overview: Overview; onBack: () => 
 
       {live && <Band overview={live} />}
       <div className="game-notices">
+        {overview.status.kind === "inactive" && (
+          <Notice icon="radarOff" action={<ActivateButton />}>
+            <strong>Le suivi n’est pas activé.</strong> Rien n’est compté pour l’instant.
+          </Notice>
+        )}
         {game.ignored && (
           <Notice
             icon="eyeOff"
@@ -211,7 +217,7 @@ export function GamePage(props: { game: Game; overview: Overview; onBack: () => 
         <ChangeFile game={game} onClose={() => setOpen(undefined)} onDone={setDone} />
       )}
       {open === "question" && (
-        <ChooseFile game={game} onClose={() => setOpen(undefined)} onDone={setDone} />
+        <ChooseFile game={game} active={overview.active} onClose={() => setOpen(undefined)} onDone={setDone} />
       )}
     </div>
   );

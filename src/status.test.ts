@@ -3,6 +3,7 @@ import type { Status } from "./api";
 import { statusDetail } from "./status";
 
 const states: Status[] = [
+  { kind: "inactive" },
   { kind: "waiting", suspended: null },
   { kind: "inGame", game: "Hollow Quest" },
   { kind: "paused" },
@@ -14,4 +15,8 @@ const states: Status[] = [
 
 test("every state is explained in its own words", () => {
   expect(new Set(states.map(statusDetail)).size).toBe(states.length);
+});
+
+test("a tracking that never started is not a pause", () => {
+  expect(statusDetail({ kind: "inactive" })).not.toMatch(/pause|repren/i);
 });

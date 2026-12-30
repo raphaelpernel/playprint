@@ -24,7 +24,7 @@ export function Dialog(props: {
 
   useLayoutEffect(() => {
     const before = document.activeElement;
-    const behind = [...document.querySelectorAll<HTMLElement>(".sidebar, .content")];
+    const behind = [...document.querySelectorAll<HTMLElement>(".sidebar, .content, .first-end")];
     for (const element of behind) element.inert = true;
     const first =
       box.current?.querySelector<HTMLElement>("[data-first]") ??

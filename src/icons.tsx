@@ -15,6 +15,11 @@ import Open from "@appica/icons-react/icons/arrows/arrow-up-right";
 import PauseFilled from "@appica/icons-react/icons/media/player-pause-filled";
 import PlayFilled from "@appica/icons-react/icons/media/player-play-filled";
 import Plus from "@appica/icons-react/icons/math/plus";
+import Power from "@appica/icons-react/icons/devices/power";
+import RadarOff from "@appica/icons-react/icons/map-and-travel/radar-off";
+import Settings from "@appica/icons-react/icons/system/settings";
+import SettingsFilled from "@appica/icons-react/icons/system/settings-filled";
+import User from "@appica/icons-react/icons/system/user";
 import Radar from "@appica/icons-react/icons/map-and-travel/radar";
 import Restore from "@appica/icons-react/icons/shapes/squares";
 import Right from "@appica/icons-react/icons/arrows/chevron-right";
@@ -77,10 +82,15 @@ const ICONS = {
   pauseFilled: PauseFilled,
   playFilled: PlayFilled,
   plus: Plus,
+  power: Power,
   radar: Radar,
+  radarOff: RadarOff,
   restore: Restore,
   right: Right,
   sessions: Stack,
+  settings: Settings,
+  settingsFilled: SettingsFilled,
+  user: User,
 };
 
 export type IconName = keyof typeof ICONS;

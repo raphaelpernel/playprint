@@ -9,6 +9,8 @@ import "./styles/overview.css";
 import "./styles/ui.css";
 import "./styles/games.css";
 import "./styles/game.css";
+import "./styles/settings.css";
+import "./styles/first.css";
 
 followTheme();
 const root = document.getElementById("root");

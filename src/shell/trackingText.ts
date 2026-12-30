@@ -2,7 +2,7 @@ import type { Status } from "../api";
 import type { IconName } from "../icons";
 
 /** Which look the card has. The words and the icon always say it too. */
-export type CardState = "waiting" | "playing" | "paused" | "stopped" | "check" | "error";
+export type CardState = "inactive" | "waiting" | "playing" | "paused" | "stopped" | "check" | "error";
 
 export interface CardText {
   state: CardState;
@@ -16,6 +16,14 @@ export interface CardText {
 
 export function cardText(status: Status): CardText {
   switch (status.kind) {
+    case "inactive":
+      return {
+        state: "inactive",
+        icon: "radarOff",
+        badge: "Non activé",
+        title: "Le suivi n’a pas commencé",
+        detail: "Rien n’est regardé",
+      };
     case "waiting":
       return {
         state: "waiting",

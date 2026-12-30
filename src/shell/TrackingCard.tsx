@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { setPaused, type Overview, type Status } from "../api";
+import { ActivateButton } from "../ActivateButton";
 import { Cover } from "../Cover";
 import { clock } from "../format";
 import { Icon } from "../icons";
@@ -10,7 +11,7 @@ import { cardText } from "./trackingText";
 export function TrackingCard(props: {
   status: Status;
   overview: Overview | undefined;
-  /** The page already has the pause control. */
+  /** The page already has the control that pauses or activates. */
   pausedElsewhere: boolean;
   onDetails: () => void;
 }) {
@@ -45,7 +46,9 @@ export function TrackingCard(props: {
           <p className="tracking-title" title={text.title}>
             {text.title}
           </p>
-          {text.detail && <p>{text.detail}</p>}
+          {text.detail && (text.state !== "inactive" || props.pausedElsewhere) && (
+            <p>{text.detail}</p>
+          )}
           {text.link && (
             <button type="button" className="link" onClick={props.onDetails}>
               {text.link}
@@ -58,7 +61,10 @@ export function TrackingCard(props: {
           )}
         </div>
       </div>
-      {overview && !props.pausedElsewhere && (
+      {status.kind === "inactive" && !props.pausedElsewhere && (
+        <ActivateButton className="button primary" onError={setFailure} />
+      )}
+      {overview?.active && !props.pausedElsewhere && (
         <button
           type="button"
           id="pause"

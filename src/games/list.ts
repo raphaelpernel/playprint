@@ -32,7 +32,7 @@ export const plain = (text: string) =>
     .toLowerCase();
 
 const names = new Intl.Collator("fr", { sensitivity: "base", numeric: true });
-const byName = (a: Game, b: Game) => names.compare(a.name, b.name) || a.id - b.id;
+export const byName = (a: Game, b: Game) => names.compare(a.name, b.name) || a.id - b.id;
 
 const ORDERS: Record<Order, (a: Game, b: Game) => number> = {
   last: (a, b) => (b.lastPlayedUtcMs ?? 0) - (a.lastPlayedUtcMs ?? 0),

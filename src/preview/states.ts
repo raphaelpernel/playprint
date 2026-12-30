@@ -1,4 +1,4 @@
-import type { Overview } from "../api";
+import type { Overview, StartupState } from "../api";
 import type { Drawn } from "./art";
 import { idOf, overviewOf, TODAY, type Played } from "./history";
 import type { Scene } from "./pictures";
@@ -12,6 +12,10 @@ export interface State {
   overview: Overview;
   /** The data cannot be read: every command answers this. */
   unreadable?: string;
+  /** What Windows says about opening Playprint with the session. */
+  startup?: StartupState;
+  /** Windows refuses to change it: every try answers this. */
+  startupRefused?: string;
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -223,6 +227,45 @@ const toConfirm: Overview["games"] = [
   },
 ];
 
+/** A new installation: nothing is looked at, nothing was played. */
+const newcomer = (
+  name: string,
+  overview: Overview,
+  firstLaunch: Overview["firstLaunch"],
+  drawn = DRAWN,
+): State => ({
+  name,
+  history: [],
+  since: TODAY,
+  overview: {
+    ...overview,
+    recent: [],
+    active: false,
+    firstLaunch,
+    status: { kind: "inactive" },
+  },
+  drawn,
+});
+
+/** 60 titles that the stores found and that nobody played yet. */
+const found60 = (() => {
+  const { overview, drawn } = library("", 60);
+  const games = overview.games.map((game, index): Overview["games"][number] => ({
+    ...game,
+    ignored: false,
+    totalMs: 0,
+    sessions: 0,
+    lastPlayedUtcMs: null,
+    state: index % 13 === 7 ? "confirm" : "ready",
+  }));
+  return { overview: { ...overview, totalMs: 0, games }, drawn };
+})();
+
+const noStore: Overview = {
+  ...calm([]),
+  sources: calm([]).sources.map((source) => ({ ...source, state: "missing", found: 0 })),
+};
+
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
     ...overviewOf(usual, live, STORES),
@@ -256,14 +299,39 @@ export const STATES: Record<string, State> = {
     ...usualState("Données illisibles", calm(usual)),
     unreadable: "Les données locales ne sont pas accessibles (file is not a database).",
   },
+  welcome: newcomer("Premier lancement, bienvenue", known, "welcome"),
+  welcomeGames: newcomer("Premier lancement, mes jeux", known, "games"),
+  welcomeBackground: newcomer("Premier lancement, en arrière-plan", known, "background"),
+  welcomeNoStore: newcomer("Premier lancement, aucune boutique", noStore, "games"),
+  welcomeSearching: newcomer(
+    "Premier lancement, recherche en cours",
+    { ...calm([]), sources: [], detecting: true },
+    "games",
+  ),
+  welcome60: newcomer("Premier lancement, 60 jeux", found60.overview, "games", found60.drawn),
+  inactive: newcomer("Suivi non activé", known, null),
+  startupRefused: {
+    ...usualState("Démarrage refusé", calm(usual)),
+    startupRefused:
+      "Windows n'a pas accepté ce changement. Réessaie dans un instant.",
+  },
+  startupBlocked: {
+    ...usualState("Démarrage désactivé dans Windows", calm(usual)),
+    startup: "blocked",
+  },
+  nickname: usualState("Pseudo", { ...calm(usual), nickname: "Zoé" }),
+  longNickname: usualState("Pseudo long", {
+    ...calm(usual),
+    nickname: "🦊 Capitaine Éléonore du Vent d",
+  }),
   first: {
-    name: "Premier lancement, jeux trouvés",
+    name: "Première visite, jeux trouvés",
     history: [],
     since: TODAY,
     overview: { ...known, recent: [] },
   },
   nothing: {
-    name: "Premier lancement, aucun jeu",
+    name: "Première visite, aucun jeu",
     history: [],
     since: TODAY,
     overview: calm([]),

@@ -223,6 +223,25 @@
   outline-color: var(--art-text);
 }
 
+/* The way to agree takes the place of the pause. */
+.tracking > .button {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  left: 14px;
+  padding: 0;
+}
+
+.tracking:has(> .button) .tracking-text {
+  right: 14px;
+  bottom: 68px;
+}
+
+/* Over the badge and the title only: the button stays within reach. */
+.tracking:has(> .button) .failure {
+  bottom: 62px;
+}
+
 .tracking .failure {
   position: absolute;
   inset: 0;
@@ -231,6 +250,55 @@
   color: var(--error);
   background: var(--tracking);
   font-size: 13px;
+}
+
+/* Who plays here */
+
+.profile {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  align-items: center;
+  height: 76px;
+  padding: 0 20px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  text-align: left;
+  transition: background-color var(--quick);
+}
+
+.profile:hover {
+  background: var(--hover);
+}
+
+.profile:focus-visible {
+  outline-offset: -3px;
+}
+
+.avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  border-radius: 50%;
+  color: var(--nav-active-text);
+  background: var(--nav-active);
+  font: 700 17px/1 var(--headline);
+}
+
+.profile-words {
+  display: grid;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.profile-words strong {
+  font-size: 14.5px;
 }
 
 .cover {
@@ -282,7 +350,8 @@
 
 /* In a very wide window the drawing ends before the edge: it has to fade. */
 @container content (min-width: 1281px) {
-  .game .waves {
+  .game .waves,
+  .settings .waves {
     mask-image: linear-gradient(90deg, #000 78%, transparent);
   }
 }
@@ -347,6 +416,10 @@
 }
 
 /* Content */
+
+.content:focus {
+  outline: none;
+}
 
 .content {
   scroll-timeline: --content;
