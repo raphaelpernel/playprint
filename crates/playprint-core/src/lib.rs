@@ -11,6 +11,7 @@ mod registry;
 pub mod report;
 pub mod rules;
 pub mod sources;
+pub mod stats;
 pub mod store;
 pub mod tracker;
 #[cfg(windows)]

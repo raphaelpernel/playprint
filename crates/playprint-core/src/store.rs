@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
 
 use crate::engine::{Change, GameId};
 use crate::path::is_inside;
@@ -68,9 +69,30 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 const PAUSED: &str = "paused";
+const THEME: &str = "theme";
 
 /// Short, so that a locked database cannot delay the observations.
 const WRITE_PATIENCE: Duration = Duration::from_millis(250);
+
+/// What the player chose, not what is shown: `System` follows Windows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -320,24 +342,55 @@ impl Store {
 
     /// Whether the player paused the tracking, even in a previous run.
     pub fn paused(&self) -> Result<bool, StoreError> {
-        let value: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT value FROM preferences WHERE key = ?1",
-                [PAUSED],
-                |row| row.get(0),
-            )
-            .optional()?;
-        Ok(value.as_deref() == Some("1"))
+        Ok(self.preference(PAUSED)?.as_deref() == Some("1"))
     }
 
     pub fn set_paused(&mut self, paused: bool) -> Result<(), StoreError> {
+        self.set_preference(PAUSED, if paused { "1" } else { "0" })
+    }
+
+    pub fn theme(&self) -> Result<Theme, StoreError> {
+        let saved = self.preference(THEME)?;
+        let known = [Theme::Light, Theme::Dark]
+            .into_iter()
+            .find(|theme| saved.as_deref() == Some(theme.key()));
+        Ok(known.unwrap_or_default())
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), StoreError> {
+        self.set_preference(THEME, theme.key())
+    }
+
+    fn preference(&self, key: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT value FROM preferences WHERE key = ?1",
+                [key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    fn set_preference(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
         self.connection.execute(
             "INSERT INTO preferences (key, value) VALUES (?1, ?2)
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [PAUSED, if paused { "1" } else { "0" }],
+            [key, value],
         )?;
         Ok(())
+    }
+
+    /// The first trace of Playprint on this PC: a game it knew, or a session.
+    /// `None` until there is one.
+    pub fn tracking_since(&self) -> Result<Option<i64>, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT min(first) FROM (
+                 SELECT min(created_utc_ms) AS first FROM games
+                 UNION ALL SELECT min(start_utc_ms) FROM segments)",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn games(&self) -> Result<Vec<Game>, StoreError> {
@@ -747,6 +800,34 @@ mod tests {
         assert_eq!(sessions[0].duration_ms(), 60_000);
         assert_eq!(store.games().unwrap()[0].name, "A");
         assert_eq!(version(&store.connection).unwrap(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn the_theme_is_kept_and_follows_windows_by_default() {
+        let folder = TempDir::new().unwrap();
+        let mut store = open(&folder);
+        assert_eq!(store.theme().unwrap(), Theme::System);
+        for theme in [Theme::Dark, Theme::Light, Theme::System] {
+            store.set_theme(theme).unwrap();
+            drop(store);
+            store = open(&folder);
+            assert_eq!(store.theme().unwrap(), theme);
+        }
+        store.set_preference(THEME, "sepia").unwrap();
+        assert_eq!(store.theme().unwrap(), Theme::System);
+        assert!(!store.paused().unwrap());
+    }
+
+    #[test]
+    fn the_tracking_starts_with_its_first_trace() {
+        let folder = TempDir::new().unwrap();
+        let mut store = open(&folder);
+        assert_eq!(store.tracking_since().unwrap(), None);
+        let key = r"c:\a.exe".to_owned();
+        let added = store.add_game("A", &key, std::slice::from_ref(&key), 5_000);
+        assert_eq!(store.tracking_since().unwrap(), Some(5_000));
+        store.apply(&play(added.unwrap().game)).unwrap();
+        assert_eq!(store.tracking_since().unwrap(), Some(1_000));
     }
 
     #[test]

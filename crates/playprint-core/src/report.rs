@@ -1,6 +1,7 @@
 //! The single calculation behind every total.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, TimeDelta, TimeZone};
 
@@ -50,25 +51,47 @@ pub struct Report {
     pub by_game: BTreeMap<GameId, GameTotal>,
     /// Local days with some play time.
     pub by_day: BTreeMap<NaiveDate, u64>,
+    pub by_day_game: BTreeMap<(NaiveDate, GameId), u64>,
     /// Keyed by year and month.
     pub by_month: BTreeMap<(i32, u32), u64>,
     pub busiest_day: Option<NaiveDate>,
     pub longest_session_ms: u64,
 }
 
+/// Everything, whatever the day.
 pub fn report<Tz: TimeZone>(sessions: &[SessionRecord], timezone: &Tz) -> Report {
+    report_between(sessions, timezone, NaiveDate::MIN..=NaiveDate::MAX)
+}
+
+/// Only what was played on these local days. A session that also covers other
+/// days counts once, with its part of the time. Whether it is long enough to
+/// count is decided on the whole session.
+pub fn report_between<Tz: TimeZone>(
+    sessions: &[SessionRecord],
+    timezone: &Tz,
+    days: RangeInclusive<NaiveDate>,
+) -> Report {
     let mut report = Report::default();
     for session in sessions.iter().filter(|session| session.is_counted()) {
-        let duration = session.duration_ms();
+        let mut played = BTreeMap::new();
+        for segment in &session.segments {
+            split_by_day(segment, timezone, &mut played);
+        }
+        let mut duration = 0;
+        for (day, ms) in played.range(days.clone()) {
+            duration += ms;
+            *report.by_day.entry(*day).or_default() += ms;
+            *report.by_day_game.entry((*day, session.game)).or_default() += ms;
+        }
+        if duration == 0 {
+            continue;
+        }
         report.total_ms += duration;
         report.sessions += 1;
         report.longest_session_ms = report.longest_session_ms.max(duration);
         let game = report.by_game.entry(session.game).or_default();
         game.duration_ms += duration;
         game.sessions += 1;
-        for segment in &session.segments {
-            split_by_day(segment, timezone, &mut report.by_day);
-        }
     }
     for (day, duration) in &report.by_day {
         *report
@@ -115,7 +138,7 @@ fn split_by_day<Tz: TimeZone>(
     *days.entry(day).or_default() += segment.duration_ms - shared;
 }
 
-fn local_day<Tz: TimeZone>(utc_ms: i64, timezone: &Tz) -> NaiveDate {
+pub(crate) fn local_day<Tz: TimeZone>(utc_ms: i64, timezone: &Tz) -> NaiveDate {
     DateTime::from_timestamp_millis(utc_ms)
         .unwrap_or_default()
         .with_timezone(timezone)
@@ -181,6 +204,44 @@ mod tests {
         assert_eq!(report.by_day[&day("2027-01-01")], 20 * 60_000);
         assert_eq!(report.by_month[&(2026, 12)], 10 * 60_000);
         assert_eq!(report.by_month[&(2027, 1)], 20 * 60_000);
+    }
+
+    #[test]
+    fn a_period_only_takes_its_part_of_a_session() {
+        // 40 s over midnight: each side is under 30 s, the session is not.
+        let night = [session(true, "2026-12-31T22:59:40Z", 40_000)];
+        for (first, last, ms) in [
+            ("2026-12-31", "2026-12-31", 20_000),
+            ("2027-01-01", "2027-12-31", 20_000),
+            ("2026-12-26", "2027-01-01", 40_000),
+        ] {
+            let report = report_between(&night, &Paris, day(first)..=day(last));
+            assert_eq!((report.total_ms, report.sessions), (ms, 1), "{first}");
+            assert_eq!(report.by_game[&1].duration_ms, ms);
+            assert_eq!(report.by_game[&1].sessions, 1);
+        }
+        let before = report_between(&night, &Paris, day("2026-12-01")..=day("2026-12-30"));
+        assert_eq!(before, Report::default());
+    }
+
+    #[test]
+    fn days_of_23_and_25_hours_keep_every_minute() {
+        // From midnight to midnight, on the two clock change days in Paris.
+        for (date, start, hours) in [
+            ("2026-03-29", "2026-03-28T23:00:00Z", 23),
+            ("2026-10-25", "2026-10-24T22:00:00Z", 25),
+        ] {
+            // One hour more on each side.
+            let ms = (hours + 2) * 3_600_000;
+            let mut long = session(true, start, ms);
+            long.segments[0].start_utc_ms -= 3_600_000;
+            long.segments[0].end_utc_ms -= 3_600_000;
+            let whole = report(std::slice::from_ref(&long), &Paris);
+            assert_eq!(whole.by_day[&day(date)], hours * 3_600_000, "{date}");
+            assert_eq!(whole.by_day.values().sum::<u64>(), ms);
+            let only = report_between(&[long], &Paris, day(date)..=day(date));
+            assert_eq!(only.total_ms, hours * 3_600_000);
+        }
     }
 
     #[test]
