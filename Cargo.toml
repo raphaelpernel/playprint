@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/playprint-core"]
+members = ["crates/playprint-core", "crates/test-window", "src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,8 +14,7 @@ serde = { version = "1", features = ["derive"] }
 windows = "0.101"
 
 [profile.release]
-lto = true
-codegen-units = 1
+lto = "thin"
 strip = true
 # A crash stops the app instead of leaving a window open with a dead tracker.
 # The open session is closed at its last saved point on the next start.

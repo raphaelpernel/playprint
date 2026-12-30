@@ -1,0 +1,19 @@
+[package]
+name = "playprint"
+description = "Playprint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+arboard = "3"
+chrono = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+playprint-core.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
