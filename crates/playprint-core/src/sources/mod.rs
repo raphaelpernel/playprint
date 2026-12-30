@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub mod battle_net;
 pub mod epic;
 pub mod folder;
-mod place;
+pub(crate) mod place;
 pub mod steam;
 mod vdf;
 
