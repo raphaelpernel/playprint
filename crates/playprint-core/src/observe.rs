@@ -66,3 +66,12 @@ pub trait Observer: Send {
     fn foreground(&mut self) -> Foreground;
     fn is_running(&mut self, id: ProcessId) -> bool;
 }
+
+/// What Windows announces about the PC. The same event may come twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemEvent {
+    Locked,
+    Unlocked,
+    Suspending,
+    Resumed,
+}

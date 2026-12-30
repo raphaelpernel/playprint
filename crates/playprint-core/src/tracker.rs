@@ -7,7 +7,7 @@ use chrono::TimeZone;
 use serde::Serialize;
 
 use crate::engine::{Change, Engine, EngineState, GameId, Seen};
-use crate::observe::{Clock, Foreground, Observer};
+use crate::observe::{Clock, Foreground, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, report};
 use crate::rules::Rules;
@@ -30,6 +30,10 @@ pub enum Status {
     InGame {
         game: String,
     },
+    /// The player paused the tracking, until they resume it.
+    Paused,
+    /// Windows refuses to say which program is in the foreground.
+    Unidentified,
     Error {
         message: String,
     },
@@ -62,6 +66,8 @@ pub struct SessionRow {
 #[serde(rename_all = "camelCase")]
 pub struct Overview {
     pub status: Status,
+    /// Also set when `status` is an error.
+    pub paused: bool,
     /// Last time Windows refused to identify the foreground application.
     pub denied_utc_ms: Option<i64>,
     pub total_ms: u64,
@@ -93,7 +99,13 @@ pub struct Tracker {
     /// Changes the store refused so far, in order.
     unsaved: Vec<Change>,
     save_error: Option<String>,
+    denied: bool,
     denied_utc_ms: Option<i64>,
+    paused: bool,
+    /// The store does not hold the current `paused` yet.
+    pause_unsaved: bool,
+    locked: bool,
+    asleep: bool,
     stopped: bool,
 }
 
@@ -103,6 +115,7 @@ impl Tracker {
         clock: Box<dyn Clock>,
         observer: Box<dyn Observer>,
     ) -> Result<Self, StoreError> {
+        let paused = store.paused()?;
         let mut tracker = Self {
             store,
             engine: Engine::default(),
@@ -112,7 +125,12 @@ impl Tracker {
             names: HashMap::new(),
             unsaved: Vec::new(),
             save_error: None,
+            denied: false,
             denied_utc_ms: None,
+            paused,
+            pause_unsaved: false,
+            locked: false,
+            asleep: false,
             stopped: false,
         };
         tracker.load_games()?;
@@ -124,9 +142,15 @@ impl Tracker {
         if self.stopped {
             return;
         }
+        if self.paused || self.locked || self.asleep {
+            // Nothing is looked at, but a refused write is still tried again.
+            self.save(Vec::new());
+            return;
+        }
         let foreground = self.observer.foreground();
         let now = self.clock.now();
         // An unknown path is dropped here and goes nowhere else.
+        self.denied = matches!(foreground, Foreground::Denied);
         let seen = match foreground {
             Foreground::None => None,
             Foreground::Denied => {
@@ -147,9 +171,38 @@ impl Tracker {
     pub fn stop(&mut self) {
         if !self.stopped {
             self.stopped = true;
-            let changes = self.engine.stop(self.clock.now());
-            self.save(changes);
+            self.end_session();
         }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// The pause is remembered until the player resumes, even after a restart.
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.stopped || self.paused == paused {
+            return;
+        }
+        self.paused = paused;
+        self.pause_unsaved = true;
+        self.end_session();
+    }
+
+    /// Lock and sleep end the session now. Coming back only lets the next
+    /// observations count. Lock and sleep overlap: both must be over.
+    pub fn on_system_event(&mut self, event: SystemEvent) {
+        if self.stopped {
+            return;
+        }
+        match event {
+            SystemEvent::Locked => self.locked = true,
+            SystemEvent::Suspending => self.asleep = true,
+            SystemEvent::Resumed => self.asleep = false,
+            // Nobody unlocks a PC that sleeps.
+            SystemEvent::Unlocked => (self.locked, self.asleep) = (false, false),
+        }
+        self.end_session();
     }
 
     pub fn add_game(&mut self, name: &str, path: &Path) -> Result<GameId, GameError> {
@@ -165,6 +218,7 @@ impl Tracker {
         let id = self
             .store
             .add_game(name, &path.to_string_lossy(), &keys, now)?;
+        self.denied_utc_ms = None;
         self.load_games()?;
         Ok(id)
     }
@@ -179,6 +233,8 @@ impl Tracker {
         if changed {
             self.forget(game);
         }
+        // The player followed the hint: it comes back if Windows refuses again.
+        self.denied_utc_ms = None;
         self.load_games()?;
         Ok(())
     }
@@ -196,6 +252,12 @@ impl Tracker {
             return Status::Error {
                 message: message.clone(),
             };
+        }
+        if self.paused {
+            return Status::Paused;
+        }
+        if self.denied {
+            return Status::Unidentified;
         }
         match self.engine.state() {
             EngineState::Idle => Status::Waiting { suspended: None },
@@ -236,6 +298,7 @@ impl Tracker {
             .collect();
         Ok(Overview {
             status: self.status(),
+            paused: self.paused,
             denied_utc_ms: self.denied_utc_ms,
             total_ms: report.total_ms,
             games,
@@ -270,6 +333,13 @@ impl Tracker {
         }
     }
 
+    /// A new session needs new observations.
+    fn end_session(&mut self) {
+        self.denied = false;
+        let changes = self.engine.stop(self.clock.now());
+        self.save(changes);
+    }
+
     fn forget(&mut self, game: GameId) {
         let changes = self.engine.forget(game, self.clock.now());
         self.save(changes);
@@ -286,13 +356,17 @@ impl Tracker {
             }
             self.unsaved.push(change);
         }
-        match self.store.apply(&self.unsaved) {
-            Ok(()) => {
-                self.unsaved.clear();
-                self.save_error = None;
-            }
-            Err(error) => self.save_error = Some(error.to_string()),
+        self.save_error = self.write().err().map(|error| error.to_string());
+    }
+
+    fn write(&mut self) -> Result<(), StoreError> {
+        self.store.apply(&self.unsaved)?;
+        self.unsaved.clear();
+        if self.pause_unsaved {
+            self.store.set_paused(self.paused)?;
+            self.pause_unsaved = false;
         }
+        Ok(())
     }
 
     fn load_games(&mut self) -> Result<(), StoreError> {
@@ -404,6 +478,34 @@ mod tests {
             }
         }
 
+        /// Time goes by without any observation.
+        fn sleep(&mut self, seconds: u64) {
+            let moment = &mut self.computer.0.lock().unwrap().0;
+            moment.mono_ms += seconds * 1_000;
+            moment.utc_ms += seconds as i64 * 1_000;
+        }
+
+        /// Associates a game and plays it for a minute.
+        fn playing() -> (Self, PathBuf) {
+            let mut bench = Self::new();
+            let game = bench.exe("game.exe");
+            bench.tracker.add_game("Game", &game).unwrap();
+            bench.show(Some(&game), 60);
+            (bench, game)
+        }
+
+        fn restart(&mut self) {
+            self.tracker = start(&self.folder, &self.computer);
+        }
+
+        /// Durations in seconds, oldest first, and whether one is open.
+        fn sessions(&self) -> (Vec<u64>, bool) {
+            let recent = self.tracker.overview(&Utc).unwrap().recent;
+            let open = recent.iter().any(|session| session.open);
+            let durations = recent.iter().rev();
+            (durations.map(|s| s.duration_ms / 1000).collect(), open)
+        }
+
         fn total(&self) -> u64 {
             self.tracker.overview(&Utc).unwrap().total_ms / 1000
         }
@@ -477,13 +579,182 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_application_counts_nothing() {
-        let mut bench = Bench::new();
+    fn a_denied_application_is_told_and_counts_nothing() {
+        let (mut bench, game) = Bench::playing();
         bench.computer.0.lock().unwrap().2 = true;
-        bench.show(None, 60);
+        bench.show(Some(Path::new(r"C:\Secret\protected.exe")), 60);
+        assert_eq!(bench.tracker.status(), Status::Unidentified);
         let overview = bench.tracker.overview(&Utc).unwrap();
         assert!(overview.denied_utc_ms.is_some());
-        assert!(overview.recent.is_empty());
+        assert_eq!(overview.recent.len(), 1);
+
+        // The other game is not affected: same session, back within 2 min.
+        bench.computer.0.lock().unwrap().2 = false;
+        bench.show(Some(&game), 60);
+        let in_game = Status::InGame {
+            game: "Game".into(),
+        };
+        assert_eq!(bench.tracker.status(), in_game);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![120], false));
+
+        // The hint goes once the player corrected an association.
+        assert!(
+            bench
+                .tracker
+                .overview(&Utc)
+                .unwrap()
+                .denied_utc_ms
+                .is_some()
+        );
+        let id = bench.tracker.overview(&Utc).unwrap().games[0].id;
+        bench.tracker.change_file(id, &game).unwrap();
+        assert!(
+            bench
+                .tracker
+                .overview(&Utc)
+                .unwrap()
+                .denied_utc_ms
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_pause_ends_the_session_and_nothing_counts_until_resumed() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.set_paused(true);
+        assert_eq!(bench.sessions(), (vec![60], false));
+        assert_eq!(bench.tracker.status(), Status::Paused);
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.sessions(), (vec![60], false));
+
+        // Well within the two minutes, and still another session.
+        bench.tracker.set_paused(false);
+        assert_eq!(bench.tracker.status(), Status::Waiting { suspended: None });
+        bench.show(Some(&game), 2);
+        assert_eq!(bench.sessions().0, [60], "one observation is not enough");
+        bench.show(Some(&game), 58);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    #[test]
+    fn a_pause_survives_quit_and_kill() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.set_paused(true);
+        bench.tracker.stop();
+        bench.restart();
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.tracker.status(), Status::Paused);
+        // No `stop`: the app was killed.
+        bench.restart();
+        bench.show(Some(&game), 60);
+        assert!(bench.tracker.overview(&Utc).unwrap().paused);
+        assert_eq!(bench.sessions(), (vec![60], false));
+
+        bench.tracker.set_paused(false);
+        bench.restart();
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    #[test]
+    fn a_pause_that_cannot_be_written_applies_and_is_written_later() {
+        let (mut bench, game) = Bench::playing();
+        let database = bench.folder.path().join("db").join("playprint.db");
+        let blocker = rusqlite::Connection::open(database).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        bench.tracker.set_paused(true);
+        bench.show(Some(&game), 6);
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert!(matches!(overview.status, Status::Error { .. }));
+        assert!(overview.paused);
+        blocker.execute_batch("COMMIT").unwrap();
+        bench.show(Some(&game), 2);
+        assert_eq!(bench.tracker.status(), Status::Paused);
+        bench.restart();
+        assert!(bench.tracker.is_paused());
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn lock_and_sleep_add_nothing_however_long() {
+        use SystemEvent::{Locked, Resumed, Suspending, Unlocked};
+        for (away, back) in [(Locked, Unlocked), (Suspending, Resumed)] {
+            for seconds in [4, 60, 8 * 3600] {
+                let (mut bench, game) = Bench::playing();
+                bench.tracker.on_system_event(away);
+                assert_eq!(bench.sessions(), (vec![60], false), "ends at the event");
+                // The observations go on, as if the game were still in front.
+                bench.show(Some(&game), seconds);
+                bench.sleep(seconds);
+                bench.tracker.on_system_event(away);
+                bench.tracker.on_system_event(back);
+                bench.show(Some(&game), 2);
+                assert_eq!(bench.sessions(), (vec![60], false), "{away:?} {seconds}");
+                bench.show(Some(&game), 58);
+                bench.tracker.stop();
+                assert_eq!(bench.sessions(), (vec![60, 60], false));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pc_that_sleeps_and_locks_counts_once_both_are_over() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.on_system_event(SystemEvent::Suspending);
+        bench.sleep(3_600);
+        bench.tracker.on_system_event(SystemEvent::Locked);
+        bench.tracker.on_system_event(SystemEvent::Resumed);
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.sessions(), (vec![60], false));
+        bench.tracker.on_system_event(SystemEvent::Unlocked);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    #[test]
+    fn a_late_event_ends_at_the_last_observation() {
+        let (mut bench, _) = Bench::playing();
+        // The last observation was at 58 s; the event is read after the sleep.
+        bench.sleep(3_600);
+        bench.tracker.on_system_event(SystemEvent::Suspending);
+        bench.tracker.on_system_event(SystemEvent::Resumed);
+        assert_eq!(bench.sessions(), (vec![58], false));
+    }
+
+    #[test]
+    fn a_sleep_without_any_event_adds_nothing() {
+        let (mut bench, game) = Bench::playing();
+        bench.sleep(3_600);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![58, 60], false));
+    }
+
+    #[test]
+    fn a_pause_set_before_the_lock_is_still_there_after() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.set_paused(true);
+        bench.tracker.on_system_event(SystemEvent::Locked);
+        bench.sleep(600);
+        bench.tracker.on_system_event(SystemEvent::Unlocked);
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.tracker.status(), Status::Paused);
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn nothing_restarts_the_tracking_after_stop() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.stop();
+        bench.tracker.set_paused(true);
+        bench.tracker.on_system_event(SystemEvent::Unlocked);
+        bench.show(Some(&game), 60);
+        assert!(!bench.tracker.is_paused());
+        assert_eq!(bench.sessions(), (vec![60], false));
     }
 
     #[test]
