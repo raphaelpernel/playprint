@@ -10,6 +10,7 @@ use crate::engine::{Change, Engine, EngineState, GameId, Seen};
 use crate::observe::{Clock, Foreground, Observer};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, report};
+use crate::rules::Rules;
 use crate::store::{Store, StoreError};
 
 const RECENT_SESSIONS: usize = 10;
@@ -40,6 +41,7 @@ pub struct GameRow {
     pub id: GameId,
     pub name: String,
     pub path: String,
+    pub ignored: bool,
     pub total_ms: u64,
     pub sessions: usize,
 }
@@ -68,7 +70,7 @@ pub struct Overview {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum AddGameError {
+pub enum GameError {
     #[error("Donne un nom à ce jeu.")]
     EmptyName,
     #[error("Ce nom est trop long (80 caractères au maximum).")]
@@ -86,7 +88,7 @@ pub struct Tracker {
     engine: Engine,
     clock: Box<dyn Clock>,
     observer: Box<dyn Observer>,
-    rules: HashMap<String, GameId>,
+    rules: Rules,
     names: HashMap<GameId, String>,
     /// Changes the store refused so far, in order.
     unsaved: Vec<Change>,
@@ -106,7 +108,7 @@ impl Tracker {
             engine: Engine::default(),
             clock,
             observer,
-            rules: HashMap::new(),
+            rules: Rules::default(),
             names: HashMap::new(),
             unsaved: Vec::new(),
             save_error: None,
@@ -133,8 +135,8 @@ impl Tracker {
             }
             Foreground::Process { id, path } => self
                 .rules
-                .get(&normalize(&path))
-                .map(|&game| Seen { game, process: id }),
+                .find(&normalize(&path))
+                .map(|game| Seen { game, process: id }),
         };
         let observer = &mut self.observer;
         let changes = self.engine.tick(now, seen, |id| observer.is_running(id));
@@ -150,30 +152,43 @@ impl Tracker {
         }
     }
 
-    pub fn add_game(&mut self, name: &str, path: &Path) -> Result<GameId, AddGameError> {
+    pub fn add_game(&mut self, name: &str, path: &Path) -> Result<GameId, GameError> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(AddGameError::EmptyName);
+            return Err(GameError::EmptyName);
         }
         if name.chars().count() > MAX_NAME_CHARS {
-            return Err(AddGameError::LongName);
+            return Err(GameError::LongName);
         }
-        if !path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-        {
-            return Err(AddGameError::NotAnExe);
-        }
-        if !path.is_file() {
-            return Err(AddGameError::Missing);
-        }
-        let keys = keys_for(path).map_err(StoreError::from)?;
+        let keys = keys_of_exe(path)?;
         let now = self.clock.now().utc_ms;
         let id = self
             .store
             .add_game(name, &path.to_string_lossy(), &keys, now)?;
         self.load_games()?;
         Ok(id)
+    }
+
+    /// The game was moved, or the wrong file was chosen. Its name and its
+    /// hours stay; what was running through the old file ends now.
+    pub fn change_file(&mut self, game: GameId, path: &Path) -> Result<(), GameError> {
+        let keys = keys_of_exe(path)?;
+        let changed = self
+            .store
+            .change_file(game, &path.to_string_lossy(), &keys)?;
+        if changed {
+            self.forget(game);
+        }
+        self.load_games()?;
+        Ok(())
+    }
+
+    /// An ignored game stops counting now and keeps its history.
+    pub fn set_ignored(&mut self, game: GameId, ignored: bool) -> Result<(), GameError> {
+        self.store.set_ignored(game, ignored)?;
+        self.forget(game);
+        self.load_games()?;
+        Ok(())
     }
 
     pub fn status(&self) -> Status {
@@ -207,6 +222,7 @@ impl Tracker {
                     id: game.id,
                     name: game.name,
                     path: game.path,
+                    ignored: game.ignored,
                     total_ms: total.duration_ms,
                     sessions: total.sessions,
                 }
@@ -254,6 +270,11 @@ impl Tracker {
         }
     }
 
+    fn forget(&mut self, game: GameId) {
+        let changes = self.engine.forget(game, self.clock.now());
+        self.save(changes);
+    }
+
     /// Refused changes stay in memory and are tried again, in order.
     fn save(&mut self, changes: Vec<Change>) {
         for change in changes {
@@ -288,6 +309,19 @@ impl Tracker {
     fn name(&self, game: GameId) -> String {
         self.names.get(&game).cloned().unwrap_or_default()
     }
+}
+
+fn keys_of_exe(path: &Path) -> Result<Vec<String>, GameError> {
+    if !path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+    {
+        return Err(GameError::NotAnExe);
+    }
+    if !path.is_file() {
+        return Err(GameError::Missing);
+    }
+    Ok(keys_for(path).map_err(StoreError::from)?)
 }
 
 #[cfg(test)]
@@ -498,18 +532,132 @@ mod tests {
         let text = bench.exe("notes.txt");
         let missing = bench.folder.path().join("missing.exe");
         let mut add = |name: &str, path: &Path| bench.tracker.add_game(name, path);
-        assert!(matches!(add("  ", &game), Err(AddGameError::EmptyName)));
+        assert!(matches!(add("  ", &game), Err(GameError::EmptyName)));
         assert!(matches!(
             add(&"x".repeat(81), &game),
-            Err(AddGameError::LongName)
+            Err(GameError::LongName)
         ));
-        assert!(matches!(add("T", &text), Err(AddGameError::NotAnExe)));
-        assert!(matches!(add("M", &missing), Err(AddGameError::Missing)));
+        assert!(matches!(add("T", &text), Err(GameError::NotAnExe)));
+        assert!(matches!(add("M", &missing), Err(GameError::Missing)));
         add(" Game ", &game).unwrap();
         let again = PathBuf::from(game.to_string_lossy().to_uppercase());
         assert!(matches!(
             add("Again", &again),
-            Err(AddGameError::Store(StoreError::AlreadyAssociated(name))) if name == "Game"
+            Err(GameError::Store(StoreError::AlreadyAssociated(name))) if name == "Game"
         ));
+    }
+
+    #[test]
+    fn a_corrected_file_keeps_the_game_and_its_hours() {
+        let mut bench = Bench::new();
+        let (old, new) = (bench.exe(r"Old\game.exe"), bench.exe(r"New\game.exe"));
+        let game = bench.tracker.add_game("Game", &old).unwrap();
+        bench.show(Some(&old), 60);
+        bench.tracker.change_file(game, &new).unwrap();
+        assert!(!bench.tracker.overview(&Utc).unwrap().recent[0].open);
+        bench.show(Some(&old), 60);
+        assert_eq!(bench.total(), 60, "the old file no longer counts");
+        bench.show(Some(&new), 60);
+        bench.tracker.stop();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        let [row] = &overview.games[..] else {
+            panic!("one game expected");
+        };
+        assert_eq!((row.id, row.name.as_str()), (game, "Game"));
+        assert_eq!(row.path, new.to_string_lossy());
+        assert_eq!((row.total_ms, row.sessions), (120_000, 2));
+    }
+
+    #[test]
+    fn an_observation_through_the_old_file_does_not_count() {
+        let mut bench = Bench::new();
+        let (old, new) = (bench.exe(r"Old\game.exe"), bench.exe(r"New\game.exe"));
+        let game = bench.tracker.add_game("Game", &old).unwrap();
+        bench.show(Some(&old), 2);
+        bench.tracker.change_file(game, &new).unwrap();
+        bench.show(Some(&new), 2);
+        assert!(bench.tracker.overview(&Utc).unwrap().recent.is_empty());
+    }
+
+    #[test]
+    fn a_file_of_another_game_is_refused_and_nothing_changes() {
+        let mut bench = Bench::new();
+        let (a, b) = (bench.exe("a.exe"), bench.exe("b.exe"));
+        let game = bench.tracker.add_game("A", &a).unwrap();
+        let other = bench.tracker.add_game("B", &b).unwrap();
+        bench.show(Some(&a), 30);
+        let mut refused = |path: &Path| {
+            let error = bench.tracker.change_file(game, path).unwrap_err();
+            error.to_string()
+        };
+        assert_eq!(refused(&b), "Ce fichier est déjà associé à « B ».");
+        assert_eq!(
+            refused(Path::new(r"C:\missing-playprint.exe")),
+            "Ce fichier est introuvable."
+        );
+        bench.tracker.set_ignored(other, true).unwrap();
+        let error = bench.tracker.change_file(game, &b).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Ce fichier est déjà associé à « B », un jeu que tu ignores."
+        );
+        bench.show(Some(&a), 30);
+        bench.tracker.stop();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!((overview.recent.len(), overview.total_ms), (1, 60_000));
+        assert_eq!(overview.games[0].path, a.to_string_lossy());
+    }
+
+    #[test]
+    fn choosing_the_same_file_keeps_the_session() {
+        let mut bench = Bench::new();
+        let file = bench.exe("game.exe");
+        let game = bench.tracker.add_game("Game", &file).unwrap();
+        bench.show(Some(&file), 30);
+        bench.tracker.change_file(game, &file).unwrap();
+        bench.show(Some(&file), 30);
+        bench.tracker.stop();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!((overview.recent.len(), overview.total_ms), (1, 60_000));
+    }
+
+    #[test]
+    fn an_ignored_game_stops_counting_and_can_be_restored() {
+        let mut bench = Bench::new();
+        let (file, other) = (bench.exe("game.exe"), bench.exe("other.exe"));
+        let game = bench.tracker.add_game("Game", &file).unwrap();
+        bench.tracker.add_game("Other", &other).unwrap();
+        bench.show(Some(&file), 60);
+        bench.tracker.set_ignored(game, true).unwrap();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert!(!overview.recent[0].open);
+        assert!(overview.games[0].ignored);
+        bench.show(Some(&file), 60);
+        assert_eq!(bench.total(), 60, "history kept, nothing added");
+        bench.show(Some(&other), 60);
+        bench.show(None, 2);
+        assert_eq!(bench.total(), 120, "other games still count");
+
+        // Still ignored in the next run.
+        bench.tracker.stop();
+        bench.tracker = start(&bench.folder, &bench.computer);
+        bench.show(Some(&file), 60);
+        assert_eq!(bench.total(), 120);
+        bench.tracker.set_ignored(game, false).unwrap();
+        bench.show(Some(&file), 60);
+        bench.tracker.stop();
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!(overview.games[0].total_ms, 120_000);
+        assert_eq!(overview.games[0].sessions, 2);
+    }
+
+    #[test]
+    fn an_unknown_game_cannot_be_changed() {
+        let mut bench = Bench::new();
+        let file = bench.exe("game.exe");
+        assert!(bench.tracker.set_ignored(9, true).is_err());
+        assert!(bench.tracker.change_file(9, &file).is_err());
+        // The refused change left no rule behind.
+        bench.tracker.add_game("Game", &file).unwrap();
     }
 }

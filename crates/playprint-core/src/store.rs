@@ -1,6 +1,5 @@
 //! Local SQLite storage.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -8,9 +7,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::engine::{Change, GameId};
 use crate::report::{Segment, SessionRecord};
+use crate::rules::Rules;
 
 /// One entry per version, applied in order. Never edit a released entry.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE games (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
@@ -35,7 +36,17 @@ const MIGRATIONS: &[&str] = &["
         duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0)
     ) STRICT;
     CREATE INDEX segments_by_session ON segments(session_id);
-"];
+",
+    "
+    ALTER TABLE games ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0 CHECK (ignored IN (0, 1));
+    CREATE TABLE preferences (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;
+",
+];
+
+const PAUSED: &str = "paused";
 
 /// Short, so that a locked database cannot delay the observations.
 const WRITE_PATIENCE: Duration = Duration::from_millis(250);
@@ -44,6 +55,14 @@ const WRITE_PATIENCE: Duration = Duration::from_millis(250);
 pub enum StoreError {
     #[error("Ce fichier est déjà associé à « {0} ».")]
     AlreadyAssociated(String),
+    #[error("Ce fichier est déjà associé à « {0} », un jeu que tu ignores.")]
+    AlreadyIgnored(String),
+    #[error("Ce jeu n'existe plus.")]
+    UnknownGame,
+    #[error(
+        "Tes données n'ont pas pu être sauvegardées avant leur mise à jour. Elles n'ont pas été modifiées ({0})."
+    )]
+    Backup(String),
     #[error(
         "Tes données viennent d'une version plus récente de Playprint. Installe la dernière version pour les ouvrir."
     )]
@@ -59,6 +78,7 @@ pub struct Game {
     pub id: GameId,
     pub name: String,
     pub path: String,
+    pub ignored: bool,
 }
 
 pub struct Store {
@@ -82,6 +102,10 @@ impl Store {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        if (1..MIGRATIONS.len()).contains(&version) {
+            back_up(&connection, path, version)
+                .map_err(|error| StoreError::Backup(error.to_string()))?;
+        }
         for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
             let transaction = connection.transaction()?;
             transaction.execute_batch(migration)?;
@@ -100,54 +124,111 @@ impl Store {
         now_utc_ms: i64,
     ) -> Result<GameId, StoreError> {
         let transaction = self.connection.transaction()?;
-        for key in keys {
-            let owner = transaction
-                .query_row(
-                    "SELECT name FROM games JOIN rules ON game_id = id WHERE path_key = ?1",
-                    [key],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(owner) = owner {
-                return Err(StoreError::AlreadyAssociated(owner));
-            }
-        }
+        check_free(&transaction, keys, None)?;
         transaction.execute(
             "INSERT INTO games (name, path, created_utc_ms) VALUES (?1, ?2, ?3)",
             params![name, path, now_utc_ms],
         )?;
         let id = transaction.last_insert_rowid();
-        for key in keys {
-            transaction.execute(
-                "INSERT INTO rules (path_key, game_id) VALUES (?1, ?2)",
-                params![key, id],
-            )?;
-        }
+        add_rules(&transaction, id, keys)?;
         transaction.commit()?;
         Ok(id)
     }
 
-    pub fn games(&self) -> Result<Vec<Game>, StoreError> {
-        let mut statement = self
+    /// The game keeps its name and its sessions; only `keys` count from now
+    /// on. Returns false if they are the ones it already had.
+    pub fn change_file(
+        &mut self,
+        game: GameId,
+        path: &str,
+        keys: &[String],
+    ) -> Result<bool, StoreError> {
+        let transaction = self.connection.transaction()?;
+        check_free(&transaction, keys, Some(game))?;
+        if transaction.execute(
+            "UPDATE games SET path = ?1 WHERE id = ?2",
+            params![path, game],
+        )? == 0
+        {
+            return Err(StoreError::UnknownGame);
+        }
+        let mut before: Vec<String> = transaction
+            .prepare("SELECT path_key FROM rules WHERE game_id = ?1")?
+            .query_map([game], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut after = keys.to_vec();
+        before.sort();
+        after.sort();
+        let changed = before != after;
+        if changed {
+            transaction.execute("DELETE FROM rules WHERE game_id = ?1", [game])?;
+            add_rules(&transaction, game, keys)?;
+        }
+        transaction.commit()?;
+        Ok(changed)
+    }
+
+    pub fn set_ignored(&mut self, game: GameId, ignored: bool) -> Result<(), StoreError> {
+        match self.connection.execute(
+            "UPDATE games SET ignored = ?1 WHERE id = ?2",
+            params![ignored, game],
+        )? {
+            0 => Err(StoreError::UnknownGame),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the player paused the tracking, even in a previous run.
+    pub fn paused(&self) -> Result<bool, StoreError> {
+        let value: Option<String> = self
             .connection
-            .prepare_cached("SELECT id, name, path FROM games ORDER BY name COLLATE NOCASE, id")?;
+            .query_row(
+                "SELECT value FROM preferences WHERE key = ?1",
+                [PAUSED],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(value.as_deref() == Some("1"))
+    }
+
+    pub fn set_paused(&mut self, paused: bool) -> Result<(), StoreError> {
+        self.connection.execute(
+            "INSERT INTO preferences (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [PAUSED, if paused { "1" } else { "0" }],
+        )?;
+        Ok(())
+    }
+
+    pub fn games(&self) -> Result<Vec<Game>, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, name, path, ignored FROM games ORDER BY name COLLATE NOCASE, id",
+        )?;
         let games = statement.query_map([], |row| {
             Ok(Game {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 path: row.get(2)?,
+                ignored: row.get(3)?,
             })
         })?;
         Ok(games.collect::<Result<_, _>>()?)
     }
 
-    /// Normalized executable path to game.
-    pub fn rules(&self) -> Result<HashMap<String, GameId>, StoreError> {
-        let mut statement = self
-            .connection
-            .prepare_cached("SELECT path_key, game_id FROM rules")?;
-        let rules = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        Ok(rules.collect::<Result<_, _>>()?)
+    pub fn rules(&self) -> Result<Rules, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT path_key, game_id, ignored FROM rules JOIN games ON id = game_id",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut rules = Rules::default();
+        while let Some(row) = rows.next()? {
+            if row.get(2)? {
+                rules.ignored.insert(row.get(0)?);
+            } else {
+                rules.exact.insert(row.get(0)?, row.get(1)?);
+            }
+        }
+        Ok(rules)
     }
 
     /// Applies every change, or none of them.
@@ -192,6 +273,63 @@ impl Store {
         }
         Ok(sessions)
     }
+}
+
+/// Copies the database as it is, next to it, before its schema changes. An
+/// older copy of the same version is only replaced by a complete one.
+fn back_up(connection: &Connection, path: &Path, version: usize) -> Result<(), StoreError> {
+    let copy = path.with_extension(format!("v{version}.bak"));
+    let partial = path.with_extension(format!("v{version}.bak.tmp"));
+    if partial.exists() {
+        std::fs::remove_file(&partial)?;
+    }
+    connection.execute("VACUUM INTO ?1", [partial.to_string_lossy()])?;
+    // SQLite does not promise that this file has reached the disk.
+    std::fs::File::options()
+        .write(true)
+        .open(&partial)?
+        .sync_all()?;
+    std::fs::rename(&partial, &copy)?;
+    Ok(())
+}
+
+/// Refuses keys that belong to a game other than `except`.
+fn check_free(
+    transaction: &Transaction,
+    keys: &[String],
+    except: Option<GameId>,
+) -> Result<(), StoreError> {
+    for key in keys {
+        let owner: Option<(GameId, String, bool)> = transaction
+            .query_row(
+                "SELECT id, name, ignored FROM games JOIN rules ON game_id = id
+                 WHERE path_key = ?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        match owner {
+            Some((id, name, ignored)) if Some(id) != except => {
+                return Err(if ignored {
+                    StoreError::AlreadyIgnored(name)
+                } else {
+                    StoreError::AlreadyAssociated(name)
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn add_rules(transaction: &Transaction, game: GameId, keys: &[String]) -> rusqlite::Result<()> {
+    for key in keys {
+        transaction.execute(
+            "INSERT INTO rules (path_key, game_id) VALUES (?1, ?2)",
+            params![key, game],
+        )?;
+    }
+    Ok(())
 }
 
 fn version(connection: &Connection) -> Result<usize, StoreError> {
