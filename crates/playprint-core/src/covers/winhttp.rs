@@ -84,6 +84,10 @@ impl Transport for WinHttp {
                 WINHTTP_OPTION_AUTOLOGON_POLICY,
                 WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
             )?;
+            // Said no while the connection was being prepared.
+            if cancel.is_cancelled() {
+                return Err(Failed);
+            }
             WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|_| Failed)?;
             WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|_| Failed)?;
 

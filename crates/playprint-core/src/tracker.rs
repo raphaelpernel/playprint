@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use chrono::{NaiveDate, TimeZone};
 use serde::Serialize;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::chosen::GameFile;
 use crate::engine::{Change, Engine, EngineState, GameId, Seen, is_discontinuous};
@@ -15,10 +16,14 @@ use crate::report::{SessionRecord, local_day, report};
 use crate::rules::{Decision, Rules, decide};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
 use crate::stats::{Period, PeriodStats, period_stats};
-use crate::store::{Added, FoundTitle, Game, Store, StoreError, Theme};
+use crate::store::{Added, FoundTitle, Game, GamesChoice, Step, Store, StoreError, Theme};
 
 const RECENT_SESSIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 80;
+/// What the eye counts: a flag or a family is one. Also in `src/nickname.ts`.
+const MAX_NICKNAME: usize = 30;
+/// What it is made of, so that thirty letters cannot hide a whole text.
+const MAX_NICKNAME_CHARS: usize = 200;
 /// The answer about the lock may trail the event for a moment.
 const UNLOCKED_ANSWERS: u32 = 2;
 /// A PC that sleeps cannot keep the rhythm of the observations for so long.
@@ -31,6 +36,8 @@ const AWAKE_AFTER_MS: u64 = 30_000;
     rename_all_fields = "camelCase"
 )]
 pub enum Status {
+    /// The player has not agreed to the tracking yet: nothing is looked at.
+    Inactive,
     Waiting {
         /// Game that continues its session if it comes back in time.
         suspended: Option<String>,
@@ -115,6 +122,11 @@ pub struct Overview {
     pub status: Status,
     /// The local day, so that the page needs no clock to say "today".
     pub today: NaiveDate,
+    /// The player agreed to the tracking. Also set when `status` is an error.
+    pub active: bool,
+    /// The step to show, until the first launch is over.
+    pub first_launch: Option<Step>,
+    pub nickname: Option<String>,
     /// Also set when `status` is an error.
     pub paused: bool,
     /// Last time Windows refused to identify the foreground application.
@@ -141,7 +153,8 @@ pub struct CoverGame {
     pub id: GameId,
     pub name: String,
     pub source: Option<(SourceId, String)>,
-    /// The player added it, answered for it or played it, and follows it: only
+    /// The player added it, answered for it, played it or kept it in the first
+    /// launch, and follows it: only
     /// then may its name or number leave this PC.
     pub confirmed: bool,
 }
@@ -152,6 +165,8 @@ pub enum GameError {
     EmptyName,
     #[error("Ce nom est trop long (80 caractères au maximum).")]
     LongName,
+    #[error("Ce pseudo est trop long (30 caractères au maximum).")]
+    LongNickname,
     #[error("Choisis un fichier .exe.")]
     NotAnExe,
     #[error("Ce fichier est introuvable.")]
@@ -180,6 +195,10 @@ pub struct Tracker {
     save_error: Option<String>,
     denied: bool,
     denied_utc_ms: Option<i64>,
+    /// Nothing is observed until the player agrees.
+    active: bool,
+    first_launch: Option<Step>,
+    nickname: Option<String>,
     paused: bool,
     /// The store does not hold the current `paused` yet.
     pause_unsaved: bool,
@@ -202,6 +221,9 @@ impl Tracker {
     ) -> Result<Self, StoreError> {
         let paused = store.paused()?;
         let mut tracker = Self {
+            active: store.is_active()?,
+            first_launch: store.first_launch()?,
+            nickname: store.nickname()?,
             store,
             engine: Engine::default(),
             clock,
@@ -231,6 +253,11 @@ impl Tracker {
     /// One observation. Call it every `engine::OBSERVE_EVERY_MS`.
     pub fn tick(&mut self) {
         if self.stopped {
+            return;
+        }
+        if !self.active {
+            // Neither the foreground nor anything else of this PC is looked at.
+            self.save(Vec::new());
             return;
         }
         self.check_pc();
@@ -267,13 +294,75 @@ impl Tracker {
         }
     }
 
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// The player agrees to the tracking. Not recorded, it stays inactive.
+    pub fn activate(&mut self) -> Result<(), StoreError> {
+        self.store.activate()?;
+        self.active = true;
+        Ok(())
+    }
+
+    pub fn first_launch(&self) -> Option<Step> {
+        self.first_launch
+    }
+
+    /// Once over, the first launch never comes back.
+    pub fn set_step(&mut self, step: Step) -> Result<(), StoreError> {
+        if self.first_launch.is_some() {
+            self.store.set_step(step)?;
+            self.first_launch = Some(step);
+        }
+        Ok(())
+    }
+
+    /// The games step is validated: what it says is recorded in one go.
+    pub fn keep_games(&mut self, choice: &GamesChoice) -> Result<(), StoreError> {
+        if self.first_launch.is_some() {
+            self.store.keep_games(choice)?;
+            self.first_launch = Some(Step::Background);
+            self.load_games()?;
+        }
+        Ok(())
+    }
+
+    /// `choice` is what was ticked when the player leaves from the games step.
+    pub fn finish_first_launch(
+        &mut self,
+        activate: bool,
+        choice: Option<&GamesChoice>,
+    ) -> Result<(), StoreError> {
+        if self.first_launch.is_some() {
+            self.store.finish_first_launch(activate, choice)?;
+            self.first_launch = None;
+            self.active |= activate;
+            self.load_games()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the stores were read since the app started.
+    pub fn has_looked_for_games(&self) -> bool {
+        self.detecting || !self.sources.is_empty()
+    }
+
+    /// Empty, or without anything to see, means none.
+    pub fn set_nickname(&mut self, name: &str) -> Result<(), GameError> {
+        let name = checked_nickname(name)?;
+        self.store.set_nickname(name.as_deref())?;
+        self.nickname = name;
+        Ok(())
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused
     }
 
     /// The pause is remembered until the player resumes, even after a restart.
     pub fn set_paused(&mut self, paused: bool) {
-        if self.stopped || self.paused == paused {
+        if self.stopped || !self.active || self.paused == paused {
             return;
         }
         self.paused = paused;
@@ -426,6 +515,9 @@ impl Tracker {
                 message: message.clone(),
             };
         }
+        if !self.active {
+            return Status::Inactive;
+        }
         if self.paused {
             return Status::Paused;
         }
@@ -497,6 +589,9 @@ impl Tracker {
         Ok(Overview {
             status: self.status(),
             today: self.today(timezone),
+            active: self.active,
+            first_launch: self.first_launch,
+            nickname: self.nickname.clone(),
             paused: self.paused,
             denied_utc_ms: self.denied_utc_ms,
             total_ms: report.total_ms,
@@ -533,15 +628,19 @@ impl Tracker {
         })
     }
 
-    /// The last played first, which is the order to look for covers.
+    /// The last played first, which is the order to look for covers. Nobody is
+    /// confirmed until the games step of the first launch is passed.
     pub fn cover_games(&self) -> Result<Vec<CoverGame>, StoreError> {
         let report = report(&self.store.sessions()?, &chrono::Utc);
         let last = |game: &Game| report.by_game.get(&game.id).map(|total| total.last_utc_ms);
+        let asking = matches!(self.first_launch, Some(Step::Welcome | Step::Games));
         let mut games = self.store.games()?;
         games.sort_by_key(|game| std::cmp::Reverse(last(game)));
         let covers = games.into_iter().map(|game| CoverGame {
             id: game.id,
-            confirmed: !game.ignored && (!game.path.is_empty() || last(&game).is_some()),
+            confirmed: !asking
+                && !game.ignored
+                && (game.confirmed || !game.path.is_empty() || last(&game).is_some()),
             name: game.name,
             source: game.title.map(|title| (title.source, title.id)),
         });
@@ -761,6 +860,22 @@ fn checked_name(name: &str) -> Result<&str, GameError> {
     Ok(name)
 }
 
+fn checked_nickname(name: &str) -> Result<Option<String>, GameError> {
+    let shown: String = name.chars().filter(|c| !c.is_control()).collect();
+    // Direction marks and joiners alone draw nothing.
+    let is_blank = |c: char| {
+        c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}')
+    };
+    if shown.chars().all(is_blank) {
+        return Ok(None);
+    }
+    let shown = shown.trim();
+    if shown.graphemes(true).count() > MAX_NICKNAME || shown.chars().count() > MAX_NICKNAME_CHARS {
+        return Err(GameError::LongNickname);
+    }
+    Ok(Some(shown.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -783,6 +898,8 @@ mod tests {
         foreground: Option<String>,
         denied: bool,
         locked: Option<bool>,
+        /// How many times this PC was looked at, in any way.
+        looks: usize,
     }
 
     impl Clock for Computer {
@@ -793,7 +910,8 @@ mod tests {
 
     impl Observer for Computer {
         fn foreground(&mut self) -> Foreground {
-            let state = self.0.lock().unwrap();
+            let mut state = self.0.lock().unwrap();
+            state.looks += 1;
             match &state.foreground {
                 _ if state.denied => Foreground::Denied,
                 None => Foreground::None,
@@ -804,10 +922,13 @@ mod tests {
             }
         }
         fn is_running(&mut self, _: ProcessId) -> bool {
+            self.0.lock().unwrap().looks += 1;
             true
         }
         fn session_locked(&mut self) -> Option<bool> {
-            self.0.lock().unwrap().locked
+            let mut state = self.0.lock().unwrap();
+            state.looks += 1;
+            state.locked
         }
     }
 
@@ -818,7 +939,15 @@ mod tests {
     }
 
     impl Bench {
+        /// Someone who went through the first launch.
         fn new() -> Self {
+            let mut bench = Self::first_launch();
+            bench.tracker.finish_first_launch(true, None).unwrap();
+            bench
+        }
+
+        /// Playprint was just installed.
+        fn first_launch() -> Self {
             let folder = TempDir::new().unwrap();
             let computer = Computer(Arc::new(Mutex::new(Pc {
                 now: Moment {
@@ -828,6 +957,7 @@ mod tests {
                 foreground: None,
                 denied: false,
                 locked: Some(false),
+                looks: 0,
             })));
             let tracker = start(&folder, &computer);
             Self {
@@ -2142,5 +2272,184 @@ mod tests {
         release.send(()).unwrap();
         end.recv().unwrap();
         assert_eq!(*reads.lock().unwrap(), 2);
+    }
+
+    fn looks(bench: &Bench) -> usize {
+        bench.computer.0.lock().unwrap().looks
+    }
+
+    fn choice(kept: &[GameId], left_out: &[GameId], pictures: bool) -> GamesChoice {
+        GamesChoice {
+            kept: kept.to_vec(),
+            left_out: left_out.to_vec(),
+            pictures,
+        }
+    }
+
+    fn confirmed(bench: &Bench) -> Vec<GameId> {
+        let mut games = bench.tracker.cover_games().unwrap();
+        games.retain(|game| game.confirmed);
+        let mut ids: Vec<_> = games.iter().map(|game| game.id).collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn nothing_is_looked_at_before_the_player_agrees() {
+        let mut bench = Bench::first_launch();
+        let path = bench.exe("game.exe");
+        let game = bench.add("Game", &path);
+        for step in [Step::Welcome, Step::Games, Step::Background] {
+            bench.tracker.set_step(step).unwrap();
+            bench.show(Some(&path), 60);
+            for event in [
+                SystemEvent::Locked,
+                SystemEvent::Unlocked,
+                SystemEvent::Suspending,
+                SystemEvent::Resumed,
+            ] {
+                bench.tracker.on_system_event(event);
+                bench.show(Some(&path), 10);
+            }
+            // Pausing what is not running does not start it.
+            bench.tracker.set_paused(true);
+            bench.tracker.set_paused(false);
+            bench.tracker.set_ignored(game, true).unwrap();
+            bench.tracker.set_ignored(game, false).unwrap();
+            bench.show(Some(&path), 10);
+            assert_eq!(bench.tracker.status(), Status::Inactive);
+            bench.restart();
+            assert_eq!(bench.tracker.first_launch(), Some(step));
+        }
+        // Explored without agreeing, now and after a restart.
+        bench.tracker.finish_first_launch(false, None).unwrap();
+        bench.show(Some(&path), 60);
+        bench.restart();
+        bench.show(Some(&path), 60);
+        assert_eq!(looks(&bench), 0);
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert!(!overview.active && !overview.paused && overview.first_launch.is_none());
+        assert_eq!((overview.total_ms, overview.recent.len()), (0, 0));
+
+        // Then agreed to: it counts from now, not from before.
+        bench.tracker.activate().unwrap();
+        bench.show(Some(&path), 60);
+        bench.tracker.stop();
+        assert!(looks(&bench) > 0);
+        assert_eq!(bench.total(), 60);
+        bench.restart();
+        assert!(bench.tracker.is_active());
+    }
+
+    #[test]
+    fn an_agreement_that_is_not_recorded_is_not_one() {
+        let mut bench = Bench::first_launch();
+        let path = bench.exe("game.exe");
+        let game = bench.add("Game", &path);
+        bench.tracker.set_step(Step::Games).unwrap();
+        let database = bench.folder.path().join("db").join("playprint.db");
+        let blocker = rusqlite::Connection::open(database).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let left = choice(&[], &[game], false);
+        assert!(
+            bench
+                .tracker
+                .finish_first_launch(true, Some(&left))
+                .is_err()
+        );
+        assert!(bench.tracker.activate().is_err());
+        assert!(bench.tracker.keep_games(&left).is_err());
+        blocker.execute_batch("COMMIT").unwrap();
+        bench.show(Some(&path), 20);
+        assert_eq!(looks(&bench), 0);
+        bench.restart();
+        // Nothing half recorded either.
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!(overview.first_launch, Some(Step::Games));
+        assert!(!overview.active && !overview.games[0].ignored);
+        assert!(bench.tracker.cover_download().unwrap());
+    }
+
+    #[test]
+    fn the_games_kept_are_confirmed_once_the_step_is_passed() {
+        let mut bench = Bench::first_launch();
+        let paths = ["a.exe", "b.exe", "c.exe"].map(|name| bench.exe(name));
+        let [kept, left, late] = [0, 1, 2].map(|at| bench.add(&at.to_string(), &paths[at]));
+        // As if a store had found them: no file chosen by the player.
+        bench.tracker.set_step(Step::Games).unwrap();
+        assert!(confirmed(&bench).is_empty(), "not even one added by hand");
+        rusqlite::Connection::open(bench.folder.path().join("db").join("playprint.db"))
+            .unwrap()
+            .execute("UPDATE games SET path = ''", [])
+            .unwrap();
+        bench
+            .tracker
+            .keep_games(&choice(&[kept], &[left], true))
+            .unwrap();
+        // The last one was found after the list was shown.
+        assert_eq!(confirmed(&bench), [kept]);
+        assert_eq!(bench.tracker.first_launch(), Some(Step::Background));
+
+        // Going back asks again; another answer replaces the first one.
+        bench.tracker.set_step(Step::Games).unwrap();
+        assert!(confirmed(&bench).is_empty());
+        bench
+            .tracker
+            .keep_games(&choice(&[left, late], &[kept], false))
+            .unwrap();
+        assert_eq!(confirmed(&bench), [left, late]);
+        assert!(!bench.tracker.cover_download().unwrap());
+        bench.tracker.finish_first_launch(true, None).unwrap();
+        bench.show(Some(&paths[0]), 60);
+        assert_eq!(bench.total(), 0, "a game left out does not count");
+        bench.show(Some(&paths[1]), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.total(), 60);
+
+        // Over is over.
+        bench.tracker.set_step(Step::Welcome).unwrap();
+        bench
+            .tracker
+            .keep_games(&choice(&[kept], &[], true))
+            .unwrap();
+        bench.restart();
+        assert_eq!(bench.tracker.first_launch(), None);
+        assert_eq!(confirmed(&bench), [left, late]);
+    }
+
+    #[test]
+    fn a_nickname_can_be_written_in_any_script() {
+        let mut bench = Bench::new();
+        let family = "👨‍👩‍👧‍👦";
+        let long = family.repeat(30);
+        for (typed, kept) in [
+            ("  Zoé  ", Some("Zoé")),
+            ("زهرة", Some("زهرة")),
+            ("名前", Some("名前")),
+            (family, Some(family)),
+            ("a\nb\u{7}", Some("ab")),
+            ("   ", None),
+            ("\u{200D}\u{FEFF}", None),
+            ("", None),
+        ] {
+            bench.tracker.set_nickname(typed).unwrap();
+            bench.restart();
+            let nickname = bench.tracker.overview(&Utc).unwrap().nickname;
+            assert_eq!(nickname.as_deref(), kept, "{typed:?}");
+        }
+        bench.tracker.set_nickname(&"é".repeat(30)).unwrap();
+        for refused in [
+            "é".repeat(31),
+            "x".repeat(5_000),
+            long,
+            format!("e{}", "\u{301}".repeat(300)),
+        ] {
+            assert!(matches!(
+                bench.tracker.set_nickname(&refused),
+                Err(GameError::LongNickname)
+            ));
+        }
+        let nickname = bench.tracker.overview(&Utc).unwrap().nickname.unwrap();
+        assert_eq!(nickname, "é".repeat(30), "the one it had stays");
     }
 }
