@@ -137,6 +137,8 @@ pub struct Covers {
     network: Box<dyn Transport>,
     /// One fetch at a time, so one request at a time.
     fetching: Mutex<()>,
+    /// Writes asked by the player wait for each other, never for a download.
+    writing: Mutex<()>,
     /// What could not be written, kept for as long as the app runs.
     unsaved: Mutex<HashMap<GameId, State>>,
 }
@@ -149,6 +151,7 @@ impl Covers {
             caches,
             network,
             fetching: Mutex::new(()),
+            writing: Mutex::new(()),
             unsaved: Mutex::default(),
         }
     }
@@ -202,6 +205,7 @@ impl Covers {
     pub fn set_player_image(&self, game: GameId, original: &Path) -> Result<Image, Missing> {
         let bytes = player_file(original).map_err(|_| Missing::Refused)?;
         let picture = picture::clean(&bytes, MAX_PLAYER_BYTES).ok_or(Missing::Refused)?;
+        let _one = self.writing();
         self.shelf
             .keep(game, PLAYER, &picture, Origin::Player)
             .map_err(|_| Missing::NotSaved)
@@ -209,6 +213,7 @@ impl Covers {
 
     /// The next `fetch` or `kept` goes back to the image that was found.
     pub fn remove_player_image(&self, game: GameId) -> Result<(), Missing> {
+        let _one = self.writing();
         self.shelf
             .remove_image(game, PLAYER)
             .map_err(|_| Missing::NotSaved)
@@ -218,8 +223,13 @@ impl Covers {
     /// the fetches first: this waits for the one that is running.
     pub fn delete_all(&self) -> io::Result<()> {
         let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writes = self.writing();
         self.unsaved().clear();
         self.shelf.delete_all()
+    }
+
+    fn writing(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn unsaved(&self) -> MutexGuard<'_, HashMap<GameId, State>> {
@@ -340,6 +350,7 @@ impl Lookup<'_> {
         let slot = self.state.slot(kind);
         slot.origin = Some(origin);
         slot.absent = None;
+        slot.retry = None;
         Ok(image)
     }
 
@@ -365,43 +376,57 @@ impl Lookup<'_> {
         if absent.is_some_and(|absent| absent.asked == asked && recent(absent.at_ms)) {
             return Err(Missing::NotFound);
         }
-        // A wait longer than the longest one means the clock was set back.
-        let waiting = |retry: &Retry| (1..=LAST_RETRY_MS).contains(&(retry.at_ms - self.now));
-        if self.state.retry.as_ref().is_some_and(waiting) {
-            return Err(Missing::Unreachable);
-        }
         // Nothing is asked for what could not be kept.
         let shelf = &self.covers.shelf;
         shelf.prepare(self.game.id).map_err(|_| Missing::NotSaved)?;
 
+        // A title already searched gives its AppID without a request, so the
+        // cache of this PC is read even while a request has to wait.
+        let found = self.state.found.as_ref();
+        let found = found.filter(|found| app.is_none() && found.title == title);
+        let found = found.map(|found| found.app);
+        if let Some(image) = found.and_then(|app| self.steam_cached(app, kind)) {
+            return image;
+        }
+        // A wait longer than the longest one means the clock was set back.
+        let now = self.now;
+        let waiting = |retry: &Retry| (1..=LAST_RETRY_MS).contains(&(retry.at_ms - now));
+        if self.state.slot(kind).retry.as_ref().is_some_and(waiting) {
+            return Err(Missing::NotSaved);
+        }
+        if self.state.retry.as_ref().is_some_and(waiting) {
+            return Err(Missing::Unreachable);
+        }
+
         let network = self.covers.network.as_ref();
-        let app = match app {
+        let app = match app.or(found) {
             Some(app) => app,
-            None => {
-                let known = self.state.found.as_ref();
-                let app = match known.filter(|found| found.title == title) {
-                    Some(found) => found.app,
-                    None => match online::search(network, self.game.name, self.cancel) {
-                        Search::Found(app) => {
-                            self.state.found = Some(Found { title, app });
-                            app
-                        }
-                        Search::None => return Err(self.absent(kind, asked, Missing::NotFound)),
-                        Search::Failed => return Err(self.failed()),
-                    },
-                };
-                // The cache of this PC comes before the public images.
-                if let Some(image) = self.steam_cached(app, kind) {
-                    return image;
+            None => match online::search(network, self.game.name, self.cancel) {
+                Search::Found(app) => {
+                    self.state.found = Some(Found { title, app });
+                    // The cache of this PC comes before the public images.
+                    if let Some(image) = self.steam_cached(app, kind) {
+                        return image;
+                    }
+                    app
                 }
-                app
-            }
+                Search::None => return Err(self.absent(kind, asked, Missing::NotFound)),
+                Search::Failed => return Err(self.failed()),
+            },
         };
         match online::cover(network, app, kind, self.cancel) {
             Download::Body(bytes) => {
                 self.state.retry = None;
                 match picture::clean(&bytes, MAX_BYTES) {
-                    Some(picture) => self.keep(kind, &picture, Origin::SteamOnline),
+                    Some(picture) => {
+                        let kept = self.keep(kind, &picture, Origin::SteamOnline);
+                        if kept.is_err() {
+                            // Not downloaded again at each call.
+                            let slot = self.state.slot(kind);
+                            slot.retry = Some(later(slot.retry.as_ref(), now));
+                        }
+                        kept
+                    }
                     None => Err(self.absent(kind, asked, Missing::Refused)),
                 }
             }
@@ -427,15 +452,19 @@ impl Lookup<'_> {
         if self.cancel.is_cancelled() {
             return Missing::Cancelled;
         }
-        let failures = self.state.retry.as_ref().map_or(0, |retry| retry.failures);
-        let failures = failures.saturating_add(1);
-        let wait = FIRST_RETRY_MS
-            .saturating_mul(1 << (failures - 1).min(20))
-            .min(LAST_RETRY_MS);
-        self.state.retry = Some(Retry {
-            at_ms: self.now.saturating_add(wait),
-            failures,
-        });
+        self.state.retry = Some(later(self.state.retry.as_ref(), self.now));
         Missing::Unreachable
+    }
+}
+
+/// When to try again after one more failure: the wait doubles each time.
+fn later(last: Option<&Retry>, now: i64) -> Retry {
+    let failures = last.map_or(0, |retry| retry.failures).saturating_add(1);
+    let wait = FIRST_RETRY_MS
+        .saturating_mul(1 << (failures - 1).min(20))
+        .min(LAST_RETRY_MS);
+    Retry {
+        at_ms: now.saturating_add(wait),
+        failures,
     }
 }

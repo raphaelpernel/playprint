@@ -13,6 +13,10 @@ const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 32_000_000;
 const MAX_MEMORY: u64 = 256 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 90;
+/// No encoded image is longer. The largest accepted one, 32 million pixels with
+/// transparency, is 128 MB of raw pixels, and PNG adds well under 1 % to what it
+/// cannot compress: a quarter more is left as margin. JPEG stays far below.
+pub const MAX_ENCODED: usize = MAX_PIXELS as usize * 5;
 
 /// An image ready to be kept.
 pub struct Clean {
@@ -75,6 +79,10 @@ fn encode(picture: DynamicImage) -> Option<Clean> {
             .ok()?;
         "jpg"
     };
+    // What could not be read again is not kept.
+    if bytes.len() > MAX_ENCODED {
+        return None;
+    }
     Some(Clean {
         bytes,
         extension,

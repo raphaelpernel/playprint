@@ -633,3 +633,182 @@ fn a_damaged_image_of_the_player_is_told_and_gives_way() {
     covers.set_player_image(1, &mine).unwrap();
     assert!(!covers.kept(1).player_damaged);
 }
+
+#[test]
+fn an_image_that_cannot_be_written_is_not_downloaded_at_each_call() {
+    for (blocked, free) in [("cover.jpg", "wide.jpg"), ("wide.jpg", "cover.jpg")] {
+        // With and without a memory that can be saved.
+        for memory_saved in [true, false] {
+            let pc = Pc::new();
+            let folder = pc.folder().join("1");
+            // A folder where the file should be: the rename is refused.
+            std::fs::create_dir_all(folder.join(blocked)).unwrap();
+            if !memory_saved {
+                std::fs::create_dir_all(folder.join("state.json")).unwrap();
+            }
+            let network = online();
+            let covers = pc.covers(&network);
+            let call = |now| {
+                let art = fetch(&covers, &steam("10"), now);
+                if blocked == "cover.jpg" {
+                    assert_eq!(art.missing, Some(Missing::NotSaved));
+                    assert!(art.wide.is_some());
+                } else {
+                    assert!(art.cover.is_some() && art.wide.is_none());
+                }
+                network.count()
+            };
+            let what = format!("{blocked}, memory saved: {memory_saved}");
+            assert_eq!(call(NOW), 2, "{what}");
+            assert_eq!(call(NOW + MINUTE), 2, "{what}");
+            assert_eq!(call(NOW + 10 * MINUTE), 3, "{what}");
+            assert_eq!(call(NOW + 29 * MINUTE), 3, "{what}");
+            std::fs::remove_dir(folder.join(blocked)).unwrap();
+            let art = fetch(&covers, &steam("10"), NOW + 30 * MINUTE);
+            assert!(art.cover.is_some() && art.wide.is_some(), "{what}");
+            assert_eq!(network.count(), 4, "{what}");
+            assert!(folder.join(free).is_file());
+        }
+    }
+}
+
+#[test]
+fn a_searched_game_that_cannot_be_written_asks_once_and_still_reads_the_cache() {
+    let pc = Pc::new();
+    let blocked = pc.folder().join(r"2\cover.jpg");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let network = online();
+    let covers = pc.covers(&network);
+    for now in [NOW, NOW + MINUTE] {
+        let art = fetch(&covers, &manual("Lune Rouge"), now);
+        assert_eq!(art.missing, Some(Missing::NotSaved));
+        // The search, then the image.
+        assert_eq!(network.count(), 2);
+    }
+    std::fs::remove_dir(&blocked).unwrap();
+    pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+    let art = fetch(&covers, &manual("Lune Rouge"), NOW + 2 * MINUTE);
+    assert_eq!(size(&art.cover), Some((20, 30, Origin::SteamCache)));
+    assert_eq!(network.count(), 2);
+}
+
+/// Sparse: the zeros take no room on the disk.
+fn sparse(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    // SAFETY: the file is open and no buffer is given.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(file.as_raw_handle()),
+            FSCTL_SET_SPARSE,
+            None,
+            0,
+            None,
+            0,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+}
+
+/// A kept file made longer than the limit, and otherwise as it should be:
+/// image, zeros, length and checksum. Only its length can refuse it.
+fn too_long(path: &Path) {
+    use std::io::{Seek, SeekFrom, Write};
+    let whole = std::fs::read(path).unwrap();
+    let image = &whole[..whole.len() - 20];
+    let length = 170_000_000u64;
+    let sum = image.iter().fold(0xcbf2_9ce4_8422_2325, |sum: u64, byte| {
+        (sum ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    // A zero byte only multiplies.
+    let zeros = (length - image.len() as u64) as u32;
+    let sum = sum.wrapping_mul(0x0100_0000_01b3u64.wrapping_pow(zeros));
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(image.len() as u64).unwrap();
+    sparse(&file);
+    file.set_len(length).unwrap();
+    file.seek(SeekFrom::Start(length)).unwrap();
+    file.write_all(b"PPCV").unwrap();
+    file.write_all(&length.to_le_bytes()).unwrap();
+    file.write_all(&sum.to_le_bytes()).unwrap();
+}
+
+#[test]
+fn a_file_longer_than_anything_written_here_is_refused_unread() {
+    let pc = Pc::new();
+    let network = online();
+    let covers = pc.covers(&network);
+    fetch(&covers, &steam("10"), NOW);
+    too_long(&pc.folder().join(r"1\cover.jpg"));
+    assert_eq!(covers.kept(1).cover, None);
+    pc.steam_cache(10, "library_600x900.jpg", 20, 30);
+    let art = fetch(&covers, &steam("10"), NOW);
+    assert_eq!(size(&art.cover), Some((20, 30, Origin::SteamCache)));
+
+    let mine = pc.put("mine.jpg", &picture(30, 40, ImageFormat::Jpeg));
+    too_long(&covers.set_player_image(1, &mine).unwrap().path);
+    let art = fetch(&covers, &steam("10"), NOW);
+    assert!(art.player_damaged);
+    assert_eq!(size(&art.cover), Some((20, 30, Origin::SteamCache)));
+}
+
+#[test]
+fn two_calls_at_once_on_the_players_image_both_succeed() {
+    let pc = Pc::new();
+    let covers = pc.covers(&online());
+    let jpeg = pc.put("a.jpg", &picture(30, 40, ImageFormat::Jpeg));
+    let other = pc.put("b.jpg", &picture(31, 40, ImageFormat::Jpeg));
+    let png = pc.0.path().join("c.png");
+    image::DynamicImage::new_rgba8(32, 40).save(&png).unwrap();
+    for round in 0..200 {
+        let second = if round % 2 == 0 { &other } else { &png };
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let calls = [&jpeg, second].map(|original| {
+                let (covers, start) = (&covers, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    covers.set_player_image(1, original)
+                })
+            });
+            for call in calls {
+                assert!(call.join().unwrap().is_ok(), "round {round}");
+            }
+        });
+        assert_eq!(files_of(&pc, 1).len(), 1, "round {round}");
+        assert!(covers.kept(1).cover.is_some(), "round {round}");
+    }
+}
+
+#[test]
+fn an_image_set_while_everything_is_deleted_is_whole_or_gone() {
+    let pc = Pc::new();
+    let covers = pc.covers(&online());
+    let mine = pc.put("a.jpg", &picture(30, 40, ImageFormat::Jpeg));
+    for round in 0..300 {
+        covers.set_player_image(1, &mine).unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let set = scope.spawn(|| {
+                start.wait();
+                covers.set_player_image(1, &mine)
+            });
+            start.wait();
+            // Later or earlier than the image is written.
+            std::thread::sleep(std::time::Duration::from_micros(round % 60 * 25));
+            covers.delete_all().unwrap_or_else(|error| {
+                panic!("round {round}: {error}");
+            });
+            assert!(set.join().unwrap().is_ok(), "round {round}");
+        });
+        let kept = covers.kept(1);
+        assert!(!kept.player_damaged, "round {round}");
+        if pc.folder().join("1").exists() {
+            assert_eq!(files_of(&pc, 1), ["player.jpg"], "round {round}");
+        }
+    }
+}

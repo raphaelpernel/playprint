@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use image::ImageReader;
 use serde::{Deserialize, Serialize};
 
-use super::picture::Clean;
+use super::picture::{Clean, MAX_ENCODED};
 use super::{Image, Kind, Origin};
 use crate::engine::GameId;
 
@@ -24,8 +24,8 @@ const STATE: &str = "state.json";
 /// page's included, ignore what follows the end of a JPEG or PNG.
 const SEAL: &[u8; 4] = b"PPCV";
 const SEAL_BYTES: usize = SEAL.len() + 8 + 8;
-/// No image written here is longer.
-const MAX_KEPT: u64 = 256 * 1024 * 1024;
+/// No file written here is longer.
+const MAX_KEPT: u64 = (MAX_ENCODED + SEAL_BYTES) as u64;
 
 pub(super) enum Kept {
     Image(Image),
@@ -67,6 +67,8 @@ impl State {
 pub(super) struct Slot {
     pub origin: Option<Origin>,
     pub absent: Option<Absent>,
+    /// After a downloaded image could not be written.
+    pub retry: Option<Retry>,
 }
 
 /// Steam answered that it has no such image.
@@ -119,12 +121,9 @@ impl Shelf {
         let mut found = Kept::Nothing;
         for extension in EXTENSIONS {
             let path = self.folder(game).join(format!("{name}.{extension}"));
-            let mut bytes = Vec::new();
-            let read =
-                File::open(&path).and_then(|file| file.take(MAX_KEPT).read_to_end(&mut bytes));
-            match read {
+            match kept_bytes(&path) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Ok(_) => {
+                Ok(bytes) => {
                     if let Some((width, height)) = sealed(&bytes).and_then(dimensions) {
                         return Kept::Image(Image {
                             path,
@@ -228,6 +227,23 @@ fn remove(file: &Path) -> io::Result<()> {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// Refused from its length before any memory is taken for it, and never read
+/// further, should it grow meanwhile.
+fn kept_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let too_long = || io::Error::from(ErrorKind::InvalidData);
+    let length = file.metadata()?.len();
+    if length > MAX_KEPT {
+        return Err(too_long());
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    file.take(MAX_KEPT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_KEPT {
+        return Err(too_long());
+    }
+    Ok(bytes)
 }
 
 fn set_aside(folder: &Path, file: &str, bytes: &[u8]) -> io::Result<PathBuf> {
