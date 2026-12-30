@@ -32,7 +32,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 ## How to see the result
 
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
-- Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`.
+- Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`. Never start one of these scripts while the owner is playing, even after minutes without input: check that no game is running first.
 - Same, for pause, lock, sleep, crash and associations: `scripts/validate-tracking.ps1 -Scenario pause`, then `system`, `crash` and `games`, one at a time. Lock and sleep are messages sent to the test build's own hidden window: report them as simulated. Shared helpers are in `scripts/harness.ps1`.
 - Same, for the detection, with invented stores: `scripts/validate-detection.ps1 -Scenario stores`, then `open`. The scripts start the test build with `PLAYPRINT_TEST_STORES`, a folder of invented stores: only the `.test` identity reads it. Without it, the test build reads this PC's real stores.
 - Update from 0.1.0, with the test identity only: `scripts/validate-update.ps1 -Old <0.1.0 test setup>`. Its header says how to make the old setup.

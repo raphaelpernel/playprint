@@ -182,7 +182,9 @@ try {
   Stop-Test
   Start-Sleep 2
   Remove-TestData
-  Remove-Item -Recurse -Force $stores
+  # A stopped program can hold its file for a moment. An error here would hide the
+  # reason of the stop; what is left goes at the next start.
+  [void](Wait-For { Remove-Item -Recurse -Force $stores -ErrorAction SilentlyContinue; -not (Test-Path $stores) })
 }
 "`n$failures failure(s)"
 exit $failures
