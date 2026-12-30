@@ -109,6 +109,8 @@ fn describe(status: &Status) -> String {
         } => format!("En attente · {game} suspendu"),
         Status::InGame { game } => format!("En jeu · {game}"),
         Status::Paused => "En pause · rien n'est compté".into(),
+        Status::Locked => "Suivi arrêté · session verrouillée".into(),
+        Status::Asleep => "Suivi arrêté · PC en veille".into(),
         Status::Unidentified => "Jeu non identifiable · vérifie son association".into(),
         Status::Error { .. } => "Erreur · ouvre Playprint pour en savoir plus".into(),
     }

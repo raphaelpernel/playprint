@@ -3,7 +3,7 @@
 //! The events come to a hidden window. It is an ordinary top-level window,
 //! because message-only windows do not receive broadcasts.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,6 +30,62 @@ type Sink = Box<dyn Fn(SystemEvent)>;
 
 thread_local! {
     static SINK: OnceCell<Sink> = const { OnceCell::new() };
+    static PENDING: RefCell<Vec<Registration>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Something Windows must accept before it announces the events.
+struct Registration {
+    what: &'static str,
+    register: fn(HWND) -> Result<()>,
+    told: bool,
+}
+
+impl Registration {
+    fn new(what: &'static str, register: fn(HWND) -> Result<()>) -> Self {
+        Self {
+            what,
+            register,
+            told: false,
+        }
+    }
+}
+
+/// Tries what is still pending and keeps what fails for the next time. Each
+/// failure is told once, by its error code: it says nothing about the player.
+/// Until then, the tracker's own checks stand in for the events.
+fn register_pending(window: HWND, pending: &mut Vec<Registration>, tell: impl Fn(String)) {
+    pending.retain_mut(|registration| {
+        let Err(error) = (registration.register)(window) else {
+            return false;
+        };
+        if !registration.told {
+            registration.told = true;
+            let (what, code) = (registration.what, error.code().0);
+            tell(format!(
+                "{what} events are not available yet ({code:#010x})"
+            ));
+        }
+        true
+    });
+}
+
+fn register_events(window: HWND) -> bool {
+    PENDING.with_borrow_mut(|pending| {
+        register_pending(window, pending, |line| eprintln!("{line}"));
+        pending.is_empty()
+    })
+}
+
+fn register_lock(window: HWND) -> Result<()> {
+    // SAFETY: the window belongs to this thread.
+    unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) }
+}
+
+/// PCs with modern standby only tell the windows that asked.
+fn register_sleep(window: HWND) -> Result<()> {
+    // SAFETY: the window belongs to this thread and lives as long as it.
+    unsafe { RegisterSuspendResumeNotification(HANDLE(window.0), DEVICE_NOTIFY_WINDOW_HANDLE) }
+        .map(|_| ())
 }
 
 /// Calls `sink` for every event, on this thread, which it never gives back
@@ -63,10 +119,11 @@ pub fn listen(sink: impl Fn(SystemEvent) + 'static) -> Result<()> {
             Some(instance),
             None,
         )?;
-        // PCs with modern standby only tell windows that asked. If this fails,
-        // the broadcast and the abnormal gap rule remain.
-        let _ = RegisterSuspendResumeNotification(HANDLE(window.0), DEVICE_NOTIFY_WINDOW_HANDLE);
-        if !follow_session(window) {
+        PENDING.set(vec![
+            Registration::new("Lock", register_lock),
+            Registration::new("Sleep", register_sleep),
+        ]);
+        if !register_events(window) {
             SetTimer(Some(window), RETRY_TIMER, RETRY_EVERY_MS, None);
         }
         let mut message = MSG::default();
@@ -75,12 +132,6 @@ pub fn listen(sink: impl Fn(SystemEvent) + 'static) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Fails when Windows has just started and is not ready yet.
-fn follow_session(window: HWND) -> bool {
-    // SAFETY: the window belongs to this thread.
-    unsafe { WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION) }.is_ok()
 }
 
 fn event_of(message: u32, detail: u32) -> Option<SystemEvent> {
@@ -103,7 +154,7 @@ extern "system" fn on_message(window: HWND, message: u32, w: WPARAM, l: LPARAM) 
             }
         });
     }
-    if message == WM_TIMER && w.0 == RETRY_TIMER && follow_session(window) {
+    if message == WM_TIMER && w.0 == RETRY_TIMER && register_events(window) {
         // SAFETY: the timer belongs to this window.
         let _ = unsafe { KillTimer(Some(window), RETRY_TIMER) };
     }
@@ -141,6 +192,41 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         panic!("the hidden window did not appear");
+    }
+
+    #[test]
+    fn a_failed_registration_is_tried_again_and_told_once() {
+        thread_local! { static READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+        let refused = |_| Err(windows::Win32::Foundation::ERROR_ACCESS_DENIED.into());
+        let later = |_| {
+            if READY.get() {
+                Ok(())
+            } else {
+                Err(windows::Win32::Foundation::ERROR_NOT_READY.into())
+            }
+        };
+        let mut pending = vec![
+            Registration::new("Lock", later),
+            Registration::new("Sleep", refused),
+            Registration::new("Other", |_| Ok(())),
+        ];
+        let told = RefCell::new(Vec::new());
+        let mut attempt = || {
+            let window = HWND::default();
+            register_pending(window, &mut pending, |line| told.borrow_mut().push(line));
+            pending.iter().map(|left| left.what).collect::<Vec<_>>()
+        };
+        assert_eq!(attempt(), ["Lock", "Sleep"]);
+        assert_eq!(attempt(), ["Lock", "Sleep"]);
+        READY.set(true);
+        assert_eq!(attempt(), ["Sleep"]);
+        assert_eq!(
+            told.into_inner(),
+            [
+                "Lock events are not available yet (0x80070015)",
+                "Sleep events are not available yet (0x80070005)"
+            ]
+        );
     }
 
     #[test]

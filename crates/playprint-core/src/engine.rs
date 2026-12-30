@@ -141,6 +141,11 @@ impl Engine {
         changes
     }
 
+    /// Same, when it is only known now that the time since then must not count.
+    pub fn stop_at_last_observation(&mut self) -> Vec<Change> {
+        self.last.map_or_else(Vec::new, |last| self.stop(last))
+    }
+
     /// Ends what concerns this game only: its session, and an observation of
     /// it that was not confirmed yet.
     pub fn forget(&mut self, game: GameId, now: Moment) -> Vec<Change> {
@@ -242,7 +247,7 @@ fn extend(start: Moment, end: Moment) -> Change {
 }
 
 /// True after a sleep or a freeze, and when the Windows clock was changed.
-fn is_discontinuous(last: Moment, now: Moment) -> bool {
+pub(crate) fn is_discontinuous(last: Moment, now: Moment) -> bool {
     let elapsed = now.mono_ms - last.mono_ms;
     let utc_elapsed = now.utc_ms - last.utc_ms;
     elapsed > MAX_GAP_MS || utc_elapsed.abs_diff(elapsed as i64) > MAX_GAP_MS

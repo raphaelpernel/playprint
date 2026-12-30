@@ -6,6 +6,8 @@ const states: Status[] = [
   { kind: "waiting", suspended: null },
   { kind: "inGame", game: "Hollow Quest" },
   { kind: "paused" },
+  { kind: "locked" },
+  { kind: "asleep" },
   { kind: "unidentified" },
   { kind: "error", message: "Disque plein" },
 ];
@@ -15,6 +17,8 @@ test("every state has its own words, not only its own colour", () => {
     "En attente",
     "En jeu · Hollow Quest",
     "En pause",
+    "Suivi arrêté",
+    "Suivi arrêté",
     "Jeu non identifiable",
     "Erreur",
   ]);

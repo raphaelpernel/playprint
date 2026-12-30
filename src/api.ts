@@ -6,6 +6,8 @@ export type Status =
   | { kind: "waiting"; suspended: string | null }
   | { kind: "inGame"; game: string }
   | { kind: "paused" }
+  | { kind: "locked" }
+  | { kind: "asleep" }
   | { kind: "unidentified" }
   | { kind: "error"; message: string };
 

@@ -17,6 +17,8 @@ use tauri::{AppHandle, Manager};
 use crate::tray::Tray;
 use crate::window;
 
+const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
 /// The tracker, or why the local data could not be opened.
 pub struct Tracking(Mutex<Result<Tracker, String>>);
 
@@ -102,13 +104,20 @@ pub fn start(app: AppHandle, mut tray: Tray) {
 
     let tracked = app.clone();
     thread::spawn(move || {
-        // Without these events, the abnormal gap rule still adds no time.
-        let _ = windows_events::listen(move |event| {
-            let _ = tracked
-                .state::<Tracking>()
-                .with(|tracker| tracker.on_system_event(event));
-            refresh(&tracked);
-        });
+        // Without these events, the tracker's own checks still see a lock and
+        // add no time during a sleep.
+        loop {
+            let tracked = tracked.clone();
+            if let Err(error) = windows_events::listen(move |event| {
+                let _ = tracked
+                    .state::<Tracking>()
+                    .with(|tracker| tracker.on_system_event(event));
+                refresh(&tracked);
+            }) {
+                eprintln!("No window for the events ({:#010x})", error.code().0);
+            }
+            thread::sleep(LISTEN_AGAIN_AFTER);
+        }
     });
 
     thread::spawn(move || {

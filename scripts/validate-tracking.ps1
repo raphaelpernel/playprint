@@ -1,9 +1,10 @@
-﻿# Real Windows validation of lot 2A. Three short scenarios, one at a time:
+﻿# Real Windows validation of lot 2A. Four short scenarios, one at a time:
 # each takes the foreground for about a minute, then gives it back.
 #
 #   npm run app:build:test
 #   cargo build --release -p playprint-test-window
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-tracking.ps1 -Scenario pause
+#   ... -Scenario system
 #   ... -Scenario crash
 #   ... -Scenario games
 #
@@ -11,7 +12,7 @@
 # app. The PC is never locked nor put to sleep: the messages Windows would send
 # are sent to the test build's own hidden window, and count as simulated.
 param(
-  [Parameter(Mandatory)][ValidateSet('pause', 'crash', 'games')][string]$Scenario,
+  [Parameter(Mandatory)][ValidateSet('pause', 'system', 'crash', 'games')][string]$Scenario,
   [string]$Out,
   [int]$Port = 9333
 )
@@ -80,21 +81,49 @@ function Test-Pause {
   Check 'Still paused after quitting and reopening' ($kept.paused -and $kept.status.kind -eq 'paused' -and (Test-Same $before $kept))
   & node "$PSScriptRoot\page.mjs" $Port shot "$Out\ecran-en-pause.png"
   Click '.pause button'
+}
 
-  # Simulated messages, real window, real build.
-  foreach ($case in @(@('lock', 0x2B1, 7, 8), @('sleep', 0x218, 4, 18))) {
-    $name, $message, $away, $back = $case
-    Hold $front 5
-    $count = (Get-Overview).recent.Count
-    Send-SystemEvent $message $away
-    $ended = Get-Overview
-    Hold $front 5
-    Check "Simulated $name ends the session and adds nothing" (-not $ended.recent[0].open -and (Test-Same $ended (Get-Overview)))
-    Send-SystemEvent $message $back
-    Hold $front 5
-    $after = Get-Overview
-    Check "After the simulated $name, another session" ($after.recent.Count -eq $count + 1 -and $after.recent[0].open)
-  }
+# The messages are simulated; the window, the build and the answers of Windows
+# about the session are real. The session is really open here, so a lock message
+# alone is exactly a lock whose unlock was missed.
+function Test-System {
+  $script:process = Start-App
+  Add-TestGame 'Jeu de test' $game
+  $front = Start-Game $game
+  $lock, $power = 0x2B1, 0x218
+
+  Hold $front 5
+  Send-SystemEvent $lock 7
+  $ended = Get-Overview
+  Check 'A lock message ends the session and says so' ($ended.status.kind -eq 'locked' -and -not $ended.recent[0].open)
+  Hold $front 9
+  $after = Get-Overview
+  Check 'Missed unlock: counts again by itself, in another session' ($after.status.kind -eq 'inGame' -and $after.recent.Count -eq 2)
+
+  Send-SystemEvent $power 4
+  $ended = Get-Overview
+  Hold $front 5
+  $still = Get-Overview
+  Check 'A suspend message ends the session and adds nothing' (-not $ended.recent[0].open -and $still.status.kind -eq 'asleep' -and (Test-Same $ended $still))
+  [void](Wait-For { (Get-Text '.status strong') -match 'arr' })
+  & node "$PSScriptRoot\page.mjs" $Port shot "$Out\suivi-arrete.png"
+  Send-SystemEvent $power 18
+  Hold $front 5
+  Check 'After the resume message, another session' ((Get-Overview).recent.Count -eq 3)
+
+  Send-SystemEvent $power 4
+  $ended = Get-Overview
+  Hold $front 24
+  $still = Get-Overview
+  Check 'Missed resume: nothing counts before 30 s' ($still.status.kind -eq 'asleep' -and (Test-Same $ended $still))
+  Hold $front 14
+  $after = Get-Overview
+  Check 'Missed resume: counts again by itself, in another session' ($after.status.kind -eq 'inGame' -and $after.recent.Count -eq 4)
+
+  Click '.pause button'
+  Send-SystemEvent $lock 7
+  Hold $front 8
+  Check 'A missed unlock does not lift the pause' ((Get-Overview).status.kind -eq 'paused')
 }
 
 function Test-Crash {
@@ -193,7 +222,7 @@ $gameWindows = @()
 $failures = 0
 Initialize-Test
 try {
-  switch ($Scenario) { 'pause' { Test-Pause } 'crash' { Test-Crash } 'games' { Test-Games } }
+  switch ($Scenario) { 'pause' { Test-Pause } 'system' { Test-System } 'crash' { Test-Crash } 'games' { Test-Games } }
 } finally {
   # The refused window cannot be stopped from outside, only closed.
   $gameWindows | ForEach-Object { [void][Win]::PostMessage($_, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }

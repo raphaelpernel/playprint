@@ -69,6 +69,8 @@ small {
 }
 
 .status.paused,
+.status.locked,
+.status.asleep,
 .status.unidentified {
   border-left-style: dashed;
 }

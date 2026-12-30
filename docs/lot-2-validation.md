@@ -4,7 +4,7 @@ Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with the optimized `.test`
 
 ## On real Windows
 
-`scripts/validate-tracking.ps1`, three scenarios of about a minute each:
+`scripts/validate-tracking.ps1`, four scenarios of about a minute each:
 
 | Check | Observed |
 | --- | --- |
@@ -23,12 +23,16 @@ Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with the optimized `.test`
 ## Simulated only
 
 - **Lock and sleep on the real build:** the messages Windows sends (`WM_WTSSESSION_CHANGE`, `WM_POWERBROADCAST`) were sent by the script to the build's own hidden window. The session ends at the message, nothing is added, and another session starts afterwards. The PC was never locked nor put to sleep.
-- **With a simulated clock** (`cargo test -p playprint-core`): lock and sleep from 4 s to 8 h, both overlapping, a late event, no event at all, a pause set before a lock, a pause that cannot be written at first, a pause that survives a kill, a refused program, every association rule, and all the lot 1 rules.
+- **Missed unlock and missed resume on the real build** (scenario `system`): a lock or suspend message is sent and its counterpart never is. Windows itself then answers that the session is open. Counting starts again by itself, in another session, and a manual pause stays.
+- **With a simulated clock** (`cargo test -p playprint-core`): lock and sleep from 4 s to 8 h, both overlapping, a late event, no event at all, a missed unlock, a missed resume, both missed, short bursts of activity during a sleep, no answer from Windows about the lock, a pause set before a lock or before a missed unlock, a pause that cannot be written at first, a pause that survives a kill, a refused program, every association rule, and all the lot 1 rules.
 - **Data from lot 1:** `tests/data/lot-1.db`, written by the lot 1 code with fictional games, opens with the same games, sessions and totals. The copy made before the migration holds the same rows. If the copy cannot be made, the database is left as it was. No real player data was used.
 
 ## How it behaves
 
 - While paused, locked or asleep, Playprint does not look at the foreground window at all.
+- Events make it react at once, but it does not rely on them alone. Every 2 s it asks Windows whether the session is locked. After a suspend message, 30 s of regular activity prove that the PC is awake.
+- While it is stopped for one of these reasons, the screen and the icon menu say "Suivi arrêté" and why.
+- If Windows refuses to announce the events, Playprint asks again every 5 s. The first refusal is written to the standard error, with its error code only. There is still no log file.
 - Changing the file or ignoring a game ends its running session. Choosing the same file again changes nothing.
 - An ignored game keeps its hours, which stay in the history. Its file stays reserved: adding it again is refused with an explanation.
 - "Jeu non identifiable" is the state at that moment. Opening Playprint changes the foreground, so the screen also keeps the time of the last refusal, until an association is added or corrected.
@@ -43,7 +47,9 @@ Run on 30 December 2026 on Windows 11 Pro 10.0.26300, with the optimized `.test`
 
 ## Known limits
 
-- **Ending an unlocked state relies on Windows:** if Windows never announced the unlock or the resume, counting would wait until Playprint is restarted. This was not observed.
+- **After a missed resume,** up to about 30 s of play are not counted.
+- **A missed unlock is found out only if Windows answers** the question about the lock. It did on this PC. Without an answer, the screen says that the tracking is stopped, until the unlock is announced.
+- **Modern standby without a resume message:** if the PC kept a regular rhythm for 30 s while its screen is off, Playprint would believe it awake. Not tried.
 - **Opening the notification menu takes the foreground,** so a game in progress may already read "suspendu" there. Its session goes on when the player comes back within 2 minutes.
 - **After a crash or a Windows shutdown with a game open,** up to 15 s are lost, as in lot 1.
 - **Going back to lot 1:** it refuses a database opened by this version. The copy `playprint.v1.bak` holds the state before the update.

@@ -6,8 +6,8 @@ use std::path::Path;
 use chrono::TimeZone;
 use serde::Serialize;
 
-use crate::engine::{Change, Engine, EngineState, GameId, Seen};
-use crate::observe::{Clock, Foreground, Observer, SystemEvent};
+use crate::engine::{Change, Engine, EngineState, GameId, Seen, is_discontinuous};
+use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, report};
 use crate::rules::Rules;
@@ -15,6 +15,10 @@ use crate::store::{Store, StoreError};
 
 const RECENT_SESSIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 80;
+/// The answer about the lock may trail the event for a moment.
+const UNLOCKED_ANSWERS: u32 = 2;
+/// A PC that sleeps cannot keep the rhythm of the observations for so long.
+const AWAKE_AFTER_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(
@@ -32,6 +36,10 @@ pub enum Status {
     },
     /// The player paused the tracking, until they resume it.
     Paused,
+    /// The session is locked: nothing counts until it is open again.
+    Locked,
+    /// Windows announced a sleep, and nothing shows yet that it is over.
+    Asleep,
     /// Windows refuses to say which program is in the foreground.
     Unidentified,
     Error {
@@ -105,7 +113,13 @@ pub struct Tracker {
     /// The store does not hold the current `paused` yet.
     pause_unsaved: bool,
     locked: bool,
+    /// Times in a row Windows contradicted `locked`.
+    unlocked_answers: u32,
     asleep: bool,
+    /// Last tick, whether or not it looked at the foreground.
+    beat: Option<Moment>,
+    /// Ticks have kept their rhythm since then.
+    steady_since: Option<Moment>,
     stopped: bool,
 }
 
@@ -130,7 +144,10 @@ impl Tracker {
             paused,
             pause_unsaved: false,
             locked: false,
+            unlocked_answers: 0,
             asleep: false,
+            beat: None,
+            steady_since: None,
             stopped: false,
         };
         tracker.load_games()?;
@@ -142,6 +159,7 @@ impl Tracker {
         if self.stopped {
             return;
         }
+        self.check_pc();
         if self.paused || self.locked || self.asleep {
             // Nothing is looked at, but a refused write is still tried again.
             self.save(Vec::new());
@@ -196,13 +214,49 @@ impl Tracker {
             return;
         }
         match event {
-            SystemEvent::Locked => self.locked = true,
-            SystemEvent::Suspending => self.asleep = true,
+            SystemEvent::Locked => (self.locked, self.unlocked_answers) = (true, 0),
+            SystemEvent::Suspending => (self.asleep, self.beat) = (true, None),
             SystemEvent::Resumed => self.asleep = false,
             // Nobody unlocks a PC that sleeps.
             SystemEvent::Unlocked => (self.locked, self.asleep) = (false, false),
         }
         self.end_session();
+    }
+
+    /// Events can be missed. What they said is checked against the PC itself,
+    /// so that a lost one neither stops the tracking for good nor lets a
+    /// locked session count. Coming back never touches the player's pause.
+    fn check_pc(&mut self) {
+        match self.observer.session_locked() {
+            Some(true) => {
+                self.unlocked_answers = 0;
+                if !self.locked {
+                    self.locked = true;
+                    // It was locked at some point since the last observation.
+                    self.denied = false;
+                    let changes = self.engine.stop_at_last_observation();
+                    self.save(changes);
+                }
+            }
+            Some(false) if self.locked => {
+                self.unlocked_answers += 1;
+                self.locked = self.unlocked_answers < UNLOCKED_ANSWERS;
+            }
+            _ => self.unlocked_answers = 0,
+        }
+
+        let now = self.clock.now();
+        let steady = self
+            .beat
+            .replace(now)
+            .is_some_and(|beat| !is_discontinuous(beat, now));
+        let since = match self.steady_since {
+            Some(since) if steady => since,
+            _ => *self.steady_since.insert(now),
+        };
+        if now.mono_ms - since.mono_ms >= AWAKE_AFTER_MS {
+            self.asleep = false;
+        }
     }
 
     pub fn add_game(&mut self, name: &str, path: &Path) -> Result<GameId, GameError> {
@@ -255,6 +309,12 @@ impl Tracker {
         }
         if self.paused {
             return Status::Paused;
+        }
+        if self.locked {
+            return Status::Locked;
+        }
+        if self.asleep {
+            return Status::Asleep;
         }
         if self.denied {
             return Status::Unidentified;
@@ -407,11 +467,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::observe::{Moment, ProcessId};
+    use crate::observe::ProcessId;
 
     /// The simulated computer, shared by the clock, the observer and the test.
     #[derive(Clone)]
-    struct Computer(Arc<Mutex<(Moment, Option<String>, bool)>>);
+    struct Computer(Arc<Mutex<(Moment, Option<String>, bool, Option<bool>)>>);
 
     impl Clock for Computer {
         fn now(&self) -> Moment {
@@ -434,6 +494,9 @@ mod tests {
         fn is_running(&mut self, _: ProcessId) -> bool {
             true
         }
+        fn session_locked(&mut self) -> Option<bool> {
+            self.0.lock().unwrap().3
+        }
     }
 
     struct Bench {
@@ -452,6 +515,7 @@ mod tests {
                 },
                 None,
                 false,
+                Some(false),
             ))));
             let tracker = start(&folder, &computer);
             Self {
@@ -483,6 +547,11 @@ mod tests {
             let moment = &mut self.computer.0.lock().unwrap().0;
             moment.mono_ms += seconds * 1_000;
             moment.utc_ms += seconds as i64 * 1_000;
+        }
+
+        /// What Windows answers when asked about the lock.
+        fn answer(&mut self, locked: Option<bool>) {
+            self.computer.0.lock().unwrap().3 = locked;
         }
 
         /// Associates a game and plays it for a minute.
@@ -681,15 +750,17 @@ mod tests {
     #[test]
     fn lock_and_sleep_add_nothing_however_long() {
         use SystemEvent::{Locked, Resumed, Suspending, Unlocked};
-        for (away, back) in [(Locked, Unlocked), (Suspending, Resumed)] {
+        for (away, back, ticks) in [(Locked, Unlocked, 8 * 3600), (Suspending, Resumed, 4)] {
             for seconds in [4, 60, 8 * 3600] {
                 let (mut bench, game) = Bench::playing();
+                bench.answer(Some(away == Locked));
                 bench.tracker.on_system_event(away);
                 assert_eq!(bench.sessions(), (vec![60], false), "ends at the event");
                 // The observations go on, as if the game were still in front.
-                bench.show(Some(&game), seconds);
+                bench.show(Some(&game), seconds.min(ticks));
                 bench.sleep(seconds);
                 bench.tracker.on_system_event(away);
+                bench.answer(Some(false));
                 bench.tracker.on_system_event(back);
                 bench.show(Some(&game), 2);
                 assert_eq!(bench.sessions(), (vec![60], false), "{away:?} {seconds}");
@@ -705,10 +776,12 @@ mod tests {
         let (mut bench, game) = Bench::playing();
         bench.tracker.on_system_event(SystemEvent::Suspending);
         bench.sleep(3_600);
+        bench.answer(Some(true));
         bench.tracker.on_system_event(SystemEvent::Locked);
         bench.tracker.on_system_event(SystemEvent::Resumed);
         bench.show(Some(&game), 60);
         assert_eq!(bench.sessions(), (vec![60], false));
+        bench.answer(Some(false));
         bench.tracker.on_system_event(SystemEvent::Unlocked);
         bench.show(Some(&game), 60);
         bench.tracker.stop();
@@ -744,6 +817,120 @@ mod tests {
         bench.show(Some(&game), 60);
         assert_eq!(bench.tracker.status(), Status::Paused);
         assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn a_missed_unlock_is_found_out() {
+        let (mut bench, game) = Bench::playing();
+        bench.answer(Some(true));
+        bench.tracker.on_system_event(SystemEvent::Locked);
+        bench.show(Some(&game), 3_600);
+        assert_eq!(bench.tracker.status(), Status::Locked);
+        assert_eq!(bench.sessions(), (vec![60], false));
+
+        // Open again, and no event ever says so.
+        bench.answer(Some(false));
+        bench.show(Some(&game), 2);
+        assert_eq!(bench.tracker.status(), Status::Locked, "one answer");
+        bench.show(Some(&game), 2);
+        assert_ne!(bench.tracker.status(), Status::Locked);
+        assert_eq!(bench.sessions().0, [60], "one observation is not enough");
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 62], false));
+    }
+
+    #[test]
+    fn a_missed_resume_is_found_out() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.on_system_event(SystemEvent::Suspending);
+        bench.show(Some(&game), 4);
+        bench.sleep(8 * 3_600);
+        // Awake: thirty seconds of regular ticks prove it, not less.
+        bench.show(Some(&game), 30);
+        assert_eq!(bench.tracker.status(), Status::Asleep);
+        assert_eq!(bench.sessions(), (vec![60], false));
+        bench.show(Some(&game), 62);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 62], false));
+    }
+
+    #[test]
+    fn short_bursts_during_a_sleep_do_not_prove_the_pc_is_awake() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.on_system_event(SystemEvent::Suspending);
+        for _ in 0..50 {
+            bench.show(Some(&game), 28);
+            bench.sleep(20);
+        }
+        assert_eq!(bench.tracker.status(), Status::Asleep);
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn a_missed_unlock_and_a_missed_resume_are_found_out() {
+        let (mut bench, game) = Bench::playing();
+        bench.answer(Some(true));
+        bench.tracker.on_system_event(SystemEvent::Locked);
+        bench.tracker.on_system_event(SystemEvent::Suspending);
+        bench.sleep(3_600);
+        // Awake for long, still locked.
+        bench.show(Some(&game), 600);
+        assert_eq!(bench.tracker.status(), Status::Locked);
+        assert_eq!(bench.sessions(), (vec![60], false));
+        bench.answer(Some(false));
+        bench.show(Some(&game), 62);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    #[test]
+    fn without_any_event_a_lock_is_still_seen() {
+        // The registration failed: Windows never announces anything.
+        let (mut bench, game) = Bench::playing();
+        bench.answer(Some(true));
+        // Short enough to have continued the session, had it gone unseen.
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.tracker.status(), Status::Locked);
+        assert_eq!(bench.sessions(), (vec![58], false), "last observation");
+        bench.answer(Some(false));
+        bench.show(Some(&game), 62);
+        bench.sleep(3_600);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![58, 58, 60], false));
+    }
+
+    #[test]
+    fn a_pause_is_never_lifted_by_the_recovery() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.set_paused(true);
+        bench.answer(Some(true));
+        bench.tracker.on_system_event(SystemEvent::Locked);
+        bench.tracker.on_system_event(SystemEvent::Suspending);
+        bench.sleep(600);
+        bench.answer(Some(false));
+        bench.show(Some(&game), 120);
+        assert_eq!(bench.tracker.status(), Status::Paused);
+        assert_eq!(bench.sessions(), (vec![60], false));
+        // The lock was found out meanwhile: only the pause was left.
+        bench.tracker.set_paused(false);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    #[test]
+    fn without_an_answer_the_events_decide() {
+        let (mut bench, game) = Bench::playing();
+        bench.answer(None);
+        bench.tracker.on_system_event(SystemEvent::Locked);
+        bench.show(Some(&game), 600);
+        assert_eq!(bench.tracker.status(), Status::Locked);
+        bench.tracker.on_system_event(SystemEvent::Unlocked);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 60], false));
     }
 
     #[test]
