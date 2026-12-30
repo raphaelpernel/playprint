@@ -9,10 +9,11 @@ use serde::Serialize;
 use crate::engine::{Change, Engine, EngineState, GameId, Seen, is_discontinuous};
 use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
-use crate::report::{SessionRecord, report};
+use crate::report::{SessionRecord, local_day, report};
 use crate::rules::{Decision, Rules, decide};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
-use crate::store::{Added, FoundTitle, Store, StoreError};
+use crate::stats::{Period, PeriodStats, period_stats};
+use crate::store::{Added, FoundTitle, Store, StoreError, Theme};
 
 const RECENT_SESSIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 80;
@@ -469,6 +470,33 @@ impl Tracker {
         })
     }
 
+    /// The figures of one period, from the same calculation as `overview`.
+    pub fn stats<Tz: TimeZone>(
+        &self,
+        period: Period,
+        timezone: &Tz,
+    ) -> Result<PeriodStats, StoreError> {
+        let mut sessions = self.store.sessions()?;
+        self.include_unsaved_time(&mut sessions);
+        let since = self.store.tracking_since()?;
+        Ok(period_stats(
+            &sessions,
+            period,
+            local_day(self.clock.now().utc_ms, timezone),
+            since.map(|first| local_day(first, timezone)),
+            timezone,
+            |game| self.name(game),
+        ))
+    }
+
+    pub fn theme(&self) -> Result<Theme, StoreError> {
+        self.store.theme()
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), StoreError> {
+        self.store.set_theme(theme)
+    }
+
     fn session_row(&self, session: &SessionRecord) -> SessionRow {
         SessionRow {
             id: session.id,
@@ -800,6 +828,23 @@ mod tests {
         bench.show(Some(&game), 60);
         bench.tracker.stop();
         assert_eq!(bench.total(), 60);
+    }
+
+    #[test]
+    fn the_figures_of_a_period_follow_the_running_session() {
+        let (mut bench, game) = Bench::playing();
+        for _ in 0..5 {
+            // Between two saves too: every screen shows the same time.
+            bench.show(Some(&game), 4);
+            let overview = bench.tracker.overview(&Utc).unwrap();
+            let week = bench.tracker.stats(Period::Week, &Utc).unwrap();
+            assert_eq!(week.total_ms, overview.total_ms);
+            assert_eq!(week.total_ms, overview.recent[0].duration_ms);
+            assert_eq!(week.top[0].name, "Game");
+            assert_eq!(week.sessions, 1);
+            assert_eq!(week.bars[6].total_ms, week.total_ms);
+            assert_eq!(week.tracking_since, Some(week.to));
+        }
     }
 
     #[test]

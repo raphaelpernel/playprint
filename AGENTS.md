@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 2 (reliable tracking and game detection), with a deliberately plain screen until lot 3.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 part A (shell, light and dark themes, overview) and the covers engine, not connected to the app yet: the page shows initials. The games are still on the plain screen of the first lots.
 
 ## Stack
 
@@ -10,7 +10,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 - Main folders:
   - `crates/playprint-core`: tracking engine, store, totals, Windows observation and game covers (`covers/`). No window, no Tauri.
   - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
-  - `src`: the React page. It only displays what Rust sends and has no timer.
+  - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `styles`, and `preview` (invented data, never built).
   - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
   - `scripts`: real Windows validations.
 
@@ -18,6 +18,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 
 Install the tools listed in `README.md`, then `npm ci`.
 
+- Look at the screens: `npm run screens`, then http://localhost:1430/preview.html
 - Run in development: `npm run app:dev` (own identifier and data folder)
 - Everything below at once: `npm run check`
   - Typecheck: `npm run typecheck`
@@ -33,6 +34,8 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 ## How to see the result
 
+- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
+- The real window is only needed for what a browser cannot show (snap layouts, edges, notification icon, first paint): `docs/lot-3a-verification.md`.
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
 - Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`. Never start one of these scripts while the owner is playing, even after minutes without input: check that no game is running first.
 - Same, for pause, lock, sleep, crash and associations: `scripts/validate-tracking.ps1 -Scenario pause`, then `system`, `crash` and `games`, one at a time. Lock and sleep are messages sent to the test build's own hidden window: report them as simulated. Shared helpers are in `scripts/harness.ps1`.
@@ -72,7 +75,10 @@ Install the tools listed in `README.md`, then `npm ci`.
 ### Architecture
 
 - The tracking engine is independent of the window (tracking continues while it is hidden) and is testable with a simulated clock and simulated observations. No critical loop runs in the web page.
-- One single calculation feeds every total: overview, Rewind and export.
+- One single calculation feeds every total: overview, Rewind and export. It is `report_between` in `report.rs`; `stats.rs` cuts it into the figures of a period. `src/preview/history.ts` only imitates its shape.
+- Colours only come from the roles in `src/styles/tokens.css`, light and dark on the same line. `src/contrast.test.ts` checks every pair: add a pair there with every new use.
+- Values that exist twice must change together: `--canvas` and `src-tauri/src/window.rs`; the size of the window buttons in `shell.css` and `src-tauri/src/snap.rs`.
+- Icons come from Appica, imported one by one in `src/icons.tsx`: filled for what is selected or running, outline elsewhere.
 
 ### Data and reporting
 

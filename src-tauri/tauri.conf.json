@@ -12,11 +12,14 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Playprint",
-        "width": 900,
-        "height": 760,
-        "minWidth": 560,
-        "minHeight": 480
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "decorations": false,
+        "visible": false
       }
     ],
     "security": {
@@ -42,6 +45,8 @@
       },
       "nsis": {
         "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
         "languages": [
           "French"
         ]

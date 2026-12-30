@@ -5,8 +5,9 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1
 #
 # Uses the "Playprint Test" build and its own data folder, never the installed
-# app. It takes the foreground, the mouse and the clipboard for a moment: leave
-# the PC alone meanwhile. Copied text is put back at the end.
+# app. It takes the foreground and the mouse for a moment: leave the PC alone
+# meanwhile. The copy of an image has no button yet: src-tauri/src/clipboard.rs
+# tests it on a private clipboard.
 param([string]$Out = "$PSScriptRoot\..\.validation", [int]$Port = 9333)
 
 . "$PSScriptRoot\harness.ps1"
@@ -89,25 +90,6 @@ try {
   $text = ($files | ForEach-Object { $s = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite'); $r = New-Object IO.StreamReader($s, [Text.Encoding]::UTF8); $r.ReadToEnd(); $r.Close() }) -join ''
   Check 'No trace of the other program or of a window title' ($text -match 'playprint-test-window' -and $text -notmatch 'validation\\other' -and $text -notmatch 'Fen.{1,2}tre de test')
 
-  # The image, read back as another program would.
-  $clipboard = [System.Windows.Forms.Clipboard]::GetDataObject()
-  $formats = if ($clipboard) { $clipboard.GetFormats() } else { @() }
-  $copiedText = if ([System.Windows.Forms.Clipboard]::ContainsText()) { [System.Windows.Forms.Clipboard]::GetText() }
-  if ($formats.Count -and $null -eq $copiedText) {
-    # Not ours to replace. The page draws the image and stops before the copy;
-    # the copy itself is tested on a private clipboard by src-tauri/src/clipboard.rs.
-    [void](Invoke-Page "(() => { HTMLCanvasElement.prototype.toBlob = function (done) { window.drawn = this.width + ' x ' + this.height; done(null); }; document.querySelector('section:last-of-type button').click(); })()")
-    $drawn = Wait-For { Invoke-Page 'window.drawn' }
-    Check 'The page draws the image, not copied: the clipboard holds something other than text' ($drawn -eq '1600 x 900') $drawn
-  } else {
-    [void](Invoke-Page "document.querySelector('section:last-of-type button').click()")
-    [void](Wait-For { Invoke-Page "document.querySelector('section:last-of-type .done').textContent !== ''" })
-    $image = [System.Windows.Forms.Clipboard]::GetImage()
-    Check 'The clipboard holds the image' ($image.Width -eq 1600 -and $image.Height -eq 900) "$($image.Width) x $($image.Height)"
-    $image.Save("$Out\4-image-du-presse-papiers.png")
-    if ($null -ne $copiedText) { [System.Windows.Forms.Clipboard]::SetText($copiedText) } else { [System.Windows.Forms.Clipboard]::Clear() }
-  }
-  & node "$PSScriptRoot\page.mjs" $Port shot "$Out\5-image-copiee.png"
   Invoke-TrayMenu $process.Id 'Quitter'
   Check 'Quitter ends the process again' ($process.WaitForExit(5000))
 } finally {

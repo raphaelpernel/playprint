@@ -117,7 +117,11 @@ function Start-App {
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
   $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) }
   if (-not $script:window) { throw 'No Playprint window' }
-  [void](Wait-For { Invoke-Page "document.querySelectorAll('section').length >= 4" })
+  # The games screen, where everything the scripts click is. The tracking card
+  # and the overview have sections too, hence `.library`.
+  [void](Wait-For { Invoke-Page "document.querySelector('#nav-games') !== null" })
+  [void](Invoke-Page "document.querySelector('#nav-games').click()")
+  [void](Wait-For { Invoke-Page "document.querySelectorAll('.library section').length >= 3" })
   $process
 }
 function Find-Child([string]$class, [string]$name) {

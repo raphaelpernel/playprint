@@ -1,0 +1,209 @@
+/* The plain screen of the first lots, with the new colours. The real library
+   replaces it later. */
+.library {
+  max-width: 840px;
+}
+
+.library section {
+  margin-top: 40px;
+}
+
+.library h1:focus {
+  outline: none;
+}
+
+.library h2 {
+  margin-bottom: 8px;
+}
+
+.library small {
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+.library button {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 20px;
+  color: var(--text);
+  background: var(--control);
+  font-size: 14.6px;
+  font-weight: 700;
+  transition: background-color var(--quick);
+}
+
+.library button:hover {
+  background: var(--control-hover);
+}
+
+.library button.primary {
+  color: var(--on-primary);
+  background: var(--primary);
+}
+
+.library button.primary:hover {
+  background: var(--primary-hover);
+}
+
+.library button:disabled,
+.library button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.library input {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.status {
+  display: grid;
+  margin-top: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.status.inGame strong {
+  color: var(--playing);
+}
+
+.status.error {
+  border-color: var(--error);
+}
+
+.pause {
+  margin-top: 12px;
+}
+
+.library .actions {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 8px;
+}
+
+.after,
+.question,
+.choices {
+  margin-top: 12px;
+}
+
+.question {
+  flex-basis: 100%;
+}
+
+.question > * + * {
+  margin-top: 8px;
+}
+
+.library .lines li {
+  display: block;
+}
+
+.choices {
+  min-width: 0;
+  margin-inline: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.choices .scroll {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.choices label {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px;
+  cursor: pointer;
+}
+
+.choices label:hover {
+  background: var(--hover);
+}
+
+.choices input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 0;
+}
+
+.notice {
+  margin-top: 12px;
+}
+
+.library p + ul {
+  margin-top: 8px;
+}
+
+.library li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  justify-content: space-between;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.what,
+.library .amount {
+  display: grid;
+}
+
+.library .what {
+  flex: 1;
+  min-width: 0;
+}
+
+.what > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library .amount {
+  flex: none;
+  align-content: start;
+  text-align: right;
+}
+
+.library .path {
+  margin: 12px 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.library .row {
+  display: flex;
+  gap: 8px;
+}
+
+.row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.error:not(:empty),
+.done:not(:empty) {
+  margin-top: 8px;
+}
+
+.library p.error {
+  color: var(--error);
+}
+
+.library .done {
+  color: var(--playing);
+}
