@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::engine::GameId;
 use crate::report::{Report, SessionRecord, report_between};
-use crate::stats::{Others, Period, Unit, bar_of, days_of, period_stats, ranking};
+use crate::stats::{Others, Period, Unit, bar_of, days_of, period_stats, ranking, shares};
 
 /// Parts of a month in `texture`.
 const QUARTERS: usize = 4;
@@ -48,8 +48,7 @@ pub struct RankedGame {
     pub name: String,
     pub duration_ms: u64,
     pub sessions: usize,
-    /// The first three as in Aperçu. The next ones are rounded down, so that they
-    /// never add up to more than `others`.
+    /// See `shares` in `stats.rs`, the rule of Aperçu too.
     pub percent: u64,
 }
 
@@ -94,7 +93,9 @@ pub enum Empty {
     Hidden,
 }
 
-/// `since` is the day the tracking started, if it did.
+/// `since` is the day the tracking started without the hidden games, if it did:
+/// `Store::tracking_since_without`, with the same `hidden`. The date of Aperçu
+/// would say when a hidden game was added or played.
 pub fn share_figures<Tz: TimeZone>(
     sessions: &[SessionRecord],
     hidden: &BTreeSet<GameId>,
@@ -113,18 +114,17 @@ pub fn share_figures<Tz: TimeZone>(
     let stats = period_stats(&visible, period, today, since, timezone, &name);
     let report = report_between(&visible, timezone, days.clone());
 
-    let games: Vec<_> = ranking(&report)
+    let ranking = ranking(&report);
+    let times: Vec<_> = ranking.iter().map(|(_, all)| all.duration_ms).collect();
+    let games: Vec<_> = ranking
         .into_iter()
-        .enumerate()
-        .map(|(rank, (id, total))| RankedGame {
+        .zip(shares(&times))
+        .map(|((id, total), percent)| RankedGame {
             id,
             name: name(id),
             duration_ms: total.duration_ms,
             sessions: total.sessions,
-            percent: stats.top.get(rank).map_or_else(
-                || total.duration_ms * 100 / report.total_ms.max(1),
-                |top| top.percent,
-            ),
+            percent,
         })
         .collect();
 
@@ -344,6 +344,25 @@ mod tests {
         assert_eq!((fact.game, fact.day), (5, day("2026-12-11")));
         let sent = serde_json::to_string(&sent).unwrap();
         assert!(!sent.contains("Game 6") && !sent.contains("\"id\":6"));
+    }
+
+    #[test]
+    fn equal_times_have_equal_shares_in_the_whole_list() {
+        let sessions: Vec<_> = [5, 5, 5, 5, 1]
+            .into_iter()
+            .zip(1..)
+            .map(|(hours, game)| {
+                played(
+                    game,
+                    &format!("2026-12-{:02}T10:00:00Z", 6 + game),
+                    hours * HOUR,
+                )
+            })
+            .collect();
+        let week = figures(&sessions, &[], Period::Week, "2026-12-13");
+        let list: Vec<_> = week.games.iter().map(|game| game.percent).collect();
+        assert_eq!(list, [24, 24, 24, 24, 4]);
+        assert_eq!(week.others.unwrap().percent, 28);
     }
 
     #[test]
