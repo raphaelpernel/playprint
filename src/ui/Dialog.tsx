@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { swallowRestOfClick } from "./restOfClick";
 
 const CONTROLS = "button, input, select, textarea, a[href]";
 
@@ -34,6 +35,7 @@ export function Dialog(props: {
       box.current?.querySelector<HTMLElement>("button, input, select");
     first?.focus();
     return () => {
+      swallowRestOfClick();
       for (const element of behind) element.inert = false;
       if (before instanceof HTMLElement && before.isConnected) {
         before.focus({ preventScroll: true });

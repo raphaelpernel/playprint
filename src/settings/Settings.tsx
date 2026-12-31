@@ -41,6 +41,8 @@ export function Settings(props: {
   error: string | undefined;
   /** Opened to write the nickname. */
   naming: boolean;
+  /** All the data was replaced by that of a backup. */
+  onRestored: () => void;
   onErased: () => void;
 }) {
   const { overview, error } = props;
@@ -85,6 +87,7 @@ export function Settings(props: {
           overview={overview}
           choices={choices}
           read={read}
+          onRestored={props.onRestored}
           onErased={props.onErased}
         />
       )}
@@ -96,6 +99,7 @@ function Content(props: {
   overview: Overview;
   choices: Choices;
   read: () => Promise<void>;
+  onRestored: () => void;
   onErased: () => void;
 }) {
   const { overview, choices, read } = props;
@@ -177,7 +181,14 @@ function Content(props: {
 
       <Ignored games={overview.games} active={overview.active} />
 
-      <Data overview={overview} onRestored={() => void read()} onErased={props.onErased} />
+      <Data
+        overview={overview}
+        onRestored={() => {
+          props.onRestored();
+          void read();
+        }}
+        onErased={props.onErased}
+      />
 
       <Part id="part-privacy" title="Confidentialité">
         <div className="setting-text">

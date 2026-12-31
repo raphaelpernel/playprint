@@ -108,7 +108,7 @@ test.each([
   ["text", "veil-text", 4.5],
   ["text-body", "veil-text", 4.5],
   ["action", "veil-text", 3],
-  ["text-body", "veil-bar", 3],
+  ["text-body", "veil-bar", 4.5],
 ] as const)("%s through %s stays readable on any picture", (front, name, least) => {
   for (const theme of [0, 1] as const) {
     for (const picture of [0, 255]) {

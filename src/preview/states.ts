@@ -16,6 +16,10 @@ export interface State {
   startup?: StartupState;
   /** Windows refuses to change it: every try answers this. */
   startupRefused?: string;
+  /** "Actualiser" is refused: every try answers this. */
+  refreshRefused?: string;
+  /** What "Actualiser" finds in each store afterwards. */
+  refreshed?: Overview["sources"];
   /** The nickname cannot be saved: every try answers this. */
   nicknameRefused?: string;
   /** The buttons of "Tes données" to press on the way, and what each answers. */
@@ -346,6 +350,16 @@ export const STATES: Record<string, State> = {
   ),
   welcome60: newcomer("Premier lancement, 60 jeux", found60.overview, "games", found60.drawn),
   inactive: newcomer("Suivi non activé", known, null),
+  refreshRefused: {
+    ...usualState("Actualisation refusée", calm(usual)),
+    refreshRefused: "La recherche des jeux n’a pas pu être lancée.",
+  },
+  refreshUnreadable: {
+    ...usualState("Actualisation, Steam illisible", calm(usual)),
+    refreshed: calm(usual).sources.map((source) =>
+      source.source === "steam" ? { ...source, state: "unreadable" } : source,
+    ),
+  },
   startupRefused: {
     ...usualState("Démarrage refusé", calm(usual)),
     startupRefused:

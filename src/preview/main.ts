@@ -300,10 +300,15 @@ mockIPC(
         change(sent["game"], { state: "ready" });
         return;
       case "refresh_games":
+        if (state.refreshRefused) throw state.refreshRefused;
         overview = { ...overview, detecting: true };
         changed();
         setTimeout(() => {
-          overview = { ...overview, detecting: false };
+          overview = {
+            ...overview,
+            detecting: false,
+            sources: state.refreshed ?? overview.sources,
+          };
           changed();
         }, 1500);
         return;

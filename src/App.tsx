@@ -12,7 +12,8 @@ import { GamePage } from "./game/GamePage";
 import { cardId } from "./games/GameCard";
 import { Games } from "./games/Games";
 import { FIRST_VIEW, type View } from "./games/list";
-import { Overview } from "./overview/Overview";
+import { Overview, type Figures } from "./overview/Overview";
+import { rankId } from "./overview/Ranking";
 import { UNFINISHED } from "./settings/dataText";
 import { Settings } from "./settings/Settings";
 import { Unfinished } from "./settings/Unfinished";
@@ -22,6 +23,7 @@ import { TrackingCard } from "./shell/TrackingCard";
 import { WindowBar } from "./shell/WindowBar";
 import { followSession, followTimer, openSession } from "./timer";
 import { same } from "./ui/same";
+import { useRefresh } from "./ui/useRefresh";
 
 interface Visit {
   screen: Screen;
@@ -31,6 +33,8 @@ interface Visit {
   focus?: string;
   /** Where the screen was left. */
   scroll?: number;
+  /** Set on the page of a game opened from Aperçu: where Aperçu was left. */
+  fromOverview?: number;
 }
 
 export function App() {
@@ -43,6 +47,9 @@ export function App() {
   const content = useRef<HTMLElement>(null);
   /** Of Jeux, when a game page was opened. */
   const left = useRef(0);
+  /** The last figures of Aperçu: coming back to it draws the page at once. */
+  const figures = useRef<Figures>(undefined);
+  const refresh = useRefresh();
 
   useEffect(() => {
     const refresh = () => {
@@ -69,6 +76,8 @@ export function App() {
   }, []);
 
   useLayoutEffect(() => {
+    // Aperçu puts itself back: its figures may not be there yet.
+    if (visit.screen === "overview") return;
     if (visit.scroll !== undefined) content.current?.scrollTo(0, visit.scroll);
     if (visit.focus) {
       document.getElementById(visit.focus)?.focus({ preventScroll: true });
@@ -90,17 +99,40 @@ export function App() {
     ? undefined
     : overview?.games.find(({ id }) => id === visit.game);
 
+  /** Other data, or none: what was chosen or kept for the old one goes. */
+  const startOver = () => {
+    figures.current = undefined;
+    left.current = 0;
+    setPeriod({ kind: "week" });
+    setView(FIRST_VIEW);
+  };
+  const erased = () => {
+    startOver();
+    setVisit({ screen: "overview" });
+  };
+
   const openGames = () => setVisit({ screen: "games", focus: "title" });
   const openGame = useCallback((id: number) => {
     left.current = content.current?.scrollTop ?? 0;
     setVisit({ screen: "games", game: id, focus: "back" });
   }, []);
-  const back = () =>
+  const openFromOverview = (id: number) =>
     setVisit({
       screen: "games",
-      scroll: left.current,
-      ...(visit.game !== undefined && { focus: cardId(visit.game) }),
+      game: id,
+      focus: "back",
+      fromOverview: content.current?.scrollTop ?? 0,
     });
+  const back = () =>
+    setVisit(
+      visit.fromOverview !== undefined && visit.game !== undefined
+        ? { screen: "overview", scroll: visit.fromOverview, focus: rankId(visit.game) }
+        : {
+            screen: "games",
+            scroll: left.current,
+            ...(visit.game !== undefined && { focus: cardId(visit.game) }),
+          },
+    );
 
   // Only the first answer says whether this is a first launch.
   if (!overview && !error) {
@@ -111,7 +143,7 @@ export function App() {
     );
   }
   if (error?.includes(UNFINISHED)) {
-    return <Unfinished message={error} onErased={() => setVisit({ screen: "overview" })} />;
+    return <Unfinished message={error} onErased={erased} />;
   }
   if (overview && step) return <FirstLaunch overview={overview} step={step} />;
   return (
@@ -120,7 +152,7 @@ export function App() {
         screen={visit.screen}
         onChange={(screen) =>
           setVisit(
-            screen === "games" && visit.game !== undefined
+            screen === "games" && visit.game !== undefined && visit.fromOverview === undefined
               ? { screen, scroll: left.current }
               : { screen },
           )
@@ -151,6 +183,11 @@ export function App() {
             period={period}
             onPeriod={setPeriod}
             onGames={openGames}
+            onOpen={openFromOverview}
+            figures={figures}
+            back={
+              visit.focus ? { scroll: visit.scroll ?? 0, focus: visit.focus } : undefined
+            }
             onAddGame={() => {
               openGames();
               setAdding(true);
@@ -161,10 +198,16 @@ export function App() {
             overview={overview}
             error={error}
             naming={visit.focus === "nickname"}
-            onErased={() => setVisit({ screen: "overview" })}
+            onRestored={startOver}
+            onErased={erased}
           />
         ) : game && overview ? (
-          <GamePage game={game} overview={overview} onBack={back} />
+          <GamePage
+            game={game}
+            overview={overview}
+            from={visit.fromOverview === undefined ? "Jeux" : "Aperçu"}
+            onBack={back}
+          />
         ) : (
           <Games
             overview={overview}
@@ -174,6 +217,7 @@ export function App() {
             adding={adding}
             onAdding={setAdding}
             onOpen={openGame}
+            refresh={refresh}
           />
         )}
       </main>
