@@ -97,6 +97,12 @@ const isolated = [
   at("2026-12-26", C, 320),
 ];
 const pair = [at("2026-12-08", A, 134), at("2026-12-19", B, 95)];
+/** Three days far apart in colour, the last one starting beside the second. */
+const sunday = (minutes: number) => [
+  at("2026-12-07", A, 120),
+  at("2026-12-12", B, 60),
+  at("2026-12-13", C, minutes),
+];
 const renamed = (names: string[]) =>
   week.map((one) => ({ ...one, game: names[[A, B, C].indexOf(one.game)] ?? one.game }));
 
@@ -168,6 +174,10 @@ export const CARDS: Record<string, CardCase> = {
   third1: card("Une seconde un troisième jour", DECEMBER, [...pair, at("2026-12-27", B, 1 / 60)]),
   third60: card("Une minute un troisième jour", DECEMBER, [...pair, at("2026-12-27", B, 1)]),
   third600: card("Dix minutes un troisième jour", DECEMBER, [...pair, at("2026-12-27", B, 10)]),
+  sunday0: card("Avant un dimanche", WEEK, sunday(0)),
+  sunday60: card("Une minute un dimanche", WEEK, sunday(1)),
+  sunday150: card("Deux minutes trente un dimanche", WEEK, sunday(2.5)),
+  sunday600: card("Dix minutes un dimanche", WEEK, sunday(10)),
   extreme: card("Quatre jours autour de deux mois", YEAR, [
     at("2026-03-28", A, 360),
     at("2026-03-29", B, 360),

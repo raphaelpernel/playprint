@@ -27,8 +27,10 @@ and the product brief, sections 4, 6, 8 and 10. The mockup wins where they diffe
    are rounded down; those that lost one half or more may gain one point, the greatest
    loss first, equal times together or not at all, while the shares and the real weight
    of the games under 1 %, rounded up, stay at 100 or less. An exact share never changes.
-   "Et N autres jeux" is what the top three leave, as displayed: it can be up to a point
-   and a half from its real weight, and so differ from the only game it stands for.
+   "Et N autres jeux" is what the top three leave, as displayed, so it takes what each
+   of them lost or gained: it can be almost three points above its real weight (six equal
+   games give 52 for 50), or a point and a half under it, and so differ from the only
+   game it stands for.
 2. **Lines.** 19 lines a zone. Four colours share them: each of the top three, and the
    rest in the neutral one. **The guarantee of one line is for a colour, not for a game:
    proportion comes first.** Each colour with hours keeps a line; every other line goes
@@ -55,6 +57,8 @@ and the product brief, sections 4, 6, 8 and 10. The mockup wins where they diffe
    A session that starts never makes the drawing jump: the size, the colour and all they
    change around come from nothing in five minutes (or 30 % of the most played zone when
    the whole period is shorter).
+   At its middle, the colour and the lit game of a zone are its own too, at any stage of
+   its presence: its neighbours only weigh between two middles.
 9. **No star.** 31 narrow days at full height would be spikes. When a side would climb
    more than the width of a zone, the whole drawing gets flatter by one factor, so the
    order of the days is kept.

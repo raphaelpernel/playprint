@@ -5,7 +5,7 @@ import type { CardColours, CardTheme } from "./colours";
 import { drawCard, EMPREINTE, HEIGHT, WIDTH } from "./drawCard";
 import { drawEmpreinte } from "./empreinte";
 import type { ShareFigures } from "./figures";
-import { flowAt, growth, LINES, prepare, shownOf } from "./shape";
+import { flowAt, growth, LINES, prepare, shownOf, type Print } from "./shape";
 
 /** Every case of the preview that has a card. */
 const CASES = Object.entries(CARDS).filter(([, { figures }]) => !figures.empty);
@@ -462,6 +462,69 @@ test.each(STARTS)("%s: order and ties hold from the first second, ten minutes ar
   expect((swells[3]?.swell ?? 0) - (swells[3]?.rest ?? 0)).toBeGreaterThan(0.25);
 });
 
+/** Where the middle of a zone shows two colours, or another one than if the whole
+ *  period was that zone: its colour and its light are its own. */
+function seams(print: Print, zones: number[], more: Partial<Parameters<typeof drawEmpreinte>[2]>) {
+  const paint = (of: Print) => {
+    const { ctx, stops } = recorder();
+    drawEmpreinte(ctx, of, { ...placed, ...more });
+    return stops;
+  };
+  const drawn = paint(print);
+  return zones.flatMap((zone) => {
+    const all = <T,>(values: T[]) => values.map(() => values[zone] ?? never());
+    const alone = paint({ ...print, there: all(print.there), lines: all(print.lines) });
+    const middle = (zone + 0.5) / print.zones;
+    return drawn.flatMap((stops, line) => {
+      const here = stops.filter(([clock]) => Math.abs(clock - middle) < 1e-9);
+      // Where a colour does not change, only its two ends are said.
+      const after = stops.findIndex(([clock]) => clock > middle);
+      const said = here.length ? here : stops.slice(after - 1, after + 1);
+      const own = alone[line]?.[0]?.[1] ?? never();
+      // The colour to the letter, how opaque it is to the last rounding.
+      const [tone, alpha] = [own.replace(/[\d.]+\)$/, ""), Number(/([\d.]+)\)$/.exec(own)?.[1])];
+      const close = (colour: string) =>
+        colour.startsWith(tone) && Math.abs(Number(/([\d.]+)\)$/.exec(colour)?.[1]) - alpha) < 0.0015;
+      return said.every(([, colour]) => colour === said[0]?.[1] && close(colour))
+        ? []
+        : [`zone ${zone}, line ${line}: ${said.map(([, colour]) => colour).join(" then ")}, not ${own}`];
+    });
+  });
+}
+
+test.each(["sunday0", "sunday60", "sunday150", "sunday600"])("%s: no seam at the middle of a day", (name) => {
+  const { figures } = CARDS[name] ?? never();
+  const print = prepare(figures);
+  for (const theme of ["light", "dark"] as const) {
+    const colours = coloursOf(theme);
+    for (const game of [-1, 0, 1, 2]) {
+      const focus = game < 0 ? {} : { focus: { game, strength: 0.7 } };
+      expect(seams(print, [0, 1, 2, 3, 4, 5, 6], { colours, ...focus })).toEqual([]);
+    }
+  }
+});
+
+test.each([7, 12, 28, 29, 30, 31])("invented periods of %i zones: no seam at the middle of a zone", (zones) => {
+  const themes = [coloursOf("light"), coloursOf("dark")];
+  const met = new Set<string>();
+  HISTORIES.filter((figures) => figures.zones.length === zones).forEach((figures, index) => {
+    // One zone at each stage of its first minutes, wherever it is.
+    const zone = (index * 5) % zones;
+    const hours = figures.zones.map(({ totalMs }) => totalMs / 3_600_000);
+    hours[zone] = [0, SECOND, MINUTE, 2.5 * MINUTE, 4 * MINUTE, 10 * MINUTE][index % 6] ?? 0;
+    const print = prepare(hoursOf(hours, figures.texture.map((ms) => ms / 3_600_000)));
+    const presence = print.there[zone] ?? 0;
+    met.add(presence === 0 ? "none" : presence < 1 ? "partial" : "full");
+    const near = [(zone + zones - 1) % zones, zone, (zone + 1) % zones];
+    for (const colours of themes) {
+      for (const more of [{}, { focus: { game: index % 5, strength: 1 } }]) {
+        expect(seams(print, near, { colours, ...more }), `period ${index}`).toEqual([]);
+      }
+    }
+  });
+  expect(met.size).toBe(3);
+});
+
 test("isolated days are hills, not the points of a star", () => {
   for (const zones of [28, 31]) {
     const { ctx, lines } = recorder();
@@ -560,7 +623,7 @@ test("one game lights its own zones only", () => {
 
 test("almost nothing played gives the strengthened drawing", () => {
   const strong = CASES.filter(([, { figures }]) => prepare(figures).strong === 1).map(([name]) => name);
-  expect(strong).toEqual(["zone", "two", "twoMonth", "twoWeek", "seconds"]);
+  expect(strong).toEqual(["zone", "two", "sunday0", "twoMonth", "twoWeek", "seconds"]);
 });
 
 function never(): never {

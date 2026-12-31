@@ -202,17 +202,21 @@ function sectorsOf(
     const before = known?.colours === colours ? known.sectors[index] : undefined;
     if (before?.from === from && before.to === to) return before;
     const [first, last] = [index === 0 ? half : 0, index === zones ? half : half * 2];
-    // Beside an empty zone there is one colour, which fades out: a zone that is hardly
-    // there hardly changes it.
+    // At both ends, the colour is that of the zone there and of no other: two sectors
+    // meet without a seam. Between them, each zone weighs as much as it is present:
+    // beside an empty one there is one colour, which fades out, and a zone that is
+    // hardly there hardly changes it.
     const equal = Math.min(from, to) / (Math.max(from, to) || 1);
-    const alone = from >= to ? 0 : 1;
     const steps = Array.from({ length: last - first + 1 }, (_, at) => {
       const part = (first + at) / (half * 2);
       const there = eased(part);
+      const presence = from * (1 - there) + to * there;
+      const usual = eased(clamp((part - (1 - turning) / 2) / turning));
+      const weighed = presence > 0 ? (to * there) / presence : usual;
       return {
         clock: clamp((index - 0.5 + part) / zones),
-        turn: alone + (eased(clamp((part - (1 - turning) / 2) / turning)) - alone) * equal,
-        presence: from * (1 - there) + to * there,
+        turn: usual * equal + weighed * (1 - equal),
+        presence,
       };
     });
     const toneOf = (at: number, line: number) => games[lines[at]?.[line]?.colour ?? TOP] ?? quiet;
