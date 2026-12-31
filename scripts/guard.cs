@@ -2,7 +2,10 @@
 //
 // Windows tells when the last input was, never which one. The validation's own
 // clicks change that time too: they all go through Guard.Do, which notes it.
-// Any other change is a person. The watch runs on a thread of its own, so a
+// Any other change is a person. An input is dated while it is sent: a later date,
+// even during a gesture of ours, is somebody's. Two in the same tick of Windows'
+// clock (16 ms) are one to it: whoever is there is then seen at their next move.
+// The watch runs on a thread of its own, so a
 // script that waits for something never delays it.
 //
 // Written for the C# 5 compiler of Windows PowerShell.
@@ -38,18 +41,16 @@ public static class Guard {
 
   public static string Reason { get { return reason; } }
 
-  // `since` is the last input read before the first look at the PC: someone who
-  // came back during those looks stops everything here, before any interaction.
-  public static void Start(IDesk one, int seconds, uint since) {
+  // The last input when the watch began: how long the PC had been left alone.
+  public static uint Since { get; private set; }
+
+  // Before the first look at the PC.
+  public static void Start(IDesk one, int seconds) {
     lock (gate) {
       desk = one; reason = null; left = 0;
-      ours = since;
+      ours = Since = one.LastInput();
       limit = one.Now() + (uint)seconds * 1000;
-      Look();
-      if (reason != null) desk = null;
     }
-    if (reason != null) Leave(one);
-    Check();
     watch = new Thread(Watch);
     watch.IsBackground = true;
     watch.Priority = ThreadPriority.AboveNormal;
@@ -106,14 +107,29 @@ public static class Guard {
         if (reason == null) {
           uint start = one.Now();
           input();
+          uint end = one.Now();
           // Until Windows has noted it, so that it is not taken for a person.
           for (int i = 0; i < 60 && (int)(one.LastInput() - start) < 0; i++) Thread.Sleep(5);
-          ours = one.LastInput();
+          uint seen = one.LastInput();
+          if ((int)(seen - end) > 0) reason = Someone; else ours = seen;
         }
       }
     }
     if (reason != null && one != null) Leave(one);
     Check();
+  }
+
+  // Starts a program, unless someone is there. The gate is held meanwhile: what
+  // starts just before a stop is known when the stop closes everything.
+  public static object Run(Func<object> start) {
+    lock (gate) {
+      Look();
+      if (reason == null) return start();
+    }
+    IDesk one = desk;
+    if (one != null) Leave(one);
+    Check();
+    return null;
   }
 
   // Every step and every wait of a script asks this. Without a watch, never stops.
@@ -136,7 +152,8 @@ public static class Guard {
 // What moves the mouse and presses, replaced by an invented one in the tests.
 public interface IHand {
   void Move(int x, int y);
-  // A virtual key code; 1 and 2 are the left and right buttons.
+  // 1 and 2 are the left and right buttons. A tap is down and up in one call.
+  void Tap(int what);
   void Press(int what, bool down);
 }
 
@@ -144,21 +161,21 @@ public sealed class RealHand : IHand {
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
-  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
   public void Move(int x, int y) {
     SetCursorPos(x, y);
     // A real move as well: windows follow it, and Windows dates it.
     int l = GetSystemMetrics(76), t = GetSystemMetrics(77), w = GetSystemMetrics(78), h = GetSystemMetrics(79);
     mouse_event(0xC001, (int)(((x - l) * 65536L + 32768) / w), (int)(((y - t) * 65536L + 32768) / h), 0, UIntPtr.Zero);
   }
+  public void Tap(int what) { mouse_event(what == 1 ? 6u : 24u, 0, 0, 0, UIntPtr.Zero); }
   public void Press(int what, bool down) {
-    if (what == 1) mouse_event(down ? 2u : 4u, 0, 0, 0, UIntPtr.Zero);
-    else if (what == 2) mouse_event(down ? 8u : 16u, 0, 0, 0, UIntPtr.Zero);
-    else keybd_event((byte)what, 0, down ? 0u : 2u, UIntPtr.Zero);
+    mouse_event(what == 1 ? (down ? 2u : 4u) : (down ? 8u : 16u), 0, 0, 0, UIntPtr.Zero);
   }
 }
 
-// Everything a validation holds down. A stop releases it, on whichever thread.
+// What a drag holds down, and nothing else does. A stop releases it, on whichever
+// thread. A script that is killed meanwhile cannot: the button then stays down for
+// Windows until the next real click.
 public static class Hand {
   public static IHand One = new RealHand();
   static readonly List<int> held = new List<int>();
@@ -259,20 +276,23 @@ public static class Own {
     } finally { CloseHandle(one); }
   }
 
-  // The programs of this name, which must all be of this pass and at one of these
-  // places; one that ends with a separator is a folder. Anything else stops the
-  // pass, and is left alone.
-  public static int[] Named(string name, string[] places) {
+  // Where the programs of this pass are. One that ends with a separator is a folder.
+  public static string[] Places = new string[0];
+  static bool IsPlaced(string path) {
+    foreach (string place in Places)
+      if (path != null && (place.EndsWith("\\") ? path.StartsWith(place, StringComparison.OrdinalIgnoreCase) : path.Equals(place, StringComparison.OrdinalIgnoreCase))) return true;
+    return false;
+  }
+  // The programs of this name, which must all be of this pass. Anything else stops
+  // it, and is left alone.
+  public static int[] Named(string name) {
     List<int> found = new List<int>();
     foreach (Process one in Process.GetProcessesByName(name)) {
       using (one) {
         string path;
         Whose whose = Is(one.Id, out path);
         if (whose == Whose.Nobody) continue;
-        bool right = false;
-        foreach (string place in places)
-          right |= path != null && (place.EndsWith("\\") ? path.StartsWith(place, StringComparison.OrdinalIgnoreCase) : path.Equals(place, StringComparison.OrdinalIgnoreCase));
-        if (whose != Whose.Ours || !right)
+        if (whose != Whose.Ours || !IsPlaced(path))
           Guard.Halt("a program named " + name + " was not started by this pass, or not from its place. It was left alone.");
         found.Add(one.Id);
       }
@@ -280,15 +300,16 @@ public static class Own {
     return found.ToArray();
   }
 
-  // Before a window is brought to the front or captured. False when it is gone.
-  // Without a pass, the older validations are not concerned.
+  // Before a window is brought to the front, captured or pressed. False when it is
+  // gone. Without a pass, the older validations are not concerned.
   public static bool Holds(IntPtr window) {
     if (job == IntPtr.Zero) return true;
     uint pid; string path;
     if (GetWindowThreadProcessId(window, out pid) == 0) return false;
     Whose whose = Is((int)pid, out path);
-    if (whose == Whose.Other) Guard.Halt("a window does not belong to a program of this pass. It was left alone.");
-    return whose == Whose.Ours;
+    if (whose == Whose.Nobody) return false;
+    if (whose == Whose.Other || !IsPlaced(path)) Guard.Halt("a window does not belong to a program of this pass. It was left alone.");
+    return true;
   }
 
   public static bool IsSetup(string name) {
@@ -319,27 +340,27 @@ public static class Own {
         return true;
       }, IntPtr.Zero);
       foreach (int pid in close) {
-        // The number was read a moment ago: it may be another program's by now.
-        try { string path; using (Process one = Process.GetProcessById(pid)) { IntPtr held = one.Handle; if (Is(pid, out path) == Whose.Ours) one.Kill(); } }
+        try { using (Process one = Process.GetProcessById(pid)) one.Kill(); }
         catch (ArgumentException) { } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
       }
     }
     return spared;
   }
 
-  // Without a key press: someone may be typing. Windows usually gives it back
-  // by itself once our windows are gone.
-  public static bool GiveBack() {
+  // Windows usually gives it back by itself once our windows are gone.
+  public static bool GiveBack() { return !IsWindow(front) || Bring(front); }
+  // Without a key press, which would go to whatever is in front.
+  public static bool Bring(IntPtr window) {
     for (int i = 0; i < 10; i++) {
       IntPtr now = GetForegroundWindow();
-      if (now == front || !IsWindow(front)) return true;
+      if (now == window) return true;
       uint pid, thread = GetWindowThreadProcessId(now, out pid), self = GetCurrentThreadId();
       bool joined = thread != 0 && thread != self && AttachThreadInput(self, thread, true);
-      SetForegroundWindow(front);
+      SetForegroundWindow(window);
       if (joined) AttachThreadInput(self, thread, false);
       Thread.Sleep(30);
     }
-    return GetForegroundWindow() == front;
+    return GetForegroundWindow() == window;
   }
 }
 

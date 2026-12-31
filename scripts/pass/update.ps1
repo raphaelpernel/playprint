@@ -13,7 +13,6 @@ function Get-Ignored($overview) { ($overview.games | Where-Object ignored | ForE
 # As the player does: "Ne pas désinstaller", then the next pages. Leaves the new
 # version open and returns it.
 function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$schema, [int]$games, [long]$ms) {
-  Use-EmptyStores
   Install-Setup $setup
   Check "$version est installée" ((Get-ItemProperty $entry).DisplayVersion -eq $version)
   Copy-Fixture $fixture
@@ -60,7 +59,7 @@ function Test-Update {
 
   $hash = (Get-FileHash "$data\playprint.db").Hash
   Uninstall-App '/S'
-  Check 'Désinstallée : il ne reste que la marque du passage' ("$((Get-ChildItem -LiteralPath $install -Force).Name)" -ceq $markName -and -not (Test-Path $entry) -and -not (Get-Shortcuts))
+  Check 'Désinstallée : programme et raccourcis partis' (-not (Test-Path $install) -and -not (Test-Path $entry) -and -not (Get-Shortcuts))
   Check "Rien n'a été écrit dans la liste de démarrage de Windows" (-not ((Get-TestPlaces).Lists | Where-Object { Test-Entry $_ $name }))
   Check 'Les données restent, intactes' ((Get-FileHash "$data\playprint.db").Hash -eq $hash)
   Reset-Test

@@ -75,7 +75,6 @@ function Test-Window {
   $running = @(Get-TestApps)
   Check 'Un second lancement la ramène, sans second programme' ($shown -and $running.Count -eq 1 -and $running[0].Id -eq $process.Id)
 
-  Invoke-TrayMenu $process.Id 'Quitter' "$Out\fenetre\3-menu.png"
-  Check '« Quitter » arrête Playprint' ($process.WaitForExit(5000)) "icône : $trayText"
+  Close-App $process
   [Win]::PutCursor($mouse.X, $mouse.Y)
 }

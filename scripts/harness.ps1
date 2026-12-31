@@ -24,7 +24,14 @@ $everything = [System.Windows.Automation.Condition]::TrueCondition
 # The test builds that run: during a pass its own only, and any other one stops it.
 function Get-TestApps {
   if (-not [Own]::Active) { return @(Get-Process playprint-test -ErrorAction SilentlyContinue) }
-  @([Own]::Named('playprint-test', @($app, "$((Get-TestPlaces).Target)")) | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+  @([Own]::Named('playprint-test') | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+}
+# Every program and setup starts here: nothing does once someone is there.
+function Start-Own([string]$file, [string[]]$options, [hashtable]$more = @{}) {
+  if ($options) { $more.ArgumentList = $options }
+  $one = [Guard]::Run({ Start-Process $file -PassThru @more })
+  $null = $one.Handle
+  $one
 }
 function Check([string]$what, [bool]$ok, [string]$detail = '') {
   if (-not $ok) { $script:failures++ }
@@ -71,11 +78,10 @@ function Invoke-Page([string]$expression) {
 function Get-Overview { Invoke-Page "window.__TAURI_INTERNALS__.invoke('overview')" }
 # Starts the test build, whose page then answers on $Port.
 function Start-Build([string]$file, [string[]]$options) {
-  [Guard]::Check()
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = Get-WebviewArguments $Port
   $env:PLAYPRINT_TEST_STORES = $script:stores
   try {
-    if ($options) { Start-Process $file $options -PassThru } else { Start-Process $file -PassThru }
+    Start-Own $file $options
   } finally { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null }
 }
 function Start-App {

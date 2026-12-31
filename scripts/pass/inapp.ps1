@@ -25,10 +25,8 @@ function Stop-Server { if ($script:server -and -not $script:server.HasExited) { 
 # What it was asked is in its own file, one line each.
 function Start-Server([string]$how) {
   Stop-Server
-  [Guard]::Check()
   $script:asked = "$Out\$($folders[$current])\serveur-$how.txt"
-  $script:server = Start-Process node "release/try.mjs serve $how" -WorkingDirectory "$PSScriptRoot\..\.." -NoNewWindow -PassThru -RedirectStandardOutput $script:asked -RedirectStandardError "$($script:asked).erreurs"
-  $null = $script:server.Handle
+  $script:server = Start-Own node @("release/try.mjs serve $how") @{ WorkingDirectory = "$PSScriptRoot\..\.."; NoNewWindow = $true; RedirectStandardOutput = $script:asked; RedirectStandardError = "$($script:asked).erreurs" }
   if (-not (Wait-For { "$(Get-Content $script:asked -ErrorAction SilentlyContinue)" -match 'latest\.json: ' } 10)) { throw "The server of the try did not start: $how" }
 }
 function Get-Asked { @(Get-Content $script:asked -ErrorAction SilentlyContinue | Where-Object { $_ -match ' GET /(\S+)$' } | ForEach-Object { $Matches[1] }) }
@@ -63,7 +61,7 @@ function Test-Goes-On($process) {
   @(Get-TestApps).Count -eq 1
 }
 # The setup that the app started from its own temporary folder, and no other.
-function Get-Setups { [Own]::Named($inappSetup, @("$work\temporaire\")) }
+function Get-Setups { [Own]::Named($inappSetup) }
 # Both lists of Windows, where nothing is ever written.
 function Get-StartupLines { ($testPlaces.Lists | ForEach-Object { Test-Entry $_ $name }) -join ' ' }
 # What an update must not change.
@@ -88,7 +86,7 @@ function Test-InappSteps {
   Use-InventedData
   $code = Invoke-Quietly $tryOld @('/S', '/NS', "/D=$install")
   [Own]::Installing = $false
-  if ($code -or -not (Test-Spot $testPlaces)) { throw "9.0.0 is not where it should be: exit code $code" }
+  if ($code -or -not (Test-Path $installed) -or (Get-ItemProperty $entry).UninstallString -cne "`"$install\uninstall.exe`"") { throw "9.0.0 is not where it should be: exit code $code" }
   Check '9.0.0 est installée, dans le dossier de la version de test' ((Get-ItemProperty $entry).DisplayVersion -eq '9.0.0' -and (Get-EntryCount) -eq 1)
 
   # A player with settings of their own. No cover, and nothing asked by itself.
@@ -147,9 +145,7 @@ function Test-InappSteps {
 
   $process = Get-Process -Id $seen.Next
   $null = $process.Handle
-  # Held by its handle now: its number cannot become another program's.
-  if ("$([Own]::Named('playprint-test', @($installed)))" -ne "$($process.Id)") { throw 'The new Playprint is gone, or is not alone.' }
-  Check 'C''est bien celui de ce passage, au même endroit' $true
+  Check 'C''est bien celui de ce passage, au même endroit' ("$([Own]::Named('playprint-test'))" -eq "$($process.Id)" -and $process.Path -eq $installed)
   $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) } 15
   Check 'Sa fenêtre est visible' ([bool]$script:window)
   if (-not $script:window) { throw 'No Playprint window' }

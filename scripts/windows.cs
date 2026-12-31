@@ -60,37 +60,40 @@ public static class Win {
   // The one behind the icons, for the tests: a window that is never ours.
   [DllImport("user32.dll", EntryPoint = "GetShellWindow")] public static extern IntPtr Desktop();
 
-  // Windows lets a process take the foreground right after a key press.
   public static bool Focus(IntPtr w) {
+    Guard.Check();
     if (!Own.Holds(w)) return false;
-    Guard.Do(() => { Hand.Down(0x12); Hand.Up(0x12); });
-    SetForegroundWindow(w); Guard.Rest(150);
+    Own.Bring(w); Guard.Rest(150);
     return GetForegroundWindow() == w;
   }
 
   static void MoveTo(int x, int y) {
     Guard.Do(() => Hand.One.Move(x, y));
   }
-  static void Button(int which, bool down) {
-    Guard.Do(() => { if (down) Hand.Down(which); else Hand.Up(which); });
+  // Right before a button is pressed: what is under the hand must be ours.
+  static void Need(int x, int y) {
+    var p = new Pt(); p.X = x; p.Y = y;
+    if (!Own.Holds(GetAncestor(WindowFromPoint(p), 2))) Guard.Halt("nothing of this pass is under the mouse. Nothing was pressed.");
+  }
+  static void Tap(int x, int y, int which) {
+    Guard.Do(() => { Need(x, y); Hand.One.Tap(which); });
   }
   public static void Click(int x, int y, bool right) {
     MoveTo(x, y); Guard.Rest(250);
-    Button(right ? 2 : 1, true); Guard.Rest(50);
-    Button(right ? 2 : 1, false);
+    Tap(x, y, right ? 2 : 1);
   }
   public static void DoubleClick(int x, int y) {
     // Not taken with the click before.
     MoveTo(x, y); Guard.Rest((int)GetDoubleClickTime() + 100);
-    for (int i = 0; i < 2; i++) { Button(1, true); Guard.Rest(40); Button(1, false); Guard.Rest(60); }
+    Tap(x, y, 1); Guard.Rest(60); Tap(x, y, 1);
   }
   public static void PutCursor(int x, int y) { MoveTo(x, y); }
   public static void Drag(int x, int y, int dx, int dy) {
     MoveTo(x, y); Guard.Rest(250);
-    Button(1, true); Guard.Rest(150);
+    Guard.Do(() => { Need(x, y); Hand.Down(1); }); Guard.Rest(150);
     for (int i = 1; i <= 12; i++) { MoveTo(x + dx * i / 12, y + dy * i / 12); Guard.Rest(25); }
     Guard.Rest(150);
-    Button(1, false); Guard.Rest(300);
+    Guard.Do(() => Hand.Up(1)); Guard.Rest(300);
   }
 
   // What is seen of the window, without its invisible borders.

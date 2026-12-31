@@ -9,14 +9,14 @@ function Check([string]$what, [bool]$ok, [string]$detail = '') {
   if (-not $ok) { $script:failures++ }
   '{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'FAIL' }), $what, $(if ($detail) { " [$detail]" })
 }
-function Test-Stopped([scriptblock]$action) { try { & $action; $false } catch { "$_" -match 'STOPPED' } }
+function Test-Stopped([scriptblock]$action) { try { [void](& $action); $false } catch { "$_" -match 'STOPPED' } }
 $work = New-Item -ItemType Directory "$env:TEMP\playprint-pass-$PID"
 $registry = "HKCU:\Software\playprint-pass-$PID"
 
 try {
   # A person, while the script waits for something long.
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   $desk.PersonIn(300)
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $stopped = Test-Stopped { [Guard]::Rest(20000) }
@@ -31,14 +31,14 @@ try {
 
   # The script waits outside of the guard: the watch does not need it.
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   $desk.PersonIn(100)
   Start-Sleep -Milliseconds 1500
   Check 'It also stops when the script is busy elsewhere' ($desk.Left -eq 1 -and $desk.LeftAfter -lt 1000) "$($desk.LeftAfter) ms"
   [Guard]::Stop()
 
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   for ($i = 0; $i -lt 40; $i++) { [Guard]::Do({ $desk.Input() }); [Guard]::Rest(15) }
   Check 'Its own clicks do not stop it' (-not [Guard]::Reason -and $desk.Sent -eq 40)
   $desk.DelayMs = 120
@@ -52,38 +52,40 @@ try {
   [Guard]::Stop()
 
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 1, $desk.LastInput())
+  [Guard]::Start($desk, 1)
   Check 'It stops when it takes too long' ((Test-Stopped { [Guard]::Rest(5000) }) -and [Guard]::Reason -match 'longer')
   [Guard]::Stop()
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   $desk.Silent = $true
   Check 'It stops when Windows no longer answers' (Test-Stopped { [Guard]::Rest(5000) })
   [Guard]::Stop()
 
-  # Someone who comes back while the PC is being looked at, before the watch.
+  # Two inputs at once: ours, and somebody's during that very gesture.
   $desk = New-Object FakeDesk
-  $first = $desk.LastInput()
-  $desk.Person()
-  Check 'Someone who came back during the first checks is seen' ((Test-Stopped { [Guard]::Start($desk, 60, $first) }) -and $desk.Left -eq 1)
-  Check 'Nothing is clicked then' ((Test-Stopped { [Guard]::Do({ $desk.Input() }) }) -and $desk.Sent -eq 0)
+  [Guard]::Start($desk, 60)
+  Check 'Someone during its own click is seen' ((Test-Stopped { [Guard]::Do({ $desk.Input(); $desk.Person() }); [Guard]::Rest(100) }) -and $desk.Left -eq 1)
   [Guard]::Stop()
-  Check 'The watch cannot start without that first input' ([Guard].GetMethods().Where({ $_.Name -eq 'Start' }).Count -eq 1)
+  # Between the last look and the start of a program.
+  $desk = New-Object FakeDesk
+  [Guard]::Start($desk, 60)
+  $script:started = 0
+  $first = [Guard]::Run({ $script:started++; 'one' })
+  $desk.Person()
+  Check 'Nothing starts once someone is there' ($first -eq 'one' -and (Test-Stopped { [Guard]::Run({ $script:started++ }) }) -and $started -eq 1)
+  [Guard]::Stop()
+  Check 'Not even later' ((Test-Stopped { [Guard]::Run({ $script:started++ }) }) -and $started -eq 1)
   # Something that is not ours: the same stop as for a person.
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   Check 'A stop asked by the pass itself is one for good' ((Test-Stopped { [Guard]::Halt('a stranger.') }) -and [Guard]::Reason -ceq 'a stranger.' -and $desk.Left -eq 1 -and (Test-Stopped { [Guard]::Check() }))
   [Guard]::Stop()
 
   # Whatever is pressed when someone comes is released. No real input: an
   # invented hand notes what would be sent.
   $gestures = [ordered]@{
-    'left click' = @({ [Win]::Click(10, 10, $false) }, 1, 25)
-    'right click' = @({ [Win]::Click(10, 10, $true) }, 1, 25)
-    'second click of a double click' = @({ [Win]::DoubleClick(10, 10) }, 2, 20)
     'start of a drag' = @({ [Win]::Drag(10, 10, 50, 50) }, 1, 60)
     'middle of a drag' = @({ [Win]::Drag(10, 10, 50, 50) }, 1, 300)
-    'key held' = @({ [Guard]::Do({ [Hand]::Down(0x11) }); [Guard]::Rest(500); [Guard]::Do({ [Hand]::Up(0x11) }) }, 1, 100)
   }
   $bad = foreach ($name in $gestures.Keys) {
     $desk = New-Object FakeDesk
@@ -91,22 +93,22 @@ try {
     $hand = New-Object FakeHand $desk
     $hand.At = $gestures[$name][1]; $hand.After = $gestures[$name][2]
     [Hand]::One = $hand
-    [Guard]::Start($desk, 60, $desk.LastInput())
+    [Guard]::Start($desk, 60)
     $stopped = Test-Stopped $gestures[$name][0]
     $limit = [Diagnostics.Stopwatch]::StartNew(); while ($desk.Left -eq 0 -and $limit.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 5 }
     [Guard]::Stop()
     if (-not $stopped -or $hand.Held) { "$name (stopped $stopped, held $($hand.Held))" }
   }
-  Check 'A button or a key held when someone comes is released' (-not $bad) ($bad -join ', ')
+  Check 'A button held when someone comes is released' (-not $bad) ($bad -join ', ')
   # Without anyone, each is released once and nothing is left to release.
   $desk = New-Object FakeDesk
   $hand = New-Object FakeHand $desk
   [Hand]::One = $hand
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   [Win]::Click(10, 10, $true); [Win]::Click(10, 10, $false)
   $sent = $desk.Sent
   [Hand]::Release()
-  Check 'Two clicks: nothing stays held, nothing more is sent' ($hand.Held -eq 0 -and $hand.Presses -eq 2 -and $desk.Sent -eq $sent)
+  Check 'A click is one call: killed at any moment, nothing stays held' ($hand.Held -eq 0 -and $hand.Taps -eq 2 -and $hand.Presses -eq 0 -and $desk.Sent -eq $sent)
   [Guard]::Stop()
 
   # Real processes, without a window. One is there before the pass begins.
@@ -124,35 +126,45 @@ try {
   Copy-Item $ping "$work\essai.exe"
   $start = { param($file) $one = Start-Process $file '-n 60 127.0.0.1' -NoNewWindow -PassThru -RedirectStandardOutput "$work\$([guid]::NewGuid()).txt"; $null = $one.Handle; $one }
   # Which programs of a name are ours.
-  $named = { param($paths) $desk = New-Object FakeDesk; $script:desk = $desk; [Guard]::Start($desk, 60, $desk.LastInput()); try { [Own]::Named($strange, $paths) } finally { [Guard]::Stop() } }
+  $named = { param($places) $desk = New-Object FakeDesk; $script:desk = $desk; [Own]::Places = $places; [Guard]::Start($desk, 60); try { [Own]::Named($strange) } finally { [Guard]::Stop() } }
   Check 'A program that the pass did not start stops it, even at the right place' ((Test-Stopped { & $named @("$work\$strange.exe") }) -and [Guard]::Reason -match $strange -and $desk.Left -eq 1)
   [void][Own]::Close()
   $alive = Get-Process -Id $outsider -ErrorAction SilentlyContinue
   Check 'That program is not touched' ([bool]$alive)
   if ($alive) { $alive | Stop-Process -Force; [void]$alive.WaitForExit(3000) }
   $mine = & $start "$work\ici\$strange.exe"
-  Check 'One of ours is recognised by its number and its path' ("$(& $named @("$work\ici\$strange.exe"))" -eq $mine.Id -and "$(& $named @("$work\ICI\"))" -eq $mine.Id)
+  Check 'One of ours is recognised by the job and its path' ("$(& $named @("$work\ici\$strange.exe"))" -eq $mine.Id -and "$(& $named @("$work\ICI\"))" -eq $mine.Id)
   Check 'One of ours at another place stops the pass' ((Test-Stopped { & $named @("$work\ailleurs\$strange.exe") }) -and [Guard]::Reason -match $strange)
   Check 'A place is a whole one, not the beginning of its name' (Test-Stopped { & $named @("$work\ic") })
   $mine | Stop-Process -Force; [void]$mine.WaitForExit(3000)
   Check 'One that has just ended is nobody' (-not (& $named @("$work\ici\")))
-  # The window of someone else is neither captured nor brought to the front. The
-  # desktop of Windows stands for it: it is only asked whose it is.
+  # The window of someone else is neither captured nor pressed. The desktop of
+  # Windows stands for it. Nothing here could disturb anyone, even if a check were
+  # missing: so bringing to the front is not tried, only read.
   $desk = New-Object FakeDesk; $hand = New-Object FakeHand $desk; [Hand]::One = $hand
   $other = [Win]::Desktop()
-  $bad = foreach ($what in { [Win]::Focus($other) }, { [Win]::Shot($other, "$work\autre.png") }) {
-    [Guard]::Start($desk, 60, $desk.LastInput())
+  $bad = foreach ($what in { [Own]::Holds($other) }, { [Win]::Shot($other, "$work\autre.png") }, { [Win]::Click(10, 10, $false) }, { [Win]::DoubleClick(10, 10) }, { [Win]::Drag(10, 10, 5, 5) }) {
+    [Guard]::Start($desk, 60)
     if (-not (Test-Stopped $what)) { "$what" }
     [Guard]::Stop()
   }
-  Check 'The window of another program is refused' (-not $bad -and $hand.Presses -eq 0 -and -not (Test-Path "$work\autre.png")) ($bad -join ', ')
+  Check 'The window of another program is neither captured nor pressed' (-not $bad -and $hand.Presses + $hand.Taps -eq 0 -and -not (Test-Path "$work\autre.png")) ($bad -join ', ')
+  $focus = [IO.File]::ReadAllText("$PSScriptRoot\..\windows.cs") -split 'public static bool Focus' | Select-Object -Last 1
+  Check 'Nor brought to the front: that is asked first' ($focus.IndexOf('if (!Own.Holds(w)) return false;') -gt 0 -and $focus.IndexOf('if (!Own.Holds(w)) return false;') -lt $focus.IndexOf('Own.Bring(w)'))
+  # A window of the job that is never shown: this script's own.
+  Add-Type -AssemblyName System.Windows.Forms
+  $hidden = New-Object Windows.Forms.NativeWindow
+  $hidden.CreateHandle((New-Object Windows.Forms.CreateParams))
+  $holds = { param($places) [Own]::Places = $places; [Guard]::Start((New-Object FakeDesk), 60); try { [Own]::Holds($hidden.Handle) } finally { [Guard]::Stop() } }
+  Check 'A window of ours is, unless its program is at another place' ((& $holds @((Get-Process -Id $PID).Path)) -eq $true -and (Test-Stopped { & $holds @("$work\") }))
+  $hidden.DestroyHandle()
   $program = & $start "$work\essai.exe"
   $setup = & $start "$work\essai-setup.exe"
   $stranger = [Own]::Pids().Count
   [Own]::Installing = $true
   $desk = New-Object FakeDesk
   $desk.Closes = $true
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   $desk.PersonIn(0)
   $gone = $program.WaitForExit(2000)
   Start-Sleep -Milliseconds 200
@@ -210,12 +222,12 @@ try {
   $source = Get-Content "$PSScriptRoot\..\pass.ps1" -Raw
   function Test-Order([string[]]$steps) { $at = $steps | ForEach-Object { $source.IndexOf($_) }; $at[0] -gt 0 -and ($at -join ' ') -ceq (($at | Sort-Object) -join ' ') }
   Check 'The pass and its cleaning are alone before anything else' (Test-Order '$lock = Enter-Pass', 'if ($Clean) {', '. "$PSScriptRoot\harness.ps1"')
-  Check 'The last input is read before the first look at the PC' (Test-Order '$since = $desk.LastInput()', 'function Get-Obstacles', '$obstacles = @(Get-Obstacles)')
-  Check 'It asks, then watches from that input, then writes' (Test-Order '$obstacles = @(Get-Obstacles)', 'if ($obstacles) {', 'if ($onlyCheck) {', '[Own]::Begin()', '[Guard]::Start($desk, [Math]::Min(2 * $seconds, 720), $since)', 'New-Item -ItemType Directory $Out', '$pass = New-Pass', 'Add-Place $pass $work', 'Clear-TestEnvironment', '$env:TEMP = $env:TMP = "$work', 'Reset-Test; & "Test-$current"')
+  Check 'It watches, then looks, then writes' (Test-Order '[Guard]::Start($desk,', 'function Get-Obstacles', '$obstacles = @(Get-Obstacles)', 'if ($obstacles) {', 'if ($onlyCheck) {', '[Own]::Begin()', 'New-Pass $base', 'Clear-TestEnvironment', '$env:TEMP = $env:TMP =', 'Reset-Test; & "Test-$current"')
+  Check 'The watch ends once the foreground is given back' ((Test-Order '} finally {', '[Own]::GiveBack()', '[Guard]::Stop()', '$settled = Clear-Made') -and $source.IndexOf('[Guard]::Stop()') -eq $source.LastIndexOf('[Guard]::Stop()'))
 
   # The app closes and opens again, as it would be seen.
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60, $desk.LastInput())
+  [Guard]::Start($desk, 60)
   function Watch-Invented($moments) { $script:moment = 0; Watch-Replacement 1 { $moments[[Math]::Min($script:moment++, $moments.Count - 1)] } 1 }
   $look = { param($apps, [bool]$setup) @{ Apps = @($apps); Setup = $setup } }
   $seen = Watch-Invented @((& $look 1), (& $look 1 $true), (& $look @() $true), (& $look 2 $true))
@@ -246,7 +258,7 @@ try {
   $functions = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) } | ForEach-Object Name
   $commands = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) } | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique
   $unknown = $commands | Where-Object { $_ -notin $functions -and -not (Get-Command $_ -ErrorAction SilentlyContinue) }
-  Check 'Every command of the pass exists' (-not $unknown -and -not ('inapp', 'update', 'screens', 'counting', 'window', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
+  Check 'Every command of the pass exists' (-not $unknown -and -not ('inapp', 'covers', 'update', 'screens', 'counting', 'window', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
   $asked = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.MemberExpressionAst] -and $args[0].Static }, $true) } |
     Where-Object { "$($_.Expression)" -in '[Win]', '[Own]', '[Guard]' } | ForEach-Object { "$($_.Expression)$($_.Member)" } | Sort-Object -Unique
   $unknown = $asked | Where-Object { $type, $member = $_ -split '(?<=\])'; -not ($type.Trim('[]') -as [type]).GetMember($member, 'Public,Static') }
@@ -286,10 +298,20 @@ try {
     }
     foreach ($one in $tree.FindAll({ $args[0] -is [Management.Automation.Language.FileRedirectionAst] }, $true)) { $writes += "$one" }
   }
-  Check '-Check cannot reach anything that writes, starts or stops' ($reached.Contains('Get-SpotRefusal') -and $reached.Contains('Get-InappObstacles') -and $reached.Contains('Get-Refusals') -and -not $writes) ($writes -join ' / ')
+  Check '-Check cannot reach anything that writes, starts or stops' ($reached.Contains('Get-Taken') -and $reached.Contains('Get-Damaged') -and $reached.Contains('Get-InappObstacles') -and $reached.Contains('Get-Refusals') -and -not $writes) ($writes -join ' / ')
+  $both = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match '^if \(\$Check -and \$Clean\)' }
+  $alone = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match 'Enter-Pass$|^\. ' } | Select-Object -First 1
+  $refused = try { & { $Check = $Clean = $true; & ([scriptblock]::Create("$($statements[$both])")) }; $false } catch { "$_" -match 'one of them' }
+  Check '-Check with -Clean is refused before anything' ($refused -and $both -lt $alone)
+  # Every start goes through the guard. The rehearsal has no window and no guard.
+  $starts = $trees | Where-Object { $_.Extent.File -notmatch 'rehearse' } | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Start-Process' }, $true) }
+  Check 'Every program starts through the guard' (@($starts).Count -eq 1 -and "$($bodies['Start-Own'])".Contains("[Guard]::Run({ $starts })")) ($starts -join ' / ')
+  $default = "$(($entry.ParamBlock.Parameters | Where-Object { "$($_.Name)" -eq '$Block' }).DefaultValue)"
+  $online = $pass | Select-String 'PLAYPRINT_TEST_DOWNLOADS|https:|Invoke-WebRequest' | Where-Object Path -notmatch '\\(covers|rehearse)\.ps1$'
+  Check 'Nothing of the default pass uses the Internet' ($default -match 'update' -and $default -notmatch 'covers' -and -not $online) ($online -join ' / ')
   # The startup list of Windows is read, and nothing asks the app to write it. The
   # rehearsal only knows the preview page.
-  $startup = $scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and $_.Name -ne 'rehearse.ps1' -and ($_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') } | Select-String "#startup|set_startup|openWithWindows: true|New-ItemProperty|Set-ItemProperty"
+  $startup = $scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and $_.Name -ne 'rehearse.ps1' -and ($_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') } | Select-String '#startup|set_startup|openWithWindows: true|New-ItemProperty(?! -LiteralPath \$place \$markName )|Set-ItemProperty'
   Check 'No block writes a startup entry' (-not $startup) ($startup -join ' / ')
   # A program is looked for by its name only to be refused, or through the job.
   $byName = $scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and ($_.Name -in 'pass.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') } | Select-String 'Get-Process' | Where-Object Line -notmatch 'Get-Process -Id|est déjà ouverte|est ouverte\. Ferme-la|function Get-PlayerProcesses'
