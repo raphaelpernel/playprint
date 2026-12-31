@@ -2,6 +2,7 @@
 //! folder is copied as it is on the disk, and the copy is opened like at the
 //! next start.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +19,8 @@ use crate::detection::{Detection, once_free};
 use crate::engine::Change;
 use crate::observe::{Clock, Foreground, Moment, Observer, ProcessId};
 use crate::sources::place::tests::junction;
-use crate::store::{Step as LaunchStep, Store, Theme};
+use crate::stats::Period;
+use crate::store::{CardChoice, Step as LaunchStep, Store, Theme};
 use crate::tracker::Status;
 
 const NOW: i64 = 1_800_000_000_000;
@@ -121,6 +123,13 @@ impl Bench {
             tracker.set_nickname("Zoé").unwrap();
             tracker.set_theme(Theme::Dark).unwrap();
             tracker.set_ignored(two, true).unwrap();
+            tracker.set_hidden_games(&[two].into()).unwrap();
+            let choice = CardChoice {
+                covers: false,
+                with_nickname: true,
+                nickname: Some("Zo".into()),
+            };
+            tracker.set_card_choice(choice).unwrap();
         });
         bench.draw(one, 30);
         bench
@@ -237,7 +246,7 @@ fn rows(database: &Path) -> String {
         Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mut all = String::new();
     for query in [
-        "SELECT concat_ws('|', id, name, path, created_utc_ms, ignored, confirmed) FROM games",
+        "SELECT concat_ws('|', id, name, path, created_utc_ms, ignored, confirmed, hidden) FROM games",
         "SELECT concat_ws('|', path_key, game_id) FROM rules",
         "SELECT concat_ws('|', source, source_id, game_id, folder, folder_key, file, known)
          FROM titles",
@@ -563,13 +572,14 @@ fn a_well_formed_file_with_a_wrong_content_is_refused() {
          INSERT INTO segments (session_id, start_utc_ms, end_utc_ms, duration_ms)
          SELECT 3, i, i + 31622400000, 31622400000 FROM n",
         "PRAGMA foreign_keys = OFF; UPDATE sessions SET game_id = 77",
-        "PRAGMA foreign_keys = OFF; INSERT INTO games VALUES (-1, 'x', '', 0, 0, 0)",
-        "INSERT INTO games VALUES (5000000000, 'x', '', 0, 0, 0)",
+        "PRAGMA foreign_keys = OFF; INSERT INTO games VALUES (-1, 'x', '', 0, 0, 0, 0)",
+        "INSERT INTO games VALUES (5000000000, 'x', '', 0, 0, 0, 0)",
         "PRAGMA ignore_check_constraints = ON; UPDATE games SET ignored = 7",
         "UPDATE sqlite_sequence SET seq = 9223372036854775807",
         "UPDATE sqlite_sequence SET seq = 'x'",
         "UPDATE games SET name = CAST(x'ff' AS TEXT)",
         "INSERT OR REPLACE INTO preferences VALUES ('nickname', 'a name of more than thirty letters')",
+        "INSERT OR REPLACE INTO preferences VALUES ('card_nickname', 'a name of more than thirty letters')",
         &format!("UPDATE games SET name = '{name}'"),
     ] {
         let error = inspect(&forged(&bench, |db| db.execute_batch(change).unwrap()));
@@ -714,6 +724,66 @@ fn the_pictures_of_the_player_are_the_same_bytes_after_any_number_of_backups() {
         bench.restore(&file).unwrap();
         assert!(pictures() == first, "cycle {cycle}");
     }
+}
+
+#[test]
+fn hundreds_of_hidden_games_are_still_a_good_backup() {
+    let bench = Bench::new();
+    let games: BTreeSet<_> = (0..400).map(|n| bench.add(&format!("Jeu {n}"))).collect();
+    bench.with(|tracker| tracker.set_hidden_games(&games).unwrap());
+    let source = bench.save("mine.playprint");
+    bench.with(|tracker| {
+        tracker.set_hidden_games(&BTreeSet::new()).unwrap();
+        tracker.open_card(Period::Week, &Utc).unwrap();
+    });
+    bench.restore(&source).unwrap();
+    bench.with(|tracker| {
+        let figures = tracker.share_figures(Period::Week, &games, &Utc);
+        assert!(figures.unwrap().is_none(), "the reading was of other data");
+        let opened = tracker.open_card(Period::Week, &Utc).unwrap();
+        assert_eq!(opened.hidden, games);
+    });
+}
+
+/// Beside the target, nothing is left but what was there.
+#[test]
+fn an_image_is_saved_whole_or_not_at_all() {
+    let bench = Bench::new();
+    let folder = bench.elsewhere("pictures");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join("Playprint décembre 2026.png");
+    let names = || folder.read_dir().unwrap().count();
+    let save = |bytes: &[u8], wanted: bool| bench.vault.save_image(&target, bytes, || wanted);
+
+    assert!(save(b"first", true).unwrap());
+    assert_eq!(fs::read(&target).unwrap(), b"first");
+    // A choice changed while it was written.
+    assert!(!save(b"second", false).unwrap());
+    assert_eq!((fs::read(&target).unwrap(), names()), (b"first".into(), 1));
+    assert!(save(b"third", true).unwrap());
+    assert_eq!((fs::read(&target).unwrap(), names()), (b"third".into(), 1));
+
+    // Windows refuses to replace a file that must not change.
+    let lock = |locked: bool| {
+        let mut rights = target.metadata().unwrap().permissions();
+        rights.set_readonly(locked);
+        fs::set_permissions(&target, rights).unwrap();
+    };
+    lock(true);
+    let refused = save(b"fourth", true);
+    lock(false);
+    if cfg!(windows) {
+        assert!(refused.unwrap_err().to_string().contains("refuse"));
+        assert_eq!((fs::read(&target).unwrap(), names()), (b"third".into(), 1));
+    }
+
+    let gone = bench.elsewhere("nowhere").join("a.png");
+    let missing = bench.vault.save_image(&gone, b"x", || true).unwrap_err();
+    assert_eq!(missing.to_string(), "Ce dossier est introuvable.");
+    let own = bench.data().join("a.png");
+    let refused = bench.vault.save_image(&own, b"x", || true);
+    assert!(matches!(refused, Err(VaultError::OwnFolder)));
+    assert!(!own.exists());
 }
 
 #[test]

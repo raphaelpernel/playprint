@@ -1,7 +1,7 @@
 //! What the Rewind and the shared card say about one period. The hidden games
 //! leave before anything is added up, then the totals are those of Aperçu.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{Datelike, Days, Months, NaiveDate, TimeZone};
 use serde::Serialize;
@@ -9,11 +9,35 @@ use serde::Serialize;
 use crate::engine::GameId;
 use crate::report::{Report, SessionRecord, report_between};
 use crate::stats::{Others, Period, Unit, bar_of, days_of, period_stats, ranking, shares};
+use crate::store::CardChoice;
 
 /// Parts of a month in `texture`.
 const QUARTERS: usize = 4;
 /// Below, a busiest day or a longest session says nothing.
 const ENOUGH: usize = 3;
+
+/// What a card is made from, read once: nothing moves while the player chooses
+/// what to show, neither a running session nor the day at midnight.
+pub(crate) struct Reading {
+    pub sessions: Vec<SessionRecord>,
+    pub names: HashMap<GameId, String>,
+    pub today: NaiveDate,
+}
+
+/// What the share screen opens on.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCard {
+    /// The figures stop here until the card is opened again.
+    pub taken_utc_ms: i64,
+    /// Of every period, as `Overview::total_ms`: another one means newer time.
+    pub total_ms: u64,
+    /// Every game of the period, hidden or not, to choose from. Never drawn.
+    pub games: Vec<RankedGame>,
+    /// Those of other periods too.
+    pub hidden: BTreeSet<GameId>,
+    pub choice: CardChoice,
+}
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

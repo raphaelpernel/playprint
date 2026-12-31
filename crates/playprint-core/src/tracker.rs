@@ -1,6 +1,6 @@
 //! Joins observation, engine and store. Runs without any window.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,9 +15,12 @@ use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, local_day, report};
 use crate::rules::{Decision, Rules, decide};
+use crate::share::{OpenCard, Reading, ShareFigures, share_figures};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
 use crate::stats::{Period, PeriodStats, period_stats};
-use crate::store::{Added, FoundTitle, Game, GamesChoice, Step, Store, StoreError, Theme};
+use crate::store::{
+    Added, CardChoice, FoundTitle, Game, GamesChoice, Step, Store, StoreError, Theme,
+};
 
 const RECENT_SESSIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 80;
@@ -216,6 +219,8 @@ pub struct Tracker {
     held: bool,
     /// Changes when the data is no longer the same.
     generation: u64,
+    /// Of the shared card the player is choosing.
+    card: Option<Reading>,
 }
 
 /// Never the same twice while the app runs.
@@ -258,6 +263,7 @@ impl Tracker {
             stopped: false,
             held: false,
             generation: next_generation(),
+            card: None,
         };
         tracker.load_games()?;
         Ok(tracker)
@@ -341,6 +347,7 @@ impl Tracker {
         self.hints.clear();
         (self.denied, self.denied_utc_ms) = (false, None);
         self.generation = next_generation();
+        self.card = None;
         // The one that may be running is for the earlier data.
         self.detecting = false;
         Ok(())
@@ -759,6 +766,76 @@ impl Tracker {
         ))
     }
 
+    /// Reads what the shared card is made from, up to now. It stays as it is until
+    /// the next call, or until other data comes.
+    pub fn open_card<Tz: TimeZone>(
+        &mut self,
+        period: Period,
+        timezone: &Tz,
+    ) -> Result<OpenCard, StoreError> {
+        let mut sessions = self.store.sessions()?;
+        self.include_unsaved_time(&mut sessions);
+        let total_ms = report(&sessions, timezone).total_ms;
+        let reading = Reading {
+            sessions,
+            names: self.names.clone(),
+            today: self.today(timezone),
+        };
+        let nothing = BTreeSet::new();
+        let games = self.figures_of(&reading, period, &nothing, timezone)?.games;
+        self.card = Some(reading);
+        Ok(OpenCard {
+            taken_utc_ms: self.clock.now().utc_ms,
+            total_ms,
+            games,
+            hidden: self.store.hidden_games()?,
+            choice: self.store.card_choice()?,
+        })
+    }
+
+    /// The figures of the card without the hidden games, from the last reading.
+    /// `None` when there is none: other data came meanwhile.
+    pub fn share_figures<Tz: TimeZone>(
+        &self,
+        period: Period,
+        hidden: &BTreeSet<GameId>,
+        timezone: &Tz,
+    ) -> Result<Option<ShareFigures>, StoreError> {
+        let figures = |reading| self.figures_of(reading, period, hidden, timezone);
+        self.card.as_ref().map(figures).transpose()
+    }
+
+    fn figures_of<Tz: TimeZone>(
+        &self,
+        reading: &Reading,
+        period: Period,
+        hidden: &BTreeSet<GameId>,
+        timezone: &Tz,
+    ) -> Result<ShareFigures, StoreError> {
+        let since = self.store.tracking_since_without(hidden)?;
+        Ok(share_figures(
+            &reading.sessions,
+            hidden,
+            period,
+            reading.today,
+            since.map(|first| local_day(first, timezone)),
+            timezone,
+            |game| reading.names.get(&game).cloned().unwrap_or_default(),
+        ))
+    }
+
+    /// For every later card: `hidden` is all of them.
+    pub fn set_hidden_games(&mut self, hidden: &BTreeSet<GameId>) -> Result<(), StoreError> {
+        self.store.set_hidden_games(hidden)
+    }
+
+    pub fn set_card_choice(&mut self, mut choice: CardChoice) -> Result<(), GameError> {
+        if let Some(name) = choice.nickname {
+            choice.nickname = Some(checked_nickname(&name)?.unwrap_or_default());
+        }
+        Ok(self.store.set_card_choice(&choice)?)
+    }
+
     fn today<Tz: TimeZone>(&self, timezone: &Tz) -> NaiveDate {
         local_day(self.clock.now().utc_ms, timezone)
     }
@@ -1135,6 +1212,108 @@ mod tests {
             Box::new(computer.clone()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_card_stays_as_it_was_read_until_it_is_opened_again() {
+        let mut bench = Bench::new();
+        let (one, two) = (bench.exe("one.exe"), bench.exe("two.exe"));
+        let first = bench.add("Lune Rousse", &one);
+        bench.show(Some(&one), 100);
+        bench.show(None, 200);
+        let second = bench.add("Vieux Donjon", &two);
+        bench.show(Some(&two), 60);
+
+        let nothing = BTreeSet::new();
+        assert!(
+            bench
+                .tracker
+                .share_figures(Period::Week, &nothing, &Utc)
+                .unwrap()
+                .is_none()
+        );
+        let opened = bench.tracker.open_card(Period::Week, &Utc).unwrap();
+        let read = |bench: &Bench, hidden: &[GameId]| {
+            let hidden = hidden.iter().copied().collect();
+            let figures = bench.tracker.share_figures(Period::Week, &hidden, &Utc);
+            figures.unwrap().unwrap()
+        };
+        let before = read(&bench, &[]);
+        assert_eq!(before.total_ms, opened.total_ms);
+        assert_eq!(before.games, opened.games);
+
+        // The session goes on, the week too, and the game gets another name.
+        bench.show(Some(&two), 60);
+        bench.sleep(9 * 24 * 3_600);
+        bench.tracker.rename(second, "Autre nom").unwrap();
+        assert_eq!(read(&bench, &[]), before);
+        let alone = read(&bench, &[second]);
+        assert_eq!(alone.total_ms, before.games[0].duration_ms);
+        assert_eq!(alone.games[0].id, first);
+        assert_eq!((alone.from, alone.to), (before.from, before.to));
+
+        let again = bench.tracker.open_card(Period::Week, &Utc).unwrap();
+        assert!(again.taken_utc_ms > opened.taken_utc_ms);
+        assert!(again.total_ms > opened.total_ms);
+        assert_ne!(read(&bench, &[]).from, before.from);
+    }
+
+    #[test]
+    fn hiding_a_game_only_changes_the_card() {
+        let (mut bench, _) = Bench::playing();
+        let hidden = BTreeSet::from([1, 999]);
+        let seen = |bench: &Bench| {
+            let tracker = &bench.tracker;
+            let overview = tracker.overview(&Utc).unwrap();
+            let history = tracker.history(1, Span::All, 0, 9, &Utc).unwrap();
+            (
+                serde_json::to_string(&overview).unwrap(),
+                serde_json::to_string(&history).unwrap(),
+                tracker.stats(Period::Week, &Utc).unwrap(),
+            )
+        };
+        let before = seen(&bench);
+        bench.tracker.set_hidden_games(&hidden).unwrap();
+        assert_eq!(seen(&bench), before);
+
+        bench.restart();
+        let opened = bench.tracker.open_card(Period::Week, &Utc).unwrap();
+        // The one that does not exist is not kept.
+        assert_eq!(opened.hidden, BTreeSet::from([1]));
+        assert_eq!(opened.games.len(), 1, "it can be shown again");
+        bench.tracker.set_hidden_games(&BTreeSet::new()).unwrap();
+        let opened = bench.tracker.open_card(Period::Week, &Utc).unwrap();
+        assert!(opened.hidden.is_empty());
+    }
+
+    #[test]
+    fn the_choices_of_the_card_are_kept() {
+        let mut bench = Bench::new();
+        let mut kept = |choice: Option<CardChoice>| {
+            if let Some(choice) = choice {
+                bench.tracker.set_card_choice(choice).unwrap();
+            }
+            bench.restart();
+            bench.tracker.open_card(Period::Week, &Utc).unwrap().choice
+        };
+        let choice = |on: bool, nickname: Option<&str>| CardChoice {
+            covers: on,
+            with_nickname: on,
+            nickname: nickname.map(Into::into),
+        };
+        assert_eq!(kept(None), choice(true, None));
+        assert_eq!(
+            kept(Some(choice(false, Some("  Zoé ")))),
+            choice(false, Some("Zoé"))
+        );
+        // Nothing on the card is not the nickname of the settings.
+        assert_eq!(kept(Some(choice(true, Some("  ")))), choice(true, Some("")));
+        assert_eq!(kept(Some(choice(true, None))), choice(true, None));
+        let long = choice(false, Some(&"é".repeat(31)));
+        assert!(matches!(
+            bench.tracker.set_card_choice(long),
+            Err(GameError::LongNickname)
+        ));
     }
 
     #[test]

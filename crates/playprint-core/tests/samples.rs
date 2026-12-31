@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Europe::Paris;
 use playprint_core::engine::{Change, GameId};
+use playprint_core::observe::{Clock, Foreground, Moment, Observer, ProcessId};
 use playprint_core::report::{Report, SessionRecord, report, report_between};
 use playprint_core::share::{ShareFigures, share_figures};
 use playprint_core::stats::{Period, period_stats};
 use playprint_core::store::Store;
+use playprint_core::tracker::Tracker;
 use serde_json::Value;
 
 fn load(json: &str) -> (Value, HashMap<String, GameId>, Vec<SessionRecord>) {
@@ -17,6 +19,12 @@ fn load(json: &str) -> (Value, HashMap<String, GameId>, Vec<SessionRecord>) {
     assert_eq!(sample["timezone"], "Europe/Paris");
     let folder = tempfile::tempdir().unwrap();
     let mut store = Store::open(&folder.path().join("sample.db")).unwrap();
+    let games = fill(&mut store, &sample);
+    let sessions = store.sessions().unwrap();
+    (sample, games, sessions)
+}
+
+fn fill(store: &mut Store, sample: &Value) -> HashMap<String, GameId> {
     let mut games = HashMap::new();
     for (key, name) in sample["games"].as_object().unwrap() {
         let path = format!(r"c:\samples\{key}.exe");
@@ -52,8 +60,72 @@ fn load(json: &str) -> (Value, HashMap<String, GameId>, Vec<SessionRecord>) {
         changes.push(Change::Close);
         store.apply(&changes).unwrap();
     }
-    let sessions = store.sessions().unwrap();
-    (sample, games, sessions)
+    games
+}
+
+/// Sunday evening of the sample week, in front of nothing.
+struct SundayEvening;
+
+impl Clock for SundayEvening {
+    fn now(&self) -> Moment {
+        let now = DateTime::parse_from_rfc3339("2026-12-13T23:30:00+01:00").unwrap();
+        Moment {
+            mono_ms: 0,
+            utc_ms: now.timestamp_millis(),
+        }
+    }
+}
+
+impl Observer for SundayEvening {
+    fn foreground(&mut self) -> Foreground {
+        Foreground::None
+    }
+    fn is_running(&mut self, _: ProcessId) -> bool {
+        false
+    }
+    fn session_locked(&mut self) -> Option<bool> {
+        Some(false)
+    }
+}
+
+/// The way of the app: opened from Aperçu, then a game is hidden.
+#[test]
+fn the_card_of_the_week_says_nothing_of_a_hidden_game() {
+    let sample: Value = serde_json::from_str(include_str!("data/semaine.json")).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&folder.path().join("sample.db")).unwrap();
+    let games = fill(&mut store, &sample);
+    let (clock, observer) = (Box::new(SundayEvening), Box::new(SundayEvening));
+    let mut tracker = Tracker::new(store, clock, observer).unwrap();
+
+    let opened = tracker.open_card(Period::Week, &Paris).unwrap();
+    assert_eq!(
+        (opened.total_ms / 60_000, opened.games.len()),
+        (18 * 60 + 42, 3)
+    );
+    let (&hidden, name) = games
+        .values()
+        .map(|id| {
+            (
+                id,
+                &opened
+                    .games
+                    .iter()
+                    .find(|game| game.id == *id)
+                    .unwrap()
+                    .name,
+            )
+        })
+        .find(|(_, name)| *name == "World of Warcraft")
+        .unwrap();
+    let figures = tracker
+        .share_figures(Period::Week, &[hidden].into(), &Paris)
+        .unwrap()
+        .unwrap();
+    assert_eq!(figures.total_ms / 60_000, 12 * 60 + 34);
+    assert_eq!((figures.sessions, figures.games.len()), (8, 2));
+    let said = serde_json::to_string(&figures).unwrap();
+    assert!(!said.contains(name.as_str()));
 }
 
 fn check(report: &Report, expected: &Value, games: &HashMap<String, GameId>) {

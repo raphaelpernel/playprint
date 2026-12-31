@@ -25,7 +25,7 @@ const LOT_3C: &[u8] = include_bytes!("data/lot-3c.db");
 const LOT_2B: &[u8] = include_bytes!("data/lot-2b.db");
 /// The same code, opened once and quit: neither a game nor a session.
 const LOT_2B_EMPTY: &[u8] = include_bytes!("data/lot-2b-empty.db");
-const CURRENT: i64 = 4;
+const CURRENT: i64 = 5;
 
 fn lot_1() -> (TempDir, PathBuf) {
     saved(LOT_1)

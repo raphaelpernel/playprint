@@ -256,6 +256,12 @@ impl Vault {
         target: &Path,
         now_utc_ms: i64,
     ) -> Result<Summary, VaultError> {
+        self.is_elsewhere(target)?;
+        self.write(covers, target, now_utc_ms)
+    }
+
+    /// What is in Playprint's own folder disappears with the data.
+    fn is_elsewhere(&self, target: &Path) -> Result<(), VaultError> {
         let folder = target
             .parent()
             .ok_or_else(|| VaultError::NotSaved(ErrorKind::NotFound.into()))?
@@ -263,7 +269,28 @@ impl Vault {
         if folder.starts_with(self.root.canonicalize()?) {
             return Err(VaultError::OwnFolder);
         }
-        self.write(covers, target, now_utc_ms)
+        Ok(())
+    }
+
+    /// Saves an image to share. An earlier file there is replaced at the end, or
+    /// not at all. False if it is no longer wanted once written: it is then gone.
+    pub fn save_image(
+        &self,
+        target: &Path,
+        image: &[u8],
+        is_wanted: impl FnOnce() -> bool,
+    ) -> Result<bool, VaultError> {
+        self.is_elsewhere(target)?;
+        let (aside, mut file) = Aside::beside(target)?;
+        file.write_all(image)?;
+        file.sync_all()?;
+        // Windows does not rename a file that is still open.
+        drop(file);
+        if !is_wanted() {
+            return Ok(false);
+        }
+        aside.place(target)?;
+        Ok(true)
     }
 
     fn write(
