@@ -17,18 +17,36 @@
     return m % 60 ? `${h}${NB}h${NB}${two(m % 60)}` : `${h}${NB}h`;
   };
 
+  /** The three-game year, some of its sessions handed to other games. The hours
+   *  of the year never change. */
+  function spread(base, kind) {
+    let n = 0;
+    if (kind === "12") {
+      // Nine smaller games, the first ones played more than the last.
+      const turns = [9, 8, 7, 6, 5, 4, 3, 2, 1].flatMap((weight, i) => Array(weight).fill(i));
+      return base.map((x, i) => ((i * 61) % 100 < 14 ? { ...x, game: 3 + (n < 9 ? n++ : turns[(n++ * 7) % turns.length]) } : x));
+    }
+    if (kind === "40") {
+      // Every one of the 37 others at least once.
+      return base.map((x, i) => ((i * 61) % 100 < 30 ? { ...x, game: n < 37 ? 3 + n++ : 3 + ((n++ * 7) % 12) } : x));
+    }
+    // One game at about 90 %, five small ones.
+    return base.map((x, i) => ({ ...x, game: i % 10 === 5 ? 3 + (n++ % 5) : 0 }));
+  }
+
   /** The sessions of one data state, as { day, game, minutes }, both years. */
   function sessionsOf(state) {
-    const all = window.DATA.sessions.map(([md, game, minutes]) => ({ day: `2026-${md}`, game, minutes }));
+    const three = window.DATA.sessions.map(([md, game, minutes]) => ({ day: `2026-${md}`, game, minutes }));
+    const all = ["12", "40", "90"].includes(state) ? spread(three, state) : three;
     // 2025 only has its last three months: tracking started in early October.
     const before = all
       .filter((s) => s.day >= "2026-10-04")
-      .map((s) => ({ day: `2025-${s.day.slice(5)}`, game: (s.game + 1) % 3, minutes: s.minutes }));
+      .map((s) => ({ day: `2025-${s.day.slice(5)}`, game: s.game < 3 ? (s.game + 1) % 3 : s.game, minutes: s.minutes }));
     const full = before.concat(all);
     const s = (day, game, minutes) => ({ day, game, minutes });
     switch (state) {
       case "two":
-        return [s("2026-12-29", 0, 134), s("2026-12-29", 1, 52), s("2026-12-30", 0, 96), s("2026-12-30", 0, 71)];
+        return [s("2026-12-30", 0, 134), s("2026-12-30", 1, 52), s("2026-12-31", 0, 96), s("2026-12-31", 0, 71)];
       case "one":
         return full.map((x) => ({ ...x, game: 0 }));
       case "crush":
@@ -72,7 +90,8 @@
     const total = games.reduce((n, g) => n + g.minutes, 0);
     let left = 100;
     games.forEach((g, i) => {
-      g.share = i === games.length - 1 ? left : Math.round((g.minutes / total) * 100);
+      // Always a share of the whole total; three games are made to add up.
+      g.share = i === games.length - 1 && games.length <= 3 ? left : Math.round((g.minutes / total) * 100);
       left -= g.share;
     });
     const rankOf = new Map(games.map((g) => [g.id, g.rank]));
@@ -97,7 +116,11 @@
       weeks[Math.min(51, Math.floor(dayOfYear(d) / 7))] += s.minutes;
       days.set(s.day, (days.get(s.day) || 0) + s.minutes);
     }
-    for (const z of zones) z.top = z.minutes ? z.by.indexOf(Math.max(...z.by)) : -1;
+    for (const z of zones) {
+      z.top = z.minutes ? z.by.indexOf(Math.max(...z.by)) : -1;
+      // The first three games, then all the others together.
+      z.groups = [z.by[0] || 0, z.by[1] || 0, z.by[2] || 0, z.by.slice(3).reduce((a, b) => a + b, 0)];
+    }
 
     // One checkable fact: the best day. Nothing below three days played.
     let fact = null;
@@ -133,6 +156,9 @@
       full: Math.max(period === "year" ? 12 * 60 : 4 * 60, ...zones.map((z) => z.minutes)),
       games,
       top: games.slice(0, 3),
+      others: games.length > 3 ? { games: games.slice(3), minutes: games.slice(3).reduce((n, g) => n + g.minutes, 0) } : null,
+      // A year with a single month played: the drawing says what is left to fill.
+      seed: period === "year" && zones.filter((z) => z.minutes).length === 1,
       total,
       daysPlayed: days.size,
       fact,
@@ -141,7 +167,7 @@
       hiddenNames: hidden.map((id) => window.DATA.games[id]),
       // What the empty card says: nothing played, or everything hidden.
       empty: total ? "" : inPeriod.length ? "hidden" : "none",
-      allGames: [...new Set(inPeriod.map((s) => s.game))].sort(),
+      allGames: [...inPeriod.reduce((m, s) => m.set(s.game, (m.get(s.game) || 0) + s.minutes), new Map())].sort((a, b) => b[1] - a[1]).map(([id]) => id),
     };
   }
 

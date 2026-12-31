@@ -7,6 +7,13 @@
   // Colours of the card. The app's tokens have none of these pictures' own
   // colours: the list of what is missing is in the report.
   const LOOKS = {
+    // The chosen direction: the colours of A, the layout of B.
+    f: {
+      name: "Final",
+      dark: { bg: "#0a2ed0", text: "#ffffff", muted: "#d3deff", accent: "#bfe6ff", neutral: "#b4c8ff", logo: "#ffffff", games: ["#a9f4ff", "#ffbf1f", "#35ff8a", "#c3b9bd"] },
+      light: { bg: "#f2f4f7", text: "#101932", muted: "#4a566d", accent: "#0b3fd9", neutral: "#8b9bbd", logo: "#073bf1", games: ["#1453ee", "#c2410c", "#00765a", "#686d79"] },
+      style: { lines: 19, start: 4.5, gap: 1.55, swell: 27, grain: 8, wave: 1.1, waves: 7, twist: 0.2, width: 0.52, widthGain: 0.42, core: 1, every: 2, coreAlpha: 0.9, faint: 0.6, fade: 0.03, outer: false },
+    },
     a: {
       name: "Sillons",
       dark: { bg: "#0a2ed0", text: "#ffffff", muted: "#d3deff", accent: "#bfe6ff", neutral: "#b4c8ff", logo: "#ffffff", games: ["#8ff0ff", "#ffc233", "#4dffa6", "#e8edff"] },
@@ -62,6 +69,24 @@
   const INK = ["#ffffff", "#173a2e", "#ffffff"];
   const TITLE = [["ANGLE", "MORT"], ["Les Terres", "d’Aubier"], ["Cendre", "Noire"]];
 
+  /* The other games have no drawn cover: one is made from their number. */
+  const SHADES = [["#1f3a5f", "#7fb3d5", "#ffffff"], ["#f4e3c1", "#c8553d", "#2a1a14"], ["#14342b", "#7ac29a", "#ffffff"], ["#3b1f2b", "#e8a87c", "#ffffff"], ["#e9ecf5", "#31456a", "#101932"], ["#22223b", "#f2cc8f", "#ffffff"]];
+  function generic(c, id, name) {
+    const [back, shape, ink] = SHADES[id % SHADES.length];
+    c.fillStyle = back; c.fillRect(0, 0, 200, 300);
+    c.fillStyle = shape;
+    c.beginPath();
+    if (id % 4 === 0) c.arc(100, 215, 70, 0, 6.29);
+    else if (id % 4 === 1) { c.moveTo(0, 300); c.lineTo(100, 130); c.lineTo(200, 300); }
+    else if (id % 4 === 2) { for (let i = 0; i < 4; i++) c.rect(20 + i * 44, 150 + ((id + i * 3) % 4) * 22, 28, 150); }
+    else { c.moveTo(0, 190); c.lineTo(200, 120); c.lineTo(200, 200); c.lineTo(0, 270); }
+    c.fill();
+    c.fillStyle = ink;
+    c.textAlign = "left";
+    c.textBaseline = "alphabetic";
+    wrap(c, name, 168, 26).forEach((line, i) => c.fillText(line, 16, 38 + i * 30, 168));
+  }
+
   const initials = (name) => (name.match(/[\p{L}\p{N}]+/gu) || []).slice(0, 2).map((w) => w[0]).join("").toUpperCase();
 
   /** A cover, or the initials on a solid tile when covers are off. */
@@ -75,12 +100,14 @@
       const s = Math.max(w / 200, h / 300);
       ctx.translate(x + (w - 200 * s) / 2, y);
       ctx.scale(s, s);
-      ART[game.id](ctx);
-      ctx.fillStyle = INK[game.id];
-      ctx.textAlign = "left";
-      ctx.textBaseline = "alphabetic";
-      ctx.font = "700 28px 'Space Grotesk'";
-      TITLE[game.id].forEach((line, i) => ctx.fillText(line, 16, 38 + i * 30));
+      if (ART[game.id]) {
+        ART[game.id](ctx);
+        ctx.fillStyle = INK[game.id];
+        ctx.textAlign = "left";
+        ctx.textBaseline = "alphabetic";
+        ctx.font = "700 28px 'Space Grotesk'";
+        TITLE[game.id].forEach((line, i) => ctx.fillText(line, 16, 38 + i * 30));
+      } else generic(ctx, game.id, game.name);
     } else {
       ctx.fillStyle = "#263fa8";
       ctx.fillRect(x, y, w, h);
@@ -160,8 +187,8 @@
   function emptyCard(ctx, look, model) {
     brand(ctx, 96, 80, 72, look.text, look.logo);
     const hidden = model.empty === "hidden";
-    text(ctx, hidden ? "Tous les jeux sont masqués" : "Rien à montrer pour l’instant", 96, 440, { size: 76, colour: look.text, head: true });
-    const lines = hidden ? ["Affiche au moins un jeu pour créer ta carte."] : ["Lance un jeu : ta première session", "dessinera ton empreinte."];
+    text(ctx, hidden ? "Aucun jeu à montrer" : "Rien à montrer pour l’instant", 96, 440, { size: 76, colour: look.text, head: true });
+    const lines = hidden ? ["Choisis au moins un jeu pour créer ta carte."] : ["Lance un jeu : ta première session", "dessinera ton empreinte."];
     lines.forEach((line, i) => text(ctx, line, 96, 530 + i * 60, { size: 44, colour: look.muted, bold: false, max: 1400 }));
   }
 
@@ -232,6 +259,59 @@
     }
   }
 
+  /** The chosen card: the figures large, the drawing top right, the three first
+   *  games in a row at the bottom, then what the others add up to. */
+  function cardF(ctx, model, look, o) {
+    brand(ctx, 80, 56, 62, look.text, look.text);
+    text(ctx, model.label, 80, 222, { size: 92, colour: look.text, head: true, spacing: -0.03, max: 830 });
+    if (o.nick) text(ctx, o.nick, 80, 298, { size: 52, colour: look.muted, max: 800 });
+    total(ctx, model.total, 68, 544, 282, look, 860);
+    if (model.since) text(ctx, model.since, 80, 604, { size: 38, colour: look.muted, bold: false, max: 860 });
+    window.Empreinte.draw(ctx, model, { cx: 1218, cy: 320, scale: 3.55, style: look.style, colours: look, samples: 1100, logoWidth: 4.6, progress: o.progress, mode: o.mode, seed: true });
+    ctx.fillStyle = look.text;
+    ctx.fillRect(80, 634, 1440, 3);
+    const pitch = model.others ? 430 : 490;
+    model.top.forEach((game, i) => {
+      const x = 80 + i * pitch;
+      cover(ctx, game, x, 660, 148, 216, o.covers, 6);
+      const left = x + 168;
+      ctx.fillStyle = gameColour(look, i);
+      ctx.fillRect(left, 662, 56, 12);
+      const lines = wrap(ctx, game.name, pitch - 190, 40);
+      lines.forEach((line, n) => text(ctx, line, left, 722 + n * 44, { size: 40, colour: look.text, max: pitch - 182 }));
+      const y = 722 + lines.length * 44 + 22;
+      text(ctx, hm(game.minutes), left, y, { size: 54, colour: look.text, head: true, max: pitch - 182 });
+      text(ctx, percent(game), left, y + 46, { size: 36, colour: look.muted, bold: false });
+    });
+    if (model.others) {
+      const x = 1370;
+      const n = model.others.games.length;
+      ctx.fillStyle = gameColour(look, 3);
+      ctx.fillRect(x, 662, 56, 12);
+      text(ctx, `Et ${n} ${n > 1 ? "autres" : "autre"}`, x, 722, { size: 34, colour: look.muted, max: 180 });
+      text(ctx, n > 1 ? "jeux" : "jeu", x, 766, { size: 34, colour: look.muted });
+      text(ctx, hm(model.others.minutes), x, 832, { size: 46, colour: look.text, head: true, max: 180 });
+    }
+  }
+
+  const percent = (game) => (game.share ? `${game.share}${NB}%` : `<${NB}1${NB}%`);
+
+  /** A card at the size it is pasted at, halved step by step like a real
+   *  resampler: scaling it in one go would show a moiré Discord does not. */
+  function shrink(source, width) {
+    let current = source;
+    while (current.width > width) {
+      const next = document.createElement("canvas");
+      next.width = Math.max(width, Math.round(current.width / 2));
+      next.height = Math.round((next.width * 9) / 16);
+      const ctx = next.getContext("2d");
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(current, 0, 0, next.width, next.height);
+      current = next;
+    }
+    return current;
+  }
+
   /** options: variant, theme, nick (string or ""), covers (bool), progress
    *  (0 to 1, how much of the year the empreinte has drawn). */
   function render(canvas, model, options) {
@@ -242,10 +322,10 @@
     ctx.fillStyle = look.bg;
     ctx.fillRect(0, 0, 1600, 900);
     if (model.empty) emptyCard(ctx, look, model);
-    else ({ a: cardA, b: cardB, c: cardC })[options.variant](ctx, model, look, options);
+    else ({ f: cardF, a: cardA, b: cardB, c: cardC })[options.variant](ctx, model, look, options);
   }
 
   const lookOf = (variant, theme) => ({ ...LOOKS[variant][theme], style: LOOKS[variant].style });
 
-  window.Card = { render, cover, lookOf, LOOKS, initials };
+  window.Card = { render, cover, lookOf, shrink, percent, LOOKS, initials };
 })();

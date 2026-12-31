@@ -1,7 +1,18 @@
 // Fictional data. Invented games and invented sessions, for this mockup only.
 // One session: [local day "MM-DD" of 2026, game, counted minutes].
 window.DATA = {
-games: ["Angle Mort", "Les Terres d’Aubier", "Cendre Noire"],
+// The three that lead every state, then the long tail.
+games: ["Angle Mort", "Les Terres d’Aubier", "Cendre Noire",
+  "Vallée des Phares", "Ronin de Papier", "Nova Courrier", "La Ferme aux Échos",
+  "Circuit Ombre", "Les Arches Bleues", "Petit Alchimiste", "Mille Lanternes",
+  "Station Givre", "Le Dernier Cartographe", "Bastion Six", "Marée Rouge",
+  "Hameau Perdu", "Vent Solaire", "Les Rails du Nord", "Comptoir des Brumes",
+  "Orbite Douce", "Le Jardin Mécanique", "Pixel Pêcheur", "Sentinelle Nord",
+  "Nuit sans Fin", "Racines", "Delta Carton", "La Tour Inverse",
+  "Courrier du Soir", "Glacier Neuf", "Bazar Céleste", "Ombres Portées",
+  "Zéro Gravité", "Les Trois Ponts", "Cargo Fantôme", "Île Quatre",
+  "Fable de Cuivre", "Route 58 Est", "Lisière", "Météore Club",
+  "Les Veilleurs"],
 nickname: "Lumen",
 sessions: [
   ["01-01",2,62],

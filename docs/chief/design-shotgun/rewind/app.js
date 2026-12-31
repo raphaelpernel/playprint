@@ -7,16 +7,17 @@
 
   const STEPS = ["year", "podium", "fact", "print"];
   const SETTINGS = {
-    v: ["Variante", [["a", "A · Sillons"], ["b", "B · Affiche"], ["c", "C · Podium"]]],
+    v: ["Variante", [["f", "Final"], ["a", "A · Sillons"], ["b", "B · Affiche"], ["c", "C · Podium"]]],
     view: ["Vue", [["year", "1 · Ton année"], ["podium", "2 · Ton podium"], ["fact", "3 · Ton anecdote"], ["print", "4 · Ton empreinte"], ["card", "Carte seule"], ["share", "Écran Partage"]]],
     theme: ["Thème", [["dark", "Sombre"], ["light", "Clair"]]],
     win: ["Fenêtre", [["1280", "1280 × 800"], ["1024", "1024 × 680"], ["2560", "2560 × 1080"]]],
     period: ["Période", [["year", "Année"], ["month", "Mois"], ["week", "7 jours"]]],
     year: ["Année", [["2026", "2026"], ["2025", "2025"]]],
-    data: ["Données", [["full", "Année complète"], ["two", "Deux jours joués"], ["one", "Un seul jeu"], ["crush", "Un jeu écrase"], ["even", "Trois à égalité"], ["none", "Aucune donnée"]]],
+    data: ["Données", [["12", "12 jeux"], ["40", "40 jeux"], ["90", "Un jeu à 90 %"], ["full", "3 jeux"], ["two", "Deux jours joués"], ["one", "Un seul jeu"], ["crush", "Un jeu écrase"], ["even", "Trois à égalité"], ["none", "Aucune donnée"]]],
+    colors: ["Couleurs", [["shared", "Partagées"], ["top", "Jeu dominant"]]],
     covers: ["Jaquettes", [["on", "Oui"], ["off", "Initiales"]]],
     nick: ["Pseudo", [["on", "Oui"], ["off", "Non"]]],
-    hide: ["Jeu masqué", [["", "Aucun"], ["0", "Angle Mort"], ["1", "Les Terres d’Aubier"], ["2", "Cendre Noire"], ["0,1,2", "Tous"]]],
+    hide: ["Jeu masqué", [["", "Aucun"], ["0", "Angle Mort"], ["1", "Les Terres d’Aubier"], ["2", "Cendre Noire"], ["3", "Vallée des Phares"], ["0,1,2", "Les trois premiers"], ["all", "Tous"]]],
     size: ["Carte seule", [["1600", "1600 px"], ["400", "400 px"]]],
     motion: ["Animations", [["on", "Oui"], ["off", "Non"]]],
   };
@@ -34,9 +35,11 @@
   let toast = 0;
 
   const root = document.getElementById("root");
-  const hidden = () => S.hide.split(",").filter(Boolean).map(Number);
+  const hidden = () => (S.hide === "all" ? window.DATA.games.map((_, i) => i) : S.hide.split(",").filter(Boolean).map(Number));
+  // Only the chosen direction shares its colours: A, B and C stay as they were.
+  const mode = () => (S.v === "f" ? S.colors : "top");
   const still = () => S.motion === "off" || matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const cardOptions = () => ({ variant: S.v, theme: S.theme, covers: S.covers === "on", nick: S.nick === "on" ? nickname.trim() : "" });
+  const cardOptions = () => ({ variant: S.v, mode: mode(), theme: S.theme, covers: S.covers === "on", nick: S.nick === "on" ? nickname.trim() : "" });
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
   const many = (n, one, more) => `${n}\u00a0${n > 1 ? more : one}`;
 
@@ -167,14 +170,17 @@
     stage.append(canvas, el('<div class="veil"></div>'), words);
     const ctx = canvas.getContext("2d");
     const limit = Math.min((rect.h - 150) / 2, rect.w * 0.29);
-    const print = { cx: rect.w * 0.69 * ratio, cy: rect.h * 0.5 * ratio, scale: (limit / E.reach(look.style)) * 1.08 * ratio, style: look.style, colours: look };
+    const print = { cx: rect.w * 0.69 * ratio, cy: rect.h * 0.5 * ratio, scale: (limit / E.reach(look.style)) * 1.08 * ratio, style: look.style, colours: look, mode: mode(), seed: S.v === "f" };
     let focus = null;
     const paint = (progress) => {
       ctx.fillStyle = look.bg;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       E.draw(ctx, model, { ...print, progress, focus });
       const n = model.zones.length;
-      const active = focus?.zone ?? (progress < 1 ? Math.min(n - 1, Math.floor(progress * n)) : -1);
+      const active =
+        focus?.game != null
+          ? new Set(model.zones.flatMap((z, i) => (z.by[focus.game] ? [i] : [])))
+          : focus?.zone ?? (progress < 1 ? Math.min(n - 1, Math.floor(progress * n)) : -1);
       E.labels(ctx, model, { ...print, muted: look.muted, strong: look.text, active, size: 14 * ratio, pad: 5 });
     };
 
@@ -182,33 +188,68 @@
       words.innerHTML = `<p class="kicker rise">${TITLES.year()} · ${esc(model.label)}</p>
         <div class="rise">${bigNumber(model.total, "")}</div>
         <h1 class="rise">${counts().replace(" · ", "<br>")}</h1>
-        <p class="line rise">${model.since || "Le dessin se remplit dans l’ordre : les lignes gonflent avec tes heures, leur couleur dit le jeu."}</p>`;
+        <p class="line rise">${model.seed && S.v === "f" ? `${model.since}. Le reste du dessin attend tes prochaines parties.` : model.since || (mode() === "shared" ? "Le dessin se remplit dans l’ordre : les lignes gonflent avec tes heures, et chaque mois les partage entre tes jeux." : "Le dessin se remplit dans l’ordre : les lignes gonflent avec tes heures, leur couleur dit le jeu.")}</p>`;
       animate(1400, paint);
     } else if (S.view === "podium") {
       words.innerHTML = `<h1 class="rise">${TITLES.podium()}</h1><div class="podium-list rise"></div>
-        <p class="line rise">Choisis un jeu pour voir quand tu y as joué le plus.</p>`;
+        <p class="line rise hint-line">Choisis un jeu pour voir quand tu y as joué.</p>`;
       const list = words.querySelector(".podium-list");
-      model.top.forEach((game, i) => {
-        const row = el(`<button type="button" aria-pressed="false">
-          <span class="swatch" style="background:${look.games[i]}"></span>
-          <span class="who"><b>${esc(game.name)}</b><span class="sub">${game.share}\u00a0% de ton temps</span></span>
-          <span class="h">${hm(game.minutes)}</span></button>`);
-        row.querySelector(".swatch").after(coverCanvas(game, 56));
-        const pick = (on) => {
-          focus = on ? { game: i } : null;
-          cancelAnimationFrame(frame);
-          paint(1);
-        };
-        row.addEventListener("pointerenter", () => pick(true));
-        row.addEventListener("pointerleave", () => pick(row.getAttribute("aria-pressed") === "true"));
+      let kept = null;
+      const show = (game) => {
+        focus = game == null ? null : { game };
+        cancelAnimationFrame(frame);
+        paint(1);
+      };
+      const choice = (row, game) => {
+        row.setAttribute("aria-pressed", "false");
+        row.addEventListener("pointerenter", () => show(game));
+        row.addEventListener("pointerleave", () => show(kept));
         row.addEventListener("click", () => {
-          const on = row.getAttribute("aria-pressed") !== "true";
-          list.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", "false"));
-          row.setAttribute("aria-pressed", String(on));
-          pick(on);
+          kept = kept === game ? null : game;
+          words.querySelectorAll("[aria-pressed]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+          row.setAttribute("aria-pressed", String(kept === game));
+          show(kept);
         });
-        list.append(row);
+        return row;
+      };
+      model.top.forEach((game, i) => {
+        const row = el(`<button type="button">
+          <span class="swatch" style="background:${look.games[i]}"></span>
+          <span class="who"><b>${esc(game.name)}</b><span class="sub">${C.percent(game)} de ton temps</span></span>
+          <span class="h">${hm(game.minutes)}</span></button>`);
+        row.querySelector(".swatch").after(coverCanvas(game, rect.h < 700 ? 40 : 56));
+        list.append(choice(row, i));
       });
+      if (S.v === "f" && model.others) {
+        const n = model.others.games.length;
+        const more = el(`<button type="button" class="more rise" aria-expanded="false" aria-controls="tail">
+          <span class="swatch" style="background:${look.games[3]}"></span>
+          <span>Et ${many(n, "autre jeu", "autres jeux")} · ${hm(model.others.minutes)}</span><span class="turn" aria-hidden="true">▾</span></button>`);
+        const tail = el('<ul class="tail" id="tail" aria-label="Les autres jeux" hidden></ul>');
+        model.others.games.forEach((game) => {
+          const item = el("<li></li>");
+          item.append(choice(el(`<button type="button"><span>${esc(game.name)}</span><span class="sub">${C.percent(game)}</span><b>${hm(game.minutes)}</b></button>`), game.rank));
+          tail.append(item);
+        });
+        const open = (on) => {
+          more.setAttribute("aria-expanded", String(on));
+          tail.hidden = !on;
+          words.classList.toggle("open", on);
+        };
+        more.addEventListener("click", () => open(tail.hidden));
+        words.addEventListener("keydown", (e) => {
+          if (e.key !== "Escape" || tail.hidden) return;
+          e.stopPropagation();
+          open(false);
+          more.focus();
+        });
+        list.after(more, tail);
+        if (query.get("list") === "open") {
+          open(true);
+          const pick = query.get("pick");
+          if (pick !== null) tail.querySelectorAll("button")[+pick]?.click();
+        }
+      }
       paint(1);
     } else {
       const f = model.fact;
@@ -299,7 +340,7 @@
 
   function rewind(host, rect) {
     const look = C.lookOf(S.v, S.theme);
-    const node = el(`<div class="rewind ${S.v} ${still() ? "still" : ""}" style="--r-bg:${look.bg};--r-text:${look.text};--r-muted:${look.muted};--r-accent:${look.accent}"><div class="stage"></div></div>`);
+    const node = el(`<div class="rewind ${S.v === "f" ? "a f" : S.v} ${still() ? "still" : ""}" style="--r-bg:${look.bg};--r-text:${look.text};--r-muted:${look.muted};--r-accent:${look.accent}"><div class="stage"></div></div>`);
     host.append(node);
     const stage = node.firstElementChild;
     const size = { w: Math.min(rect.w, 1720), h: rect.h };
@@ -321,7 +362,7 @@
         const canvas = final.querySelector("canvas");
         animate(1300, (progress) => C.render(canvas, model, { ...cardOptions(), progress }));
       }
-    } else ({ a: sceneA, b: sceneB, c: sceneC })[S.v](stage, look, size);
+    } else ({ f: sceneA, a: sceneA, b: sceneB, c: sceneC })[S.v](stage, look, size);
   }
 
   /* ---------- App shell and share screen ---------- */
@@ -349,7 +390,7 @@
         </div>
         <div class="options">
           <fieldset><legend>Jeux sur la carte</legend>
-            ${model.allGames.map((id) => `<label class="check"><input type="checkbox" data-game="${id}" ${off.includes(id) ? "" : "checked"}>${esc(names[id])}</label>`).join("") || '<p class="muted">Aucun jeu sur cette période.</p>'}
+            <div class="games-list">${model.allGames.map((id) => `<label class="check"><input type="checkbox" data-game="${id}" ${off.includes(id) ? "" : "checked"}>${esc(names[id])}</label>`).join("") || '<p class="muted">Aucun jeu sur cette période.</p>'}</div>
           </fieldset>
           <fieldset><legend>Ce qui apparaît</legend>
             <label class="check"><input type="checkbox" id="covers" ${S.covers === "on" ? "checked" : ""}>Jaquettes</label>
@@ -366,16 +407,13 @@
     </div>`);
     content.append(page);
     const preview = page.querySelector(".preview");
-    const small = document.createElement("canvas");
-    small.width = 800;
-    small.height = 450;
-    small.setAttribute("aria-hidden", "true");
-    page.querySelector(".discord").append(small);
     const draw = () => {
       preview.replaceChildren(cardCanvas());
-      const ctx = small.getContext("2d");
-      ctx.imageSmoothingQuality = "high";
-      ctx.drawImage(preview.firstChild, 0, 0, 800, 450);
+      const small = C.shrink(preview.firstChild, 400);
+      small.setAttribute("aria-hidden", "true");
+      const box = page.querySelector(".discord");
+      box.querySelector("canvas")?.remove();
+      box.append(small);
     };
     draw();
 
@@ -383,8 +421,10 @@
       box.addEventListener("change", () => {
         const next = [...page.querySelectorAll("[data-game]")].filter((b) => !b.checked).map((b) => b.dataset.game);
         const top = content.scrollTop;
+        const inList = page.querySelector(".games-list").scrollTop;
         set({ hide: next.join(",") });
         root.querySelector(".content").scrollTop = top;
+        root.querySelector(".games-list").scrollTop = inList;
       }),
     );
     page.querySelector("#covers").addEventListener("change", (e) => set({ covers: e.target.checked ? "on" : "off" }));
@@ -430,8 +470,9 @@
 
     if (S.view === "card") {
       const wrap = el('<div class="alone"></div>');
-      const canvas = cardCanvas();
+      const full = cardCanvas();
       const asked = +S.size;
+      const canvas = asked < 1600 ? C.shrink(full, asked) : full;
       const width = Math.min(asked, innerWidth, (innerHeight * 16) / 9);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${(width * 9) / 16}px`;
@@ -466,7 +507,7 @@
     const step = e.target.closest("[data-go]");
     if (step) return go(+step.dataset.go);
     // A click on the bare rewind moves on.
-    if (e.target.closest(".rewind") && !e.target.closest("button, select, .final, .blank, .bar, .foot")) go(1);
+    if (e.target.closest(".rewind") && !e.target.closest("button, select, .tail, .final, .blank, .bar, .foot")) go(1);
   });
 
   addEventListener("keydown", (e) => {
