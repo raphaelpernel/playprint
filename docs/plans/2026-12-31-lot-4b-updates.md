@@ -81,7 +81,7 @@ Commands, thread, `data::install_update`, tray, capabilities untouched. Tests on
 `hooks.nsh`, `tauri.release.conf.json`, `release/` (build with the key read by path, `latest.json` made and checked, real try with the test identity). A real setup is built and never run: its signature is verified and the local address looked for in it.
 
 ### 8. Page
-`src/update/`: notice above the screens, part "Mises à jour" in Réglages, first launch, `leaves.ts`. Preview states `update*`. Both themes, 1280 x 800, 1024 x 680, 150 %, keyboard.
+`src/update/`: strip under the screens, which covers and moves nothing, part "Mises à jour" in Réglages, first launch, `leaves.ts`. Preview states `update*`. Both themes, 1280 x 800, 1024 x 680, 150 %, keyboard.
 
 ### 9. Documents
 `docs/RELEASING.md`, `docs/lot-4b-verification.md`, README, AGENTS.md, "Who writes" of lot 4A. `git fetch`, merge `origin/dev` if it moved, `npm run check`.

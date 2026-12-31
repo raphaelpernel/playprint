@@ -1,0 +1,128 @@
+/* One strip under the screens: what is new, and what to do about it. */
+
+.shell {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.sidebar {
+  grid-row: 1 / -1;
+}
+
+.update-strip {
+  display: flex;
+  grid-column: 2;
+  gap: 14px;
+  align-items: center;
+  max-height: 40vh;
+  padding: 14px 24px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  background: var(--sidebar);
+  animation: appear var(--smooth);
+}
+
+.update-strip:focus {
+  outline: none;
+}
+
+.update-icon {
+  display: grid;
+  flex: none;
+  color: var(--action);
+}
+
+.update-icon[data-tone="updated"] {
+  color: var(--playing);
+}
+
+.update-icon[data-tone="notInstalled"] {
+  color: var(--paused);
+}
+
+.update-words {
+  flex: 1;
+  min-width: 0;
+  max-width: 760px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.update-words h2 {
+  font: 700 15px/22px var(--ui);
+  letter-spacing: 0;
+}
+
+.update-words .link {
+  min-height: 28px;
+}
+
+.update-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.notes li {
+  position: relative;
+  padding-left: 16px;
+}
+
+.notes li::before {
+  position: absolute;
+  left: 3px;
+  content: "·";
+  font-weight: 700;
+}
+
+.setting-about .notes {
+  margin-block: 4px 8px;
+  color: var(--text-body);
+}
+
+.download {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  max-width: 420px;
+  margin-block: 6px;
+}
+
+.download progress {
+  flex: 1;
+  height: 8px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 4px;
+  background: var(--track);
+  appearance: none;
+}
+
+.download progress::-webkit-progress-bar {
+  background: var(--track);
+}
+
+.download progress::-webkit-progress-value {
+  border-radius: 4px;
+  background: var(--primary);
+}
+
+.download span {
+  min-width: 48px;
+  color: var(--text-body);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+@media (forced-colors: active) {
+  .download progress {
+    border: 1px solid CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .download progress::-webkit-progress-value {
+    background: Highlight;
+  }
+}
