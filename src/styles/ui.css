@@ -318,6 +318,20 @@
   box-shadow: 0 16px 48px #00000040;
 }
 
+.dialog::-webkit-scrollbar {
+  width: 12px;
+}
+
+.dialog::-webkit-scrollbar-track {
+  margin-block: 14px;
+}
+
+.dialog::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: var(--border-strong) content-box;
+}
+
 .dialog.wide-dialog {
   width: min(100%, 580px);
 }

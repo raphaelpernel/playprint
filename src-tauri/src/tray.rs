@@ -64,7 +64,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<Tray> {
             PAUSE => {
                 let _ = app
                     .state::<Tracking>()
-                    .with(|tracker| tracker.set_paused(!tracker.is_paused()));
+                    .follow(|tracker| tracker.set_paused(!tracker.is_paused()));
                 tracking::refresh(app);
             }
             QUIT => {

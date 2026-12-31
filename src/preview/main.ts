@@ -22,7 +22,7 @@ import { version } from "../../package.json";
 import { artOf, drawnAddress } from "./art";
 import { CARDS } from "./cards";
 import { historyOf, idOf, isLive, statsOf } from "./history";
-import { DRAWN, STATES } from "./states";
+import { DRAWN, STATES, type DataState } from "./states";
 import "./selector.css";
 
 const address = new URLSearchParams(location.search);
@@ -102,6 +102,18 @@ const start = () => {
   overview = { ...overview, active: true, status: { kind: "waiting", suspended: null } };
 };
 
+let safetyCopy = state.data?.copy ?? null;
+/** Until a backup takes its place. */
+let unreadable = state.unreadable;
+let aside: string | null = null;
+/** The answer of the state to one of the actions on all the data. */
+async function answered(action: Exclude<keyof DataState, "press" | "backup" | "copy">) {
+  const answer = state?.data?.[action];
+  if (answer === "slow") await new Promise(() => undefined);
+  await wait(300);
+  if (answer) throw answer;
+}
+
 let maximized = false;
 const changed = () => void emit("overview-changed");
 
@@ -121,9 +133,19 @@ mockIPC(
         void emit("tauri://resize", { width: innerWidth, height: innerHeight });
         return;
     }
-    if (command === "plugin:dialog|open") return "D:\\Jeux\\Nouveau Monde\\monde.exe";
+    if (command === "plugin:dialog|open") {
+      return JSON.stringify(sent).includes("playprint")
+        ? "D:\\Sauvegardes\\Sauvegarde Playprint 2026-12-06 21h05.playprint"
+        : "D:\\Jeux\\Nouveau Monde\\monde.exe";
+    }
+    if (command === "plugin:dialog|save") {
+      const { defaultPath } = sent["options"] as { defaultPath: string };
+      return `D:\\Sauvegardes\\${defaultPath}`;
+    }
     if (command.startsWith("plugin:")) return null;
-    if (state.unreadable) throw state.unreadable;
+    if (unreadable && !["inspect_backup", "cancel_restore", "restore_data"].includes(command)) {
+      throw unreadable;
+    }
     switch (command) {
       case "overview":
         return structuredClone(overview);
@@ -171,6 +193,58 @@ mockIPC(
         changed();
         return;
       }
+      case "save_data":
+        return answered("save");
+      case "inspect_backup":
+        await answered("inspect");
+        return {
+          currentUnreadable: unreadable !== undefined,
+          ...(state.data?.backup ?? {
+            madeUtcMs: Date.parse("2026-12-06T21:05:00"),
+            games: 1,
+            totalMs: 7_200_000,
+            sessions: 2,
+            lastUtcMs: Date.parse("2026-12-05T21:05:00"),
+          }),
+        };
+      case "cancel_restore":
+        return;
+      case "restore_data":
+        await answered("restore");
+        if (unreadable) {
+          unreadable = undefined;
+          aside =
+            "C:\\Users\\Zoé\\AppData\\Local\\Playprint\\unreadable\\2026-12-13 21h05m00";
+          overview = { ...overview, active: false, status: { kind: "inactive" } };
+          changed();
+          return aside;
+        }
+        safetyCopy =
+          "C:\\Users\\Zoé\\AppData\\Local\\Playprint\\copies\\Avant restauration 2026-12-13 21h05m00.playprint";
+        changed();
+        return safetyCopy;
+      case "safety_copy":
+        return safetyCopy;
+      case "unreadable_files":
+        return aside;
+      case "erase_data":
+        await answered("erase");
+        overview = {
+          ...overview,
+          status: { kind: "inactive" },
+          active: false,
+          firstLaunch: "welcome",
+          nickname: null,
+          paused: false,
+          totalMs: 0,
+          games: [],
+          recent: [],
+        };
+        played.length = 0;
+        safetyCopy = null;
+        aside = null;
+        changed();
+        return;
       case "activate":
         start();
         changed();
@@ -342,6 +416,23 @@ if (screen === "game") {
       : overview.games[Number(place)];
   if (game?.ignored) press("#ignored-fold");
   if (game) press(`#game-${game.id}`);
+}
+if (state.data && (screen === "settings" || state.unreadable)) {
+  const { press: buttons } = state.data;
+  const until = async (selector: string) => {
+    for (;;) {
+      const button = document.querySelector<HTMLElement>(selector);
+      if (button && button.getAttribute("aria-disabled") !== "true") return button;
+      await wait(20);
+    }
+  };
+  await until(state.unreadable ? "#recover-data" : "#save-data");
+  document.querySelector("#part-data")?.scrollIntoView({ block: "center" });
+  for (const selector of buttons) {
+    const button = await until(selector);
+    button.focus();
+    button.click();
+  }
 }
 const period = ["week", "month", "year"].indexOf(chosen("period", "week"));
 if (period > 0 && screen !== "card") press(`.picker label:nth-of-type(${period + 1}) input`);

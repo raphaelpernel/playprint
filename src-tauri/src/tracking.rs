@@ -10,38 +10,118 @@ use playprint_core::engine::OBSERVE_EVERY_MS;
 use playprint_core::observe::SystemClock;
 use playprint_core::store::Store;
 use playprint_core::tracker::{Status, Tracker};
+use playprint_core::vault::{Held, Vault};
 use playprint_core::windows::WindowsObserver;
 use playprint_core::windows_events;
 use tauri::{AppHandle, Manager};
 
 use crate::covers;
+use crate::gate::{Gate, Inside};
 use crate::tray::Tray;
 use crate::window;
 
+/// The player chose something, and what it was about is not there any more.
+pub const CHANGED: &str = "Tes données viennent de changer. Recommence ce choix.";
+
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
+/// All the data is being replaced.
+pub const BUSY: &str = "Une autre action sur tes données est en cours. Attends qu'elle se termine.";
+
 /// The tracker, or why the local data could not be opened.
-pub struct Tracking(Mutex<Result<Tracker, String>>);
+///
+/// Whoever writes says how: `change` for what starts now, `with_same` for what
+/// waited for something slow, `follow` for the tracker's own work.
+pub struct Tracking {
+    held: Held,
+    gate: Gate,
+}
+
+pub fn open_tracker(database: &Path) -> Result<Tracker, String> {
+    Store::open(database)
+        .and_then(|store| {
+            Tracker::new(
+                store,
+                Box::new(SystemClock::new()),
+                Box::new(WindowsObserver),
+            )
+        })
+        .map_err(|error| error.to_string())
+}
 
 impl Tracking {
-    pub fn open(database: &Path) -> Self {
-        let tracker = Store::open(database)
-            .and_then(|store| {
-                Tracker::new(
-                    store,
-                    Box::new(SystemClock::new()),
-                    Box::new(WindowsObserver),
-                )
-            })
-            .map_err(|error| error.to_string());
-        Self(Mutex::new(tracker))
+    /// What the player confirmed is finished before anything is opened.
+    pub fn open(vault: &Vault) -> Self {
+        Self::new(vault.open(open_tracker))
     }
 
-    pub fn with<T>(&self, action: impl FnOnce(&mut Tracker) -> T) -> Result<T, String> {
+    pub fn new(tracker: Result<Tracker, String>) -> Self {
+        Self {
+            held: Mutex::new(tracker),
+            gate: Gate::default(),
+        }
+    }
+
+    /// For what replaces all the data at once.
+    pub fn held(&self) -> &Held {
+        &self.held
+    }
+
+    pub fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    /// Only reads.
+    pub fn with<T>(&self, action: impl FnOnce(&Tracker) -> T) -> Result<T, String> {
+        self.follow(|tracker| action(tracker))
+    }
+
+    /// To write something now. Refused while all the data is replaced.
+    pub fn enter(&self) -> Result<Inside<'_>, String> {
+        self.gate.try_enter().ok_or_else(|| BUSY.into())
+    }
+
+    /// The same, for something that is only in the database.
+    pub fn change<T>(&self, action: impl FnOnce(&mut Tracker) -> T) -> Result<T, String> {
+        let _inside = self.enter()?;
+        self.follow(action)
+    }
+
+    /// Outside of the gate: for the tracker's own work, which a replacement
+    /// holds back by itself, and for what is only in memory.
+    pub fn follow<T>(&self, action: impl FnOnce(&mut Tracker) -> T) -> Result<T, String> {
         self.lock()
             .as_mut()
             .map(action)
             .map_err(|error| error.clone())
+    }
+
+    /// Names the data there now, for `same` and `with_same`. Refused while it is
+    /// replaced: what the player chose is about the data that leaves.
+    pub fn data(&self) -> Result<u64, String> {
+        let _inside = self.enter()?;
+        self.with(Tracker::generation)
+    }
+
+    /// To write what waited for a drive since it was asked: other data may have
+    /// come meanwhile, where the same number is another game. Nothing can come
+    /// any more until the answer is dropped.
+    pub fn same(&self, data: u64) -> Result<Inside<'_>, String> {
+        let inside = self.gate.enter();
+        if self.with(Tracker::generation)? == data {
+            Ok(inside)
+        } else {
+            Err(CHANGED.into())
+        }
+    }
+
+    pub fn with_same<T>(
+        &self,
+        data: u64,
+        action: impl FnOnce(&mut Tracker) -> T,
+    ) -> Result<T, String> {
+        let _inside = self.same(data)?;
+        self.follow(action)
     }
 
     pub fn state(&self) -> State {
@@ -61,11 +141,11 @@ impl Tracking {
 
     pub fn stop(&self) {
         // Without data there is nothing to stop.
-        let _ = self.with(Tracker::stop);
+        let _ = self.follow(Tracker::stop);
     }
 
     fn lock(&self) -> MutexGuard<'_, Result<Tracker, String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -148,7 +228,7 @@ pub fn start(app: AppHandle, mut tray: Tray) {
             if let Err(error) = windows_events::listen(move |event| {
                 let _ = tracked
                     .state::<Tracking>()
-                    .with(|tracker| tracker.on_system_event(event));
+                    .follow(|tracker| tracker.on_system_event(event));
                 refresh(&tracked);
             }) {
                 eprintln!("No window for the events ({:#010x})", error.code().0);
@@ -161,7 +241,7 @@ pub fn start(app: AppHandle, mut tray: Tray) {
         let rhythm = Duration::from_millis(OBSERVE_EVERY_MS);
         let mut next = Instant::now();
         loop {
-            let _ = app.state::<Tracking>().with(Tracker::tick);
+            let _ = app.state::<Tracking>().follow(Tracker::tick);
             refresh(&app);
 
             next = (next + rhythm).max(Instant::now());
@@ -179,5 +259,16 @@ mod tests {
         for (now, wait) in [(0, 1_005), (999, 6), (1_000, 1_005), (4_200_400, 605)] {
             assert_eq!(until_next_second(now), Duration::from_millis(wait));
         }
+    }
+
+    #[test]
+    fn a_choice_made_on_other_data_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = |name: &str| open_tracker(&folder.path().join(name));
+        let tracking = Tracking::new(open("one.db"));
+        let data = tracking.data().unwrap();
+        assert_eq!(tracking.with_same(data, |_| 7), Ok(7));
+        *tracking.lock() = open("two.db");
+        assert_eq!(tracking.with_same(data, |_| 7), Err(CHANGED.into()));
     }
 }

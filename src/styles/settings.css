@@ -82,6 +82,101 @@
   font-size: 14px;
 }
 
+.saved .going {
+  color: var(--text-body);
+}
+
+.setting-private {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.setting-private svg {
+  margin-top: 2px;
+}
+
+.safety-copy {
+  display: grid;
+  gap: 4px;
+  justify-items: start;
+  margin-top: 6px;
+}
+
+.safety-copy .link {
+  min-height: 32px;
+  font-size: 14px;
+}
+
+.compare {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.compare th,
+.compare td {
+  padding: 9px 0 9px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  text-align: right;
+}
+
+.compare thead th {
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
+.compare tbody th {
+  padding-left: 0;
+  color: var(--text-body);
+  font-weight: 400;
+  text-align: left;
+}
+
+.compare td:last-child {
+  font-weight: 700;
+}
+
+/* The smallest window shows the whole comparison without scrolling. */
+@media (max-height: 720px) {
+  .compare th,
+  .compare td {
+    padding-block: 5px;
+  }
+}
+
+.compare th {
+  white-space: nowrap;
+}
+
+.compare td.compare-unreadable {
+  width: 42%;
+  vertical-align: middle;
+  color: var(--text-body);
+  font-weight: 400;
+}
+
+/* Also in Aperçu and Jeux, under what says that nothing can be read. */
+.recover {
+  max-width: 520px;
+}
+
+.recover .button {
+  margin: 24px 0 14px;
+}
+
+.dialog .save-first {
+  border-color: var(--border-strong);
+  margin-right: auto;
+}
+
+.first-page.unfinished {
+  display: grid;
+  gap: 20px;
+  padding-top: 96px;
+}
+
 .nickname .field {
   flex: none;
   width: 260px;

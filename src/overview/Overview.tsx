@@ -35,6 +35,8 @@ interface Props {
   onOpen: (game: number) => void;
   /** Kept by the page, for the way back from a game. */
   figures: RefObject<Figures | undefined>;
+  /** Offers a backup when the data cannot be read. */
+  recover: ReactNode;
   /** On the way back from a game: where Aperçu was left. */
   back: { scroll: number; focus: string } | undefined;
 }
@@ -85,7 +87,7 @@ export function Overview(props: Props) {
   return (
     <div className="page overview" data-stale={stale || undefined} aria-busy={stale}>
       <div className="empreinte" aria-hidden="true" />
-      {error ? <Unreadable reason={error} /> : overview && drawn && (
+      {error ? <Unreadable reason={error} recover={props.error && props.recover} /> : overview && drawn && (
         <Content {...props} overview={overview} stats={drawn.stats} />
       )}
     </div>
@@ -132,7 +134,7 @@ function Hero({ tools, children }: { tools?: ReactNode; children: ReactNode }) {
   );
 }
 
-function Unreadable({ reason }: { reason: string }) {
+function Unreadable({ reason, recover }: { reason: string; recover: ReactNode }) {
   return (
     <Hero>
       <div className="message" role="alert">
@@ -140,6 +142,7 @@ function Unreadable({ reason }: { reason: string }) {
         <p>{reason}</p>
         <p>Rien n’est compté pour l’instant. Playprint n’a rien effacé.</p>
       </div>
+      {recover}
     </Hero>
   );
 }

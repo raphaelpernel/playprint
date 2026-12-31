@@ -14,7 +14,10 @@ import { Games } from "./games/Games";
 import { FIRST_VIEW, type View } from "./games/list";
 import { Overview, type Figures } from "./overview/Overview";
 import { rankId } from "./overview/Ranking";
+import { canRecover, UNFINISHED } from "./settings/dataText";
+import { Recover } from "./settings/Recover";
 import { Settings } from "./settings/Settings";
+import { Unfinished } from "./settings/Unfinished";
 import { Profile } from "./shell/Profile";
 import { Sidebar, type Screen } from "./shell/Sidebar";
 import { TrackingCard } from "./shell/TrackingCard";
@@ -22,6 +25,9 @@ import { WindowBar } from "./shell/WindowBar";
 import { followSession, followTimer, openSession } from "./timer";
 import { same } from "./ui/same";
 import { useRefresh } from "./ui/useRefresh";
+
+/** Where the page goes once a backup replaced data that could not be read. */
+const RECOVERED = "restore-data";
 
 interface Visit {
   screen: Screen;
@@ -97,6 +103,18 @@ export function App() {
     ? undefined
     : overview?.games.find(({ id }) => id === visit.game);
 
+  /** Other data, or none: what was chosen or kept for the old one goes. */
+  const startOver = () => {
+    figures.current = undefined;
+    left.current = 0;
+    setPeriod({ kind: "week" });
+    setView(FIRST_VIEW);
+  };
+  const erased = () => {
+    startOver();
+    setVisit({ screen: "overview" });
+  };
+
   const openGames = () => setVisit({ screen: "games", focus: "title" });
   const openGame = useCallback((id: number) => {
     left.current = content.current?.scrollTop ?? 0;
@@ -128,6 +146,17 @@ export function App() {
       </div>
     );
   }
+  if (error?.includes(UNFINISHED)) {
+    return <Unfinished message={error} onErased={erased} />;
+  }
+  const recover = error && canRecover(error) && (
+    <Recover
+      onRecovered={() => {
+        startOver();
+        setVisit({ screen: "settings", focus: RECOVERED });
+      }}
+    />
+  );
   if (overview && step) return <FirstLaunch overview={overview} step={step} />;
   return (
     <div className="shell">
@@ -168,6 +197,7 @@ export function App() {
             onGames={openGames}
             onOpen={openFromOverview}
             figures={figures}
+            recover={recover}
             back={
               visit.focus ? { scroll: visit.scroll ?? 0, focus: visit.focus } : undefined
             }
@@ -181,6 +211,10 @@ export function App() {
             overview={overview}
             error={error}
             naming={visit.focus === "nickname"}
+            recovered={visit.focus === RECOVERED}
+            recover={recover}
+            onRestored={startOver}
+            onErased={erased}
           />
         ) : game && overview ? (
           <GamePage
@@ -199,6 +233,7 @@ export function App() {
             onAdding={setAdding}
             onOpen={openGame}
             refresh={refresh}
+            recover={recover}
           />
         )}
       </main>

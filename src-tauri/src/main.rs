@@ -4,7 +4,9 @@ mod alt;
 mod clipboard;
 mod commands;
 mod covers;
+mod data;
 mod detection;
+mod gate;
 mod snap;
 mod startup;
 mod tracking;
@@ -15,9 +17,11 @@ use std::sync::Arc;
 
 use playprint_core::chosen::Checks;
 use playprint_core::detection::Detection;
-use playprint_core::store::Step;
+use playprint_core::store::FIRST_COVERS;
+use playprint_core::vault::Vault;
 use tauri::{Manager, RunEvent, WindowEvent};
 
+use crate::data::Data;
 use crate::startup::{Registry, Startup};
 use crate::tracking::Tracking;
 
@@ -60,6 +64,13 @@ fn main() {
             commands::startup,
             commands::set_startup,
             commands::set_nickname,
+            commands::save_data,
+            commands::inspect_backup,
+            commands::cancel_restore,
+            commands::restore_data,
+            commands::erase_data,
+            commands::safety_copy,
+            commands::unreadable_files,
             commands::copy_test_image
         ])
         .register_asynchronous_uri_scheme_protocol(covers::SCHEME, covers::answer)
@@ -78,9 +89,19 @@ fn main() {
         })
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;
-            app.manage(Tracking::open(&data.join("playprint.db")));
+            let vault = Vault::new(data);
+            let tracking = Tracking::open(&vault);
+            let covers = tracking.with(|tracker| tracker.covers_folder());
+            if let Ok(Ok(covers)) = &covers {
+                vault.tidy(covers);
+            }
+            // Without readable data, there is no game to show a picture of.
+            let covers = covers.ok().and_then(Result::ok);
+            let pictures = vault.covers(covers.as_deref().unwrap_or(FIRST_COVERS));
+            app.manage(tracking);
+            app.manage(Data::new(vault));
             app.manage(Checks::default());
-            covers::prepare(app.handle(), data.join("covers"));
+            covers::prepare(app.handle(), pictures);
             app.manage(Startup::new(
                 window::product_name(app.handle()),
                 &std::env::current_exe()?,
@@ -90,13 +111,7 @@ fn main() {
             let tray = tray::create(app.handle())?;
             tracking::start(app.handle().clone(), tray);
             app.manage(Arc::new(Detection::default()));
-            // A new player first reads what Playprint looks at.
-            let first = app
-                .state::<Tracking>()
-                .with(|tracker| tracker.first_launch());
-            if first != Ok(Some(Step::Welcome)) {
-                detection::start(app.handle());
-            }
+            detection::start(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

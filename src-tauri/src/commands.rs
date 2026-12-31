@@ -12,12 +12,14 @@ use playprint_core::sources::folder;
 use playprint_core::stats::{Period, PeriodStats};
 use playprint_core::store::{GamesChoice, Step, Theme};
 use playprint_core::tracker::Overview;
+use playprint_core::vault::Summary;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::clipboard;
 use crate::covers::{self, Gallery, Row};
+use crate::data::{self, Data, Inspected};
 use crate::detection;
 use crate::startup::{self, Startup};
 use crate::tracking::{self, Tracking};
@@ -44,7 +46,7 @@ pub fn set_theme(
     theme: Theme,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.set_theme(theme))?
+        .change(|tracker| tracker.set_theme(theme))?
         .map_err(|error| error.to_string())?;
     window::set_theme(&app, theme);
     Ok(())
@@ -69,9 +71,10 @@ pub fn add_game(
     name: String,
     path: String,
 ) -> Result<bool, String> {
+    let data = tracking.data()?;
     let file = checked(&checks, Path::new(&path))?;
     let added = tracking
-        .with(|tracker| tracker.add_game(&name, &file))?
+        .with_same(data, |tracker| tracker.add_game(&name, &file))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
     covers::wake(&app);
@@ -87,12 +90,24 @@ pub fn change_file(
     game: GameId,
     path: String,
 ) -> Result<(), String> {
-    let file = checked(&checks, Path::new(&path))?;
+    let data = tracking.data()?;
+    change_to(&app, &tracking, &checks, (data, game), Path::new(&path))
+}
+
+/// `data` is where the player chose this game.
+fn change_to(
+    app: &AppHandle,
+    tracking: &Tracking,
+    checks: &Checks,
+    (data, game): (u64, GameId),
+    path: &Path,
+) -> Result<(), String> {
+    let file = checked(checks, path)?;
     tracking
-        .with(|tracker| tracker.change_file(game, &file))?
+        .with_same(data, |tracker| tracker.change_file(game, &file))?
         .map_err(|error| error.to_string())?;
-    tracking::refresh(&app);
-    covers::wake(&app);
+    tracking::refresh(app);
+    covers::wake(app);
     Ok(())
 }
 
@@ -104,10 +119,10 @@ pub fn rename_game(
     name: String,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.rename(game, &name))?
+        .change(|tracker| tracker.rename(game, &name))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
-    covers::wake(&app);
+    covers::permission_changed(&app);
     Ok(())
 }
 
@@ -131,9 +146,11 @@ pub fn delete_session(
     session: i64,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.delete_session(session))?
+        .change(|tracker| tracker.delete_session(session))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
+    // Perhaps the only one that confirmed the game.
+    covers::permission_changed(&app);
     Ok(())
 }
 
@@ -145,10 +162,10 @@ pub fn set_ignored(
     ignored: bool,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.set_ignored(game, ignored))?
+        .change(|tracker| tracker.set_ignored(game, ignored))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
-    covers::wake(&app);
+    covers::permission_changed(&app);
     Ok(())
 }
 
@@ -158,7 +175,7 @@ pub fn set_paused(
     tracking: State<'_, Tracking>,
     paused: bool,
 ) -> Result<(), String> {
-    tracking.with(|tracker| tracker.set_paused(paused))?;
+    tracking.follow(|tracker| tracker.set_paused(paused))?;
     tracking::refresh(&app);
     Ok(())
 }
@@ -190,11 +207,11 @@ pub fn choose_game_file(
     game: GameId,
     file: String,
 ) -> Result<(), String> {
+    let data = tracking.data()?;
     let (folder, _) = tracking
         .with(|tracker| tracker.folder_of(game))?
         .map_err(|error| error.to_string())?;
-    let path = folder.join(&file).to_string_lossy().into_owned();
-    change_file(app, tracking, checks, game, path)
+    change_to(&app, &tracking, &checks, (data, game), &folder.join(&file))
 }
 
 #[tauri::command(async)]
@@ -205,12 +222,13 @@ pub fn covers(gallery: State<'_, Gallery>) -> Vec<Row> {
 #[tauri::command(async)]
 pub fn set_cover(
     app: AppHandle,
+    tracking: State<'_, Tracking>,
     gallery: State<'_, Gallery>,
     checks: State<'_, Checks>,
     game: GameId,
     path: String,
 ) -> Result<(), String> {
-    gallery.set(&checks, game, Path::new(&path))?;
+    gallery.set(&tracking, &checks, game, Path::new(&path))?;
     window::tell_covers(&app);
     Ok(())
 }
@@ -218,10 +236,11 @@ pub fn set_cover(
 #[tauri::command(async)]
 pub fn remove_cover(
     app: AppHandle,
+    tracking: State<'_, Tracking>,
     gallery: State<'_, Gallery>,
     game: GameId,
 ) -> Result<(), String> {
-    gallery.remove(game)?;
+    gallery.remove(&tracking, game)?;
     window::tell_covers(&app);
     covers::wake(&app);
     Ok(())
@@ -256,7 +275,13 @@ pub fn startup(startup: State<'_, Startup>) -> Result<startup::State, String> {
 }
 
 #[tauri::command(async)]
-pub fn set_startup(startup: State<'_, Startup>, on: bool) -> Result<(), String> {
+pub fn set_startup(
+    tracking: State<'_, Tracking>,
+    startup: State<'_, Startup>,
+    on: bool,
+) -> Result<(), String> {
+    // An erasure removes the entry: none may come in the middle.
+    let _inside = tracking.enter()?;
     startup.set(on)
 }
 
@@ -267,7 +292,7 @@ pub fn set_nickname(
     name: String,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.set_nickname(&name))?
+        .change(|tracker| tracker.set_nickname(&name))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
     Ok(())
@@ -277,7 +302,7 @@ pub fn set_nickname(
 #[tauri::command(async)]
 pub fn activate(app: AppHandle, tracking: State<'_, Tracking>) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.activate())?
+        .change(|tracker| tracker.activate())?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
     Ok(())
@@ -291,7 +316,7 @@ pub fn first_launch_step(
     step: Step,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.set_step(step))?
+        .change(|tracker| tracker.set_step(step))?
         .map_err(|error| error.to_string())?;
     after_first_launch_step(&app);
     Ok(())
@@ -304,7 +329,7 @@ pub fn first_launch_games(
     choice: GamesChoice,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.keep_games(&choice))?
+        .change(|tracker| tracker.keep_games(&choice))?
         .map_err(|error| error.to_string())?;
     after_first_launch_step(&app);
     Ok(())
@@ -323,12 +348,16 @@ pub fn finish_first_launch(
 ) -> Result<(), String> {
     let record = || {
         tracking
-            .with(|tracker| tracker.finish_first_launch(activate, choice.as_ref()))?
+            .follow(|tracker| tracker.finish_first_launch(activate, choice.as_ref()))?
             .map_err(|error| error.to_string())
     };
-    match open_with_windows {
-        Some(on) => startup.set_with(on, record)?,
-        None => record()?,
+    {
+        // Both are written before an erasure, or neither.
+        let _inside = tracking.enter()?;
+        match open_with_windows {
+            Some(on) => startup.set_with(on, record)?,
+            None => record()?,
+        }
     }
     after_first_launch_step(&app);
     Ok(())
@@ -337,18 +366,16 @@ pub fn finish_first_launch(
 fn after_first_launch_step(app: &AppHandle) {
     tracking::refresh(app);
     covers::permission_changed(app);
-    // The stores are not read while the player is on the first page.
-    let first = app
-        .state::<Tracking>()
-        .with(|tracker| tracker.first_launch());
-    if first != Ok(Some(Step::Welcome)) {
-        detection::start_once(app);
-    }
+    detection::start_once(app);
 }
 
 #[tauri::command(async)]
-pub fn delete_covers(app: AppHandle, gallery: State<'_, Gallery>) -> Result<(), String> {
-    let deleted = gallery.delete_all();
+pub fn delete_covers(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    gallery: State<'_, Gallery>,
+) -> Result<(), String> {
+    let deleted = gallery.delete_all(&tracking);
     window::tell_covers(&app);
     covers::wake(&app);
     deleted
@@ -361,10 +388,52 @@ pub fn set_cover_download(
     allowed: bool,
 ) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.set_cover_download(allowed))?
+        .change(|tracker| tracker.set_cover_download(allowed))?
         .map_err(|error| error.to_string())?;
     covers::permission_changed(&app);
     Ok(())
+}
+
+/// `path` was chosen in the window Windows opens to save a file.
+#[tauri::command(async)]
+pub fn save_data(app: AppHandle, path: String) -> Result<Summary, String> {
+    data::save(&app, Path::new(&path))
+}
+
+/// Checks a file and says what it holds. Nothing changes yet.
+#[tauri::command(async)]
+pub fn inspect_backup(app: AppHandle, path: String) -> Result<Inspected, String> {
+    data::inspect(&app, Path::new(&path))
+}
+
+/// The player saw what the file holds, and does not want it.
+#[tauri::command(async)]
+pub fn cancel_restore(data: State<'_, Data>) {
+    data.forget();
+}
+
+/// Puts what `inspect_backup` checked in place of everything. Returns where the
+/// data it replaces was copied, or its files moved if they cannot be read.
+#[tauri::command(async)]
+pub fn restore_data(app: AppHandle) -> Result<String, String> {
+    data::restore(&app)
+}
+
+#[tauri::command(async)]
+pub fn erase_data(app: AppHandle) -> Result<(), String> {
+    data::erase(&app)
+}
+
+/// Where the data replaced by the last restore is.
+#[tauri::command(async)]
+pub fn safety_copy(data: State<'_, Data>) -> Option<String> {
+    data.last_copy()
+}
+
+/// Where the last files that could not be read are.
+#[tauri::command(async)]
+pub fn unreadable_files(data: State<'_, Data>) -> Option<String> {
+    data.last_unreadable()
 }
 
 #[tauri::command(async)]

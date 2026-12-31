@@ -1,7 +1,8 @@
 //! Joins observation, engine and store. Runs without any window.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{NaiveDate, TimeZone};
 use serde::Serialize;
@@ -211,6 +212,16 @@ pub struct Tracker {
     /// Ticks have kept their rhythm since then.
     steady_since: Option<Moment>,
     stopped: bool,
+    /// Nothing is looked at while the data is being replaced.
+    held: bool,
+    /// Changes when the data is no longer the same.
+    generation: u64,
+}
+
+/// Never the same twice while the app runs.
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Tracker {
@@ -245,6 +256,8 @@ impl Tracker {
             beat: None,
             steady_since: None,
             stopped: false,
+            held: false,
+            generation: next_generation(),
         };
         tracker.load_games()?;
         Ok(tracker)
@@ -252,7 +265,7 @@ impl Tracker {
 
     /// One observation. Call it every `engine::OBSERVE_EVERY_MS`.
     pub fn tick(&mut self) {
-        if self.stopped {
+        if self.stopped || self.held {
             return;
         }
         if !self.active {
@@ -292,6 +305,61 @@ impl Tracker {
             self.stopped = true;
             self.end_session();
         }
+    }
+
+    /// Ends the session and looks at nothing until `release`. Refused when the
+    /// session cannot be saved: it would be in no copy.
+    pub fn hold(&mut self) -> Result<(), String> {
+        self.end_session();
+        if let Some(error) = &self.save_error {
+            return Err(error.clone());
+        }
+        self.held = true;
+        Ok(())
+    }
+
+    /// The next observations count again, in a new session.
+    pub fn release(&mut self) {
+        self.held = false;
+    }
+
+    /// Everything comes from `staged`, or nothing changes. What it holds is
+    /// read before: once written, nothing can fail any more.
+    pub(crate) fn replace_with(
+        &mut self,
+        staged: &Path,
+        covers: &str,
+        between: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        let next = Store::staged(staged)?;
+        let (rules, names, nickname) = (rules_of(&next)?, names_of(&next)?, next.nickname()?);
+        drop(next);
+        self.store.replace_with(staged, covers, between)?;
+        (self.rules, self.names, self.nickname) = (rules, names, nickname);
+        self.engine = Engine::default();
+        self.sources.clear();
+        self.hints.clear();
+        (self.denied, self.denied_utc_ms) = (false, None);
+        self.generation = next_generation();
+        // The one that may be running is for the earlier data.
+        self.detecting = false;
+        Ok(())
+    }
+
+    /// Names this data. What was asked or read for other data must neither
+    /// start nor be applied here.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The data to read the stores for: not before the player has read what
+    /// Playprint looks at.
+    pub fn may_look_for_games(&self) -> Option<u64> {
+        (self.first_launch != Some(Step::Welcome)).then_some(self.generation)
+    }
+
+    pub fn covers_folder(&self) -> Result<String, StoreError> {
+        self.store.covers_folder()
     }
 
     pub fn is_active(&self) -> bool {
@@ -435,13 +503,28 @@ impl Tracker {
         Ok(added)
     }
 
-    pub fn set_detecting(&mut self, detecting: bool) {
-        self.detecting = detecting;
+    /// The start of a detection for the data `asked_for`, if it is this one.
+    pub fn start_detection(&mut self, asked_for: u64) {
+        self.detecting |= asked_for == self.generation;
+    }
+
+    /// The end of a detection that was asked for the data `asked_for`. Nothing
+    /// of it goes into the data that took its place.
+    pub fn finish_detection(
+        &mut self,
+        asked_for: u64,
+        detected: Vec<Detected>,
+    ) -> Result<(), GameError> {
+        if asked_for != self.generation {
+            return Ok(());
+        }
+        self.detecting = false;
+        self.apply_detection(detected)
     }
 
     /// Records what the stores have. It never creates time: only the next
     /// observations do. A source that fails does not stop the others.
-    pub fn apply_detection(&mut self, detected: Vec<Detected>) -> Result<(), GameError> {
+    fn apply_detection(&mut self, detected: Vec<Detected>) -> Result<(), GameError> {
         let now = self.clock.now().utc_ms;
         let mut result = Ok(());
         self.sources.clear();
@@ -468,6 +551,8 @@ impl Tracker {
             .into_iter()
             .find(|known| known.id == game)
             .and_then(|known| known.title)
+            // The folder of a title this PC does not have is only words.
+            .filter(|title| title.installed)
             .ok_or(StoreError::UnknownGame)?;
         let hint = self.hints.get(&(title.source.key(), title.id)).cloned();
         Ok((PathBuf::from(title.folder), hint))
@@ -751,19 +836,23 @@ impl Tracker {
     }
 
     fn load_games(&mut self) -> Result<(), StoreError> {
-        self.rules = Rules::build(&self.store.claims()?);
-        self.names = self
-            .store
-            .games()?
-            .into_iter()
-            .map(|game| (game.id, game.name))
-            .collect();
+        self.rules = rules_of(&self.store)?;
+        self.names = names_of(&self.store)?;
         Ok(())
     }
 
     fn name(&self, game: GameId) -> String {
         self.names.get(&game).cloned().unwrap_or_default()
     }
+}
+
+fn rules_of(store: &Store) -> Result<Rules, StoreError> {
+    Ok(Rules::build(&store.claims()?))
+}
+
+fn names_of(store: &Store) -> Result<HashMap<GameId, String>, StoreError> {
+    let games = store.games()?.into_iter();
+    Ok(games.map(|game| (game.id, game.name)).collect())
 }
 
 /// What one source has, once the rules were applied and its folders resolved.
@@ -860,7 +949,7 @@ fn checked_name(name: &str) -> Result<&str, GameError> {
     Ok(name)
 }
 
-fn checked_nickname(name: &str) -> Result<Option<String>, GameError> {
+pub(crate) fn checked_nickname(name: &str) -> Result<Option<String>, GameError> {
     let shown: String = name.chars().filter(|c| !c.is_control()).collect();
     // Direction marks and joiners alone draw nothing.
     let is_blank = |c: char| {
@@ -1046,6 +1135,36 @@ mod tests {
             Box::new(computer.clone()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn nothing_is_looked_at_while_the_tracking_is_held() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.hold().unwrap();
+        assert_eq!(bench.sessions(), (vec![60], false));
+        let looks = bench.computer.0.lock().unwrap().looks;
+        bench.show(Some(&game), 600);
+        assert_eq!(bench.computer.0.lock().unwrap().looks, looks);
+        assert_eq!(bench.total(), 60);
+        // Nothing of what was not seen is added after.
+        bench.tracker.release();
+        bench.show(Some(&game), 30);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 30], false));
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_saved_refuses_the_hold() {
+        let (mut bench, game) = Bench::playing();
+        let database = bench.folder.path().join("db").join("playprint.db");
+        let lock = rusqlite::Connection::open(database).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(bench.tracker.hold().is_err());
+        lock.execute_batch("ROLLBACK").unwrap();
+        // The tracking goes on, and the end of the session is not lost.
+        bench.show(Some(&game), 30);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 30], false));
     }
 
     #[test]
@@ -1878,6 +1997,40 @@ mod tests {
     }
 
     #[test]
+    fn a_detection_gives_nothing_to_the_data_that_took_the_place_of_its_own() {
+        let mut bench = Bench::new();
+        bench.install(10, "Étoile", "Etoile", &["Etoile.exe"]);
+        bench.steam();
+        let scans = scan_all(&Places::under(bench.folder.path()));
+        let detected = || scans.iter().map(Detected::from_scan).collect::<Vec<_>>();
+        let asked_for = bench.tracker.may_look_for_games().unwrap();
+        bench.tracker.start_detection(asked_for);
+        assert!(bench.tracker.has_looked_for_games());
+
+        // Other data comes while the disk is read.
+        let staged = bench.folder.path().join("staged.db");
+        drop(Store::open(&staged).unwrap());
+        let tracker = &mut bench.tracker;
+        tracker
+            .replace_with(&staged, "covers", &mut || Ok(()))
+            .unwrap();
+        // It waits for a detection of its own, not for that one.
+        assert!(!tracker.has_looked_for_games());
+        tracker.start_detection(asked_for);
+        tracker.finish_detection(asked_for, detected()).unwrap();
+        assert!(!tracker.has_looked_for_games());
+        assert!(bench.games().is_empty());
+
+        let asked_for = bench.tracker.may_look_for_games().unwrap();
+        bench.tracker.start_detection(asked_for);
+        bench
+            .tracker
+            .finish_detection(asked_for, detected())
+            .unwrap();
+        assert_eq!(bench.games().len(), 1);
+    }
+
+    #[test]
     fn a_refresh_changes_nothing_for_a_game_in_progress() {
         let mut bench = Bench::new();
         let game = bench.install(10, "Étoile", "Etoile", &["Etoile.exe"]);
@@ -2215,8 +2368,9 @@ mod tests {
             let (told, held, finished) =
                 (Arc::clone(&tracker), Arc::clone(&tracker), finished.clone());
             let root = folder.path().to_path_buf();
+            let asked_for = tracker.lock().unwrap().generation();
             detection.start(
-                move || told.lock().unwrap().set_detecting(true),
+                move || told.lock().unwrap().start_detection(asked_for),
                 move || {
                     *reads.lock().unwrap() += 1;
                     // The folder that does not answer.
@@ -2225,8 +2379,7 @@ mod tests {
                 },
                 move |detected| {
                     let mut tracker = held.lock().unwrap();
-                    tracker.apply_detection(detected).unwrap();
-                    tracker.set_detecting(false);
+                    tracker.finish_detection(asked_for, detected).unwrap();
                     finished.send(()).unwrap();
                 },
             )

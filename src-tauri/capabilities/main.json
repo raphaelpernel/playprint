@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The only rights the page has: listen to the app, open the file picker, and work its own window bar.",
+  "description": "The only rights the page has: listen to the app, open the file pickers, and work its own window bar.",
   "windows": [
     "main"
   ],
@@ -14,6 +14,7 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",
     "core:window:allow-close",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }

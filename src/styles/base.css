@@ -37,7 +37,8 @@
 .rank-text > :not(.cut),
 .found-top > p,
 .history-foot p,
-.history table {
+.history table,
+.compare td {
   font-variant-numeric: tabular-nums;
 }
 
@@ -171,6 +172,16 @@ svg {
 
 .button.danger:hover {
   background: var(--danger-hover);
+}
+
+.button.danger-outline {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: none;
+}
+
+.button.danger-outline:hover {
+  background: var(--hover);
 }
 
 .link {
