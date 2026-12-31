@@ -37,7 +37,10 @@ use crate::path::is_link;
 use crate::store::{FIRST_COVERS, Store, StoreError, VERSION, is_covers_folder, version};
 use crate::tracker::Tracker;
 
+use draft::Draft;
+
 mod check;
+mod draft;
 mod file;
 #[cfg(test)]
 mod tests;
@@ -105,6 +108,14 @@ pub enum VaultError {
     NotSaved(io::Error),
     #[error("Le fichier écrit ne se relit pas correctement. Il n'a pas été gardé.")]
     NotVerified,
+    #[error(
+        "« {0} » existe déjà dans ce dossier et n'a pas été remplacé. Enregistre l'image sous un autre nom."
+    )]
+    Taken(String),
+    #[error(
+        "Un enregistrement n'a pas abouti : son fichier provisoire est resté dans le dossier choisi, « {0} ». Supprime-le."
+    )]
+    Left(String),
     #[error("La copie de tes données actuelles n'a pas pu être faite. {0}")]
     NoCopy(Box<VaultError>),
     #[error(
@@ -182,6 +193,7 @@ enum Step {
     Mark,
     Erase,
     Unmark,
+    Leave,
 }
 
 #[cfg(test)]
@@ -256,6 +268,13 @@ impl Vault {
         target: &Path,
         now_utc_ms: i64,
     ) -> Result<Summary, VaultError> {
+        self.is_elsewhere(target)?;
+        self.write(covers, target, now_utc_ms)
+    }
+
+    /// What is in Playprint's own folder disappears with the data. Answers with the
+    /// folder of `target`.
+    fn is_elsewhere(&self, target: &Path) -> Result<PathBuf, VaultError> {
         let folder = target
             .parent()
             .ok_or_else(|| VaultError::NotSaved(ErrorKind::NotFound.into()))?
@@ -263,7 +282,65 @@ impl Vault {
         if folder.starts_with(self.root.canonicalize()?) {
             return Err(VaultError::OwnFolder);
         }
-        self.write(covers, target, now_utc_ms)
+        Ok(folder)
+    }
+
+    /// Saves an image to share. An earlier file there is replaced at the end, or
+    /// not at all; without `replace`, never. False if it is no longer wanted, which
+    /// is asked again after everything that may wait for the disk: until the name
+    /// is given, what may have just been hidden is in no file that can be read.
+    pub fn save_image(
+        &self,
+        target: &Path,
+        image: &[u8],
+        replace: bool,
+        is_wanted: impl Fn() -> bool,
+    ) -> Result<bool, VaultError> {
+        let folder = self.is_elsewhere(target)?;
+        let name = target.file_name().unwrap_or_default();
+        let target = folder.join(name);
+        let taken = || VaultError::Taken(name.to_string_lossy().into_owned());
+        let is_there = is_taken(&target);
+        if is_there && !replace {
+            return Err(taken());
+        }
+        if !is_wanted() {
+            return Ok(false);
+        }
+        let mut draft = Draft::beside(&target)?;
+        let _ = self.at(Step::Mark).and_then(|()| draft.mark());
+        let mut work = || {
+            if !is_wanted() {
+                return Ok(false);
+            }
+            draft.write(image)?;
+            if !is_wanted() {
+                return Ok(false);
+            }
+            draft.sync()?;
+            // Nobody agreed to replace a file that came since.
+            draft.place(&target, is_there, || {
+                self.at(Step::Place)?;
+                Ok(is_wanted())
+            })
+        };
+        let saved = work();
+        if matches!(saved, Ok(true)) {
+            return Ok(true);
+        }
+        let removed = draft.remove(|remove| {
+            patiently(|| {
+                self.at(Step::Leave)?;
+                remove()
+            })
+        });
+        if let Err(name) = removed {
+            return Err(VaultError::Left(name.to_string_lossy().into_owned()));
+        }
+        saved.map_err(|error: io::Error| match error.kind() {
+            ErrorKind::AlreadyExists => taken(),
+            _ => error.into(),
+        })
     }
 
     fn write(

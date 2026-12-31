@@ -11,6 +11,7 @@ import "./styles/games.css";
 import "./styles/game.css";
 import "./styles/settings.css";
 import "./styles/first.css";
+import "./styles/share.css";
 
 followTheme();
 const root = document.getElementById("root");

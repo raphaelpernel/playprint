@@ -42,6 +42,9 @@ import Sort from "@appica/icons-react/icons/system/sort-descending";
 import Trash from "@appica/icons-react/icons/system/trash";
 import Undo from "@appica/icons-react/icons/arrows/arrow-back-up";
 import Window from "@appica/icons-react/icons/buildings/window";
+import Copy from "@appica/icons-react/icons/document/clipboard-copy";
+import Save from "@appica/icons-react/icons/devices/device-floppy";
+import Share from "@appica/icons-react/icons/arrows/share-3";
 import Close from "@appica/icons-react/icons/system/x";
 
 /** Each one by its own path, so that only these reach the build. */
@@ -68,6 +71,7 @@ const ICONS = {
   window: Window,
   calendar: Calendar,
   close: Close,
+  copy: Copy,
   gamepad: Gamepad,
   gamepadFilled: GamepadFilled,
   grid: Grid,
@@ -87,9 +91,11 @@ const ICONS = {
   radarOff: RadarOff,
   restore: Restore,
   right: Right,
+  save: Save,
   sessions: Stack,
   settings: Settings,
   settingsFilled: SettingsFilled,
+  share: Share,
   user: User,
 };
 

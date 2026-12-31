@@ -22,5 +22,8 @@ export function followCovers() {
   return onCoversChanged(read);
 }
 
+/** Of every game. */
+export const useAllArt = () => art.use((all) => all);
+
 export const useArt = (game: number | undefined) =>
   art.use((all) => (game === undefined ? undefined : all.get(game)));

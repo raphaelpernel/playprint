@@ -22,7 +22,7 @@ use crate::startup::Startup;
 use crate::tracking::{self, BUSY, Tracking, open_tracker};
 use crate::window;
 
-const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
+pub const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
 
 /// What a file holds, and what is there now.
 #[derive(Serialize)]

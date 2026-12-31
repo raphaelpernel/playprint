@@ -1,6 +1,6 @@
 //! Joins observation, engine and store. Runs without any window.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -15,9 +15,12 @@ use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, local_day, report};
 use crate::rules::{Decision, Rules, decide};
+use crate::share::{OpenCard, Reading, ShareFigures, share_figures};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
-use crate::stats::{Period, PeriodStats, period_stats};
-use crate::store::{Added, FoundTitle, Game, GamesChoice, Step, Store, StoreError, Theme};
+use crate::stats::{Period, PeriodStats, days_of, period_stats};
+use crate::store::{
+    Added, CardChoice, FoundTitle, Game, GamesChoice, Step, Store, StoreError, Theme,
+};
 
 const RECENT_SESSIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 80;
@@ -216,6 +219,10 @@ pub struct Tracker {
     held: bool,
     /// Changes when the data is no longer the same.
     generation: u64,
+    /// Of the shared card the player is choosing.
+    card: Option<Reading>,
+    /// The highest number that `open_card` answered, whatever became of it.
+    last_opening: u64,
 }
 
 /// Never the same twice while the app runs.
@@ -258,6 +265,8 @@ impl Tracker {
             stopped: false,
             held: false,
             generation: next_generation(),
+            card: None,
+            last_opening: 0,
         };
         tracker.load_games()?;
         Ok(tracker)
@@ -341,6 +350,7 @@ impl Tracker {
         self.hints.clear();
         (self.denied, self.denied_utc_ms) = (false, None);
         self.generation = next_generation();
+        self.card = None;
         // The one that may be running is for the earlier data.
         self.detecting = false;
         Ok(())
@@ -759,6 +769,98 @@ impl Tracker {
         ))
     }
 
+    /// Reads what the shared card is made from, up to now. It stays as it is until
+    /// the next call, or until other data comes: a call that fails changes nothing.
+    /// `opening` is above the one of the call before. `None` when a later one was
+    /// already answered: they may come in any order.
+    pub fn open_card<Tz: TimeZone>(
+        &mut self,
+        opening: u64,
+        period: Period,
+        timezone: &Tz,
+    ) -> Result<Option<OpenCard>, StoreError> {
+        if opening <= self.last_opening {
+            return Ok(None);
+        }
+        let taken_utc_ms = self.clock.now().utc_ms;
+        let today = local_day(taken_utc_ms, timezone);
+        let mut sessions = self.store.sessions()?;
+        self.include_unsaved_time(&mut sessions);
+        let days = days_of(period, today);
+        let is_running = |session: &&SessionRecord| {
+            let end = session.end_utc_ms().map(|end| local_day(end, timezone));
+            !session.closed && end.is_some_and(|end| days.contains(&end))
+        };
+        let running = sessions.iter().find(is_running).map(|one| one.game);
+        let total_ms = report(&sessions, timezone).total_ms;
+        let reading = Reading {
+            opening,
+            sessions,
+            names: self.names.clone(),
+            today,
+        };
+        let nothing = BTreeSet::new();
+        let games = self.figures_of(&reading, period, &nothing, timezone)?.games;
+        let opened = OpenCard {
+            taken_utc_ms,
+            total_ms,
+            running,
+            games,
+            hidden: self.store.hidden_games()?,
+            choice: self.store.card_choice()?,
+        };
+        self.card = Some(reading);
+        self.last_opening = opening;
+        Ok(Some(opened))
+    }
+
+    /// The figures of the card without the hidden games, from the reading of
+    /// `opening`. `None` when it is not there any more: opened again since, or other
+    /// data came.
+    pub fn share_figures<Tz: TimeZone>(
+        &self,
+        opening: u64,
+        period: Period,
+        hidden: &BTreeSet<GameId>,
+        timezone: &Tz,
+    ) -> Result<Option<ShareFigures>, StoreError> {
+        let reading = self.card.as_ref().filter(|card| card.opening == opening);
+        reading
+            .map(|reading| self.figures_of(reading, period, hidden, timezone))
+            .transpose()
+    }
+
+    fn figures_of<Tz: TimeZone>(
+        &self,
+        reading: &Reading,
+        period: Period,
+        hidden: &BTreeSet<GameId>,
+        timezone: &Tz,
+    ) -> Result<ShareFigures, StoreError> {
+        let since = self.store.tracking_since_without(hidden)?;
+        Ok(share_figures(
+            &reading.sessions,
+            hidden,
+            period,
+            reading.today,
+            since.map(|first| local_day(first, timezone)),
+            timezone,
+            |game| reading.names.get(&game).cloned().unwrap_or_default(),
+        ))
+    }
+
+    /// For every later card: `hidden` is all of them.
+    pub fn set_hidden_games(&mut self, hidden: &BTreeSet<GameId>) -> Result<(), StoreError> {
+        self.store.set_hidden_games(hidden)
+    }
+
+    pub fn set_card_choice(&mut self, mut choice: CardChoice) -> Result<(), GameError> {
+        if let Some(name) = choice.nickname {
+            choice.nickname = Some(checked_nickname(&name)?.unwrap_or_default());
+        }
+        Ok(self.store.set_card_choice(&choice)?)
+    }
+
     fn today<Tz: TimeZone>(&self, timezone: &Tz) -> NaiveDate {
         local_day(self.clock.now().utc_ms, timezone)
     }
@@ -1135,6 +1237,170 @@ mod tests {
             Box::new(computer.clone()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_card_stays_as_it_was_read_until_it_is_opened_again() {
+        let mut bench = Bench::new();
+        let (one, two) = (bench.exe("one.exe"), bench.exe("two.exe"));
+        let first = bench.add("Lune Rousse", &one);
+        bench.show(Some(&one), 100);
+        bench.show(None, 200);
+        let second = bench.add("Vieux Donjon", &two);
+        bench.show(Some(&two), 60);
+
+        let nothing = BTreeSet::new();
+        assert!(
+            bench
+                .tracker
+                .share_figures(1, Period::Week, &nothing, &Utc)
+                .unwrap()
+                .is_none()
+        );
+        let opened = bench
+            .tracker
+            .open_card(1, Period::Week, &Utc)
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened.running, Some(second));
+        let of = |bench: &Bench, opening: u64, hidden: &[GameId]| {
+            let hidden = hidden.iter().copied().collect();
+            let figures = bench
+                .tracker
+                .share_figures(opening, Period::Week, &hidden, &Utc);
+            figures.unwrap()
+        };
+        let read = |bench: &Bench, hidden: &[GameId]| of(bench, 1, hidden).unwrap();
+        let before = read(&bench, &[]);
+        assert_eq!(before.total_ms, opened.total_ms);
+        assert_eq!(before.games, opened.games);
+
+        // The session goes on, the week too, and the game gets another name.
+        bench.show(Some(&two), 60);
+        bench.sleep(9 * 24 * 3_600);
+        bench.tracker.rename(second, "Autre nom").unwrap();
+        assert_eq!(read(&bench, &[]), before);
+        let alone = read(&bench, &[second]);
+        assert_eq!(alone.total_ms, before.games[0].duration_ms);
+        assert_eq!(alone.games[0].id, first);
+        assert_eq!((alone.from, alone.to), (before.from, before.to));
+
+        let again = bench
+            .tracker
+            .open_card(2, Period::Week, &Utc)
+            .unwrap()
+            .unwrap();
+        assert!(again.taken_utc_ms > opened.taken_utc_ms);
+        assert!(again.total_ms > opened.total_ms);
+        let after = of(&bench, 2, &[]).unwrap();
+        assert_ne!(after.from, before.from);
+        assert_eq!(
+            of(&bench, 1, &[]),
+            None,
+            "never the figures of another card"
+        );
+
+        // An opening that was slow to come changes nothing.
+        let late = bench.tracker.open_card(1, Period::Week, &Utc).unwrap();
+        assert_eq!(late, None);
+        assert_eq!(of(&bench, 2, &[]).unwrap(), after);
+        // Neither does one that fails at its very end.
+        let database = bench.folder.path().join("db").join("playprint.db");
+        rusqlite::Connection::open(database)
+            .unwrap()
+            .execute_batch("DROP TABLE preferences")
+            .unwrap();
+        bench.sleep(9 * 24 * 3_600);
+        assert!(bench.tracker.open_card(3, Period::Week, &Utc).is_err());
+        assert_eq!(of(&bench, 2, &[]).unwrap(), after);
+    }
+
+    #[test]
+    fn the_card_only_names_a_running_game_that_it_counts() {
+        let (mut bench, game) = Bench::playing();
+        let running = |bench: &mut Bench, opening: u64, period: Period| {
+            let opened = bench.tracker.open_card(opening, period, &Utc);
+            opened.unwrap().unwrap().running
+        };
+        assert_eq!(running(&mut bench, 1, Period::Week), Some(1));
+        let year = chrono::Datelike::year(&bench.tracker.today(&Utc)) - 1;
+        assert_eq!(running(&mut bench, 2, Period::Year { year }), None);
+        bench.show(None, 200);
+        assert_eq!(running(&mut bench, 3, Period::Week), None);
+        // Played again, after the reading.
+        bench.show(Some(&game), 60);
+        assert_eq!(running(&mut bench, 4, Period::Week), Some(1));
+    }
+
+    #[test]
+    fn hiding_a_game_only_changes_the_card() {
+        let (mut bench, _) = Bench::playing();
+        let hidden = BTreeSet::from([1, 999]);
+        let seen = |bench: &Bench| {
+            let tracker = &bench.tracker;
+            let overview = tracker.overview(&Utc).unwrap();
+            let history = tracker.history(1, Span::All, 0, 9, &Utc).unwrap();
+            (
+                serde_json::to_string(&overview).unwrap(),
+                serde_json::to_string(&history).unwrap(),
+                tracker.stats(Period::Week, &Utc).unwrap(),
+            )
+        };
+        let before = seen(&bench);
+        bench.tracker.set_hidden_games(&hidden).unwrap();
+        assert_eq!(seen(&bench), before);
+
+        bench.restart();
+        let opened = bench
+            .tracker
+            .open_card(3, Period::Week, &Utc)
+            .unwrap()
+            .unwrap();
+        // The one that does not exist is not kept.
+        assert_eq!(opened.hidden, BTreeSet::from([1]));
+        assert_eq!(opened.games.len(), 1, "it can be shown again");
+        bench.tracker.set_hidden_games(&BTreeSet::new()).unwrap();
+        let opened = bench
+            .tracker
+            .open_card(4, Period::Week, &Utc)
+            .unwrap()
+            .unwrap();
+        assert!(opened.hidden.is_empty());
+    }
+
+    #[test]
+    fn the_choices_of_the_card_are_kept() {
+        let mut bench = Bench::new();
+        let mut kept = |choice: Option<CardChoice>| {
+            if let Some(choice) = choice {
+                bench.tracker.set_card_choice(choice).unwrap();
+            }
+            bench.restart();
+            bench
+                .tracker
+                .open_card(5, Period::Week, &Utc)
+                .unwrap()
+                .unwrap()
+                .choice
+        };
+        let choice = |on: bool, nickname: Option<&str>| CardChoice {
+            covers: on,
+            with_nickname: on,
+            nickname: nickname.map(Into::into),
+        };
+        assert_eq!(kept(None), choice(true, None));
+        assert_eq!(
+            kept(Some(choice(false, Some("  Zoé ")))),
+            choice(false, Some("Zoé"))
+        );
+        // Nothing on the card is not the nickname of the settings.
+        assert_eq!(kept(Some(choice(true, Some("  ")))), choice(true, Some("")));
+        assert_eq!(kept(Some(choice(true, None))), choice(true, None));
+        let long = choice(false, Some(&"é".repeat(31)));
+        assert!(matches!(
+            bench.tracker.set_card_choice(long),
+            Err(GameError::LongNickname)
+        ));
     }
 
     #[test]

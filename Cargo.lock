@@ -2513,6 +2513,7 @@ dependencies = [
  "arboard",
  "chrono",
  "image",
+ "percent-encoding",
  "playprint-core",
  "serde",
  "serde_json",
