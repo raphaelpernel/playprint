@@ -15,9 +15,13 @@
     "app:setup:test": "tauri build --config src-tauri/tauri.test.conf.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings",
-    "test": "vitest run && cargo test --workspace",
+    "test": "vitest run && cargo test --workspace && npm run test:pass",
+    "test:pass": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass/test.ps1",
     "check": "npm run typecheck && npm run build && npm run lint && npm test",
-    "screens": "vite --port 1430"
+    "screens": "vite --port 1430",
+    "pass": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass.ps1",
+    "pass:tools": "cargo build --release -p playprint-core --example invented --example playing && cargo build --release -p playprint-test-window",
+    "pass:rehearse": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass/rehearse.ps1"
   },
   "dependencies": {
     "@appica/icons-react": "^1.1.1",

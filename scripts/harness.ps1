@@ -4,64 +4,7 @@ $ErrorActionPreference = 'Stop'
 # Node answers in UTF-8: accents would be lost with the console's own encoding.
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing @'
-using System; using System.Drawing; using System.Runtime.InteropServices; using System.Text;
-public static class Win {
-  public struct Rect { public int L, T, R, B; }
-  delegate bool Each(IntPtr window, IntPtr state);
-  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
-  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
-  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
-  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SetText(IntPtr w, uint m, IntPtr a, string text);
-  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
-  [DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr menu);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuString(IntPtr menu, uint i, StringBuilder s, int n, uint f);
-  [DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr w, IntPtr menu, uint i, out Rect r);
-  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Rect r);
-  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
-  public static IntPtr Find(int pid, string name, bool visible) {
-    IntPtr found = IntPtr.Zero;
-    EnumWindows((w, _) => {
-      uint owner; GetWindowThreadProcessId(w, out owner);
-      if (owner != pid) return true;
-      var s = new StringBuilder(128); GetClassName(w, s, 128);
-      if (s.ToString() != name || (visible && !IsWindowVisible(w))) return true;
-      found = w; return false;
-    }, IntPtr.Zero);
-    return found;
-  }
-  public static uint Owner(IntPtr w) { uint pid; GetWindowThreadProcessId(w, out pid); return pid; }
-  // Windows lets a process take the foreground right after a key press.
-  public static bool Focus(IntPtr w) {
-    keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
-    SetForegroundWindow(w); System.Threading.Thread.Sleep(150);
-    return GetForegroundWindow() == w;
-  }
-  public static void Click(int x, int y, bool right) {
-    SetCursorPos(x, y); System.Threading.Thread.Sleep(250);
-    mouse_event(right ? 8u : 2u, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(50);
-    mouse_event(right ? 16u : 4u, 0, 0, 0, UIntPtr.Zero);
-  }
-  // Only this window's own pixels, never the rest of the screen.
-  public static void Shot(IntPtr w, string file) {
-    Rect r; GetWindowRect(w, out r);
-    using (var image = new Bitmap(r.R - r.L, r.B - r.T)) {
-      using (var g = Graphics.FromImage(image)) {
-        IntPtr dc = g.GetHdc(); PrintWindow(w, dc, 2); g.ReleaseHdc(dc);
-      }
-      image.Save(file, System.Drawing.Imaging.ImageFormat.Png);
-    }
-  }
-}
-'@
+Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\guard.cs", "$PSScriptRoot\windows.cs"
 [void][Win]::SetProcessDPIAware()
 
 $release = (Resolve-Path "$PSScriptRoot\..\target\release").Path
@@ -87,7 +30,7 @@ function Wait-For([scriptblock]$condition, [int]$seconds = 8) {
     # A zero pointer is an object, which PowerShell would take for true.
     if ($value -is [IntPtr]) { if ($value -ne [IntPtr]::Zero) { return $value } }
     elseif ($value) { return $value }
-    Start-Sleep -Milliseconds 100
+    [Guard]::Rest(100)
   }
 }
 # Keeps one window in front. If the player or another program takes the
@@ -101,20 +44,27 @@ function Hold([IntPtr]$target, [double]$seconds) {
       $other = (Get-Process -Id ([Win]::Owner([Win]::GetForegroundWindow())) -ErrorAction SilentlyContinue).ProcessName
       throw ('INCONCLUSIVE: another window ({1}) took the foreground after {0:n1} s. Run again without touching the PC.' -f $clock.Elapsed.TotalSeconds, $other)
     }
-    Start-Sleep -Milliseconds 100
+    [Guard]::Rest(100)
   }
 }
 function Invoke-Page([string]$expression) {
+  [Guard]::Check()
   $answer = & node "$PSScriptRoot\page.mjs" $Port eval ($expression -replace '"', '\"')
   if ($LASTEXITCODE) { throw "Page: $expression" }
   $answer | ConvertFrom-Json
 }
 function Get-Overview { Invoke-Page "window.__TAURI_INTERNALS__.invoke('overview')" }
-function Start-App {
+# Starts the test build, whose page then answers on $Port.
+function Start-Build([string]$file, [string[]]$options) {
+  [Guard]::Check()
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
   $env:PLAYPRINT_TEST_STORES = $script:stores
-  $process = Start-Process $app -PassThru
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
+  try {
+    if ($options) { Start-Process $file $options -PassThru } else { Start-Process $file -PassThru }
+  } finally { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null }
+}
+function Start-App {
+  $process = Start-Build $app
   $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) }
   if (-not $script:window) { throw 'No Playprint window' }
   # A new installation: agree to the tracking, change nothing about Windows' own
@@ -127,6 +77,18 @@ function Start-App {
   [void](Wait-For { Invoke-Page "document.querySelector('#nav-games') !== null" })
   [void](Invoke-Page "document.querySelector('#nav-games').click()")
   [void](Wait-For { Invoke-Page "document.querySelector('#add') !== null" })
+  $process
+}
+# Any version of the test build, left on the screen it opens.
+function Open-App([string]$file, [string[]]$options, [switch]$Hidden) {
+  $process = Start-Build $file $options
+  if (-not $Hidden) {
+    $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) } 15
+    if (-not $script:window) { throw 'No Playprint window' }
+    # Behind another window, a page may stop drawing.
+    [void][Win]::Focus($script:window)
+  }
+  if (-not (Wait-For { Invoke-Page "document.querySelector('h1') !== null" } 15)) { throw 'The page stayed empty' }
   $process
 }
 # The page of a game, from the list, then one line of its menu. An ignored game
@@ -143,20 +105,37 @@ function Find-Child([string]$class, [string]$name) {
     (New-Object System.Windows.Automation.PropertyCondition($automation::ClassNameProperty, $class)))
   if ($root) { $root.FindAll('Descendants', $everything) | Where-Object { $_.Current.Name -match $name } | Select-Object -First 1 }
 }
-# Real right click on the notification icon, then real click on the entry.
-function Invoke-TrayMenu([int]$processId, [string]$entry, [string]$shot) {
+function Find-TrayIcon {
   $icon = Find-Child 'Shell_TrayWnd' 'Playprint Test ·'
+  if (-not $icon) { $icon = Find-Child 'TopLevelWindowForOverflowXamlIsland' 'Playprint Test ·' }
   if (-not $icon) {
     $arrow = Find-Child 'Shell_TrayWnd' '(cachées|hidden icons)'
+    if (-not $arrow) { return }
     $arrow.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    Start-Sleep -Milliseconds 900
+    [Guard]::Rest(900)
     $icon = Find-Child 'TopLevelWindowForOverflowXamlIsland' 'Playprint Test ·'
   }
-  $script:trayText = $icon.Current.Name.Trim()
+  $icon
+}
+# Real right click on the notification icon, then real click on the entry.
+function Invoke-TrayMenu([int]$processId, [string]$entry, [string]$shot) {
   $mouse = [System.Windows.Forms.Cursor]::Position
-  $box = $icon.Current.BoundingRectangle
+  # A process that was killed leaves its icon until the mouse goes over it. The
+  # others then move: only click on the one still there under the mouse.
+  $box = $null
+  for ($try = 0; $try -lt 8; $try++) {
+    $icon = Find-TrayIcon
+    if (-not $icon) { throw 'No notification icon' }
+    $now = $icon.Current.BoundingRectangle
+    if ($box -and $now -eq $box) { break }
+    $box = $now
+    [Win]::PutCursor($box.X + $box.Width / 2, $box.Y + $box.Height / 2)
+    [Guard]::Rest(500)
+  }
+  $script:trayText = $icon.Current.Name.Trim()
   [Win]::Click($box.X + $box.Width / 2, $box.Y + $box.Height / 2, $true)
   $popup = Wait-For { [Win]::Find($processId, '#32768', $true) } 4
+  if (-not $popup) { throw 'No notification menu' }
   $menu = [Win]::SendMessage($popup, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero)
   $script:menuTexts = @()
   for ($i = 0; $i -lt [Win]::GetMenuItemCount($menu); $i++) {
@@ -170,7 +149,7 @@ function Invoke-TrayMenu([int]$processId, [string]$entry, [string]$shot) {
   }
   if ($shot) { [Win]::Shot($popup, $shot) }
   [Win]::Click(($rect.L + $rect.R) / 2, ($rect.T + $rect.B) / 2, $false)
-  [void][Win]::SetCursorPos($mouse.X, $mouse.Y)
+  [Win]::PutCursor($mouse.X, $mouse.Y)
   Wait-Settled
 }
 # An icon behind the arrow opens a panel of Windows' own. When Quitter ends the
@@ -181,7 +160,7 @@ function Wait-Settled {
   $since = Get-Date
   $front = [Win]::GetForegroundWindow()
   while ((Get-Date) -lt $limit -and ((Get-Date) - $since).TotalMilliseconds -lt 600) {
-    Start-Sleep -Milliseconds 30
+    [Guard]::Rest(30)
     $now = [Win]::GetForegroundWindow()
     if ($now -ne $front) { $front = $now; $since = Get-Date }
   }
@@ -194,7 +173,7 @@ function Submit-FilePicker([string]$file) {
     (New-Object System.Windows.Automation.PropertyCondition($automation::AutomationIdProperty, '1148')),
     (New-Object System.Windows.Automation.PropertyCondition($automation::ClassNameProperty, 'Edit')))
   $field = Wait-For { $picker.FindFirst('Descendants', $isNameField) }
-  Start-Sleep -Milliseconds 500
+  [Guard]::Rest(500)
   [void][Win]::SetText([IntPtr]$field.Current.NativeWindowHandle, 0xC, [IntPtr]::Zero, $file)
   [void][Win]::PostMessage($dialog, 0x111, [IntPtr]1, [IntPtr]::Zero)
 }

@@ -1,0 +1,249 @@
+// Stops a validation as soon as someone uses the mouse or the keyboard.
+//
+// Windows tells when the last input was, never which one. The validation's own
+// clicks change that time too: they all go through Guard.Do, which notes it.
+// Any other change is a person. The watch runs on a thread of its own, so a
+// script that waits for something never delays it.
+//
+// Written for the C# 5 compiler of Windows PowerShell.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// What the guard needs to know about the PC, replaced by an invented one in
+// the tests.
+public interface IDesk {
+  uint Now();
+  uint LastInput();
+  // Called once, on whichever thread sees the person first.
+  void Leave();
+}
+
+public sealed class StoppedException : Exception {
+  public StoppedException(string reason) : base("STOPPED: " + reason) { }
+}
+
+public static class Guard {
+  const string Someone = "someone uses the mouse or the keyboard.";
+  const int EveryMs = 50;
+  static readonly object gate = new object();
+  static IDesk desk;
+  static uint ours;
+  static uint limit;
+  static string reason;
+  static int left;
+  static Thread watch;
+
+  public static string Reason { get { return reason; } }
+
+  public static void Start(IDesk one, int seconds) {
+    lock (gate) {
+      desk = one; reason = null; left = 0;
+      ours = one.LastInput();
+      limit = one.Now() + (uint)seconds * 1000;
+    }
+    watch = new Thread(Watch);
+    watch.IsBackground = true;
+    watch.Priority = ThreadPriority.AboveNormal;
+    watch.Start();
+  }
+
+  public static void Stop() {
+    lock (gate) { desk = null; }
+    if (watch != null) watch.Join(2000);
+  }
+
+  static void Watch() {
+    while (true) {
+      IDesk one;
+      lock (gate) {
+        one = desk;
+        if (one == null) return;
+        Look();
+      }
+      if (reason != null) { Leave(one); return; }
+      Thread.Sleep(EveryMs);
+    }
+  }
+
+  // Holding the gate.
+  static void Look() {
+    if (reason != null || desk == null) return;
+    try {
+      if (desk.LastInput() != ours) reason = Someone;
+      else if ((int)(desk.Now() - limit) > 0) reason = "it takes longer than allowed.";
+    } catch (InvalidOperationException error) { reason = error.Message; }
+  }
+
+  static void Leave(IDesk one) {
+    if (Interlocked.Exchange(ref left, 1) == 0) one.Leave();
+  }
+
+  // One input of the validation. Refused if someone else was there first.
+  public static void Do(Action input) {
+    IDesk one;
+    lock (gate) {
+      one = desk;
+      if (one == null) { if (reason == null) input(); }
+      else {
+        Look();
+        if (reason == null) {
+          uint start = one.Now();
+          input();
+          // Until Windows has noted it, so that it is not taken for a person.
+          for (int i = 0; i < 60 && (int)(one.LastInput() - start) < 0; i++) Thread.Sleep(5);
+          ours = one.LastInput();
+        }
+      }
+    }
+    if (reason != null && one != null) Leave(one);
+    Check();
+  }
+
+  // Every step and every wait of a script asks this. Without a watch, never stops.
+  public static void Check() {
+    string why = reason;
+    if (why != null) throw new StoppedException(why);
+  }
+
+  public static void Rest(int ms) {
+    Stopwatch clock = Stopwatch.StartNew();
+    while (true) {
+      Check();
+      long still = ms - clock.ElapsedMilliseconds;
+      if (still <= 0) return;
+      Thread.Sleep((int)Math.Min(still, EveryMs));
+    }
+  }
+}
+
+// The processes a validation started, and the window that was in front before.
+// They belong to a Windows job: Windows closes them all if this script dies.
+public static class Own {
+  [StructLayout(LayoutKind.Sequential)] struct Basic {
+    public long PerProcess, PerJob; public uint Flags; public UIntPtr Min, Max; public uint Active;
+    public UIntPtr Affinity; public uint Priority, Scheduling;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct Extended {
+    public Basic Limits; public ulong A, B, C, D, E, F; public UIntPtr G, H, I, J;
+  }
+  delegate bool Each(IntPtr window, IntPtr state);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateJobObject(IntPtr security, string name);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Extended value, int size);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int kind, IntPtr value, int size, IntPtr used);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr w);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+  [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr w, int how);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+
+  static IntPtr job;
+  static IntPtr front;
+  // A setup without a window is left to finish: cut in the middle, it would
+  // leave more behind than what it installs.
+  public static volatile bool Installing;
+  public static volatile bool Pressed;
+
+  public static void Begin() {
+    front = GetForegroundWindow();
+    if (job != IntPtr.Zero) return;
+    job = CreateJobObject(IntPtr.Zero, null);
+    Extended limits = new Extended();
+    limits.Limits.Flags = 0x2000; // Close the processes with the job.
+    if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)) || !AssignProcessToJobObject(job, GetCurrentProcess()))
+      throw new InvalidOperationException("Windows refused the job: " + Marshal.GetLastWin32Error());
+  }
+
+  public static int[] Pids() {
+    List<int> found = new List<int>();
+    if (job == IntPtr.Zero) return found.ToArray();
+    int size = 8 + 1024 * IntPtr.Size;
+    IntPtr list = Marshal.AllocHGlobal(size);
+    try {
+      if (!QueryInformationJobObject(job, 3, list, size, IntPtr.Zero)) return found.ToArray();
+      int count = Marshal.ReadInt32(list, 4), self = Process.GetCurrentProcess().Id;
+      for (int i = 0; i < count; i++) {
+        int pid = (int)Marshal.ReadIntPtr(list, 8 + i * IntPtr.Size);
+        if (pid != self) found.Add(pid);
+      }
+    } finally { Marshal.FreeHGlobal(list); }
+    return found.ToArray();
+  }
+
+  public static bool IsSetup(string name) {
+    name = name.ToLowerInvariant();
+    return name.EndsWith("-setup") || name == "uninstall" || name.StartsWith("un_") || name.StartsWith("au_");
+  }
+
+  // Returns how many processes are left to finish.
+  public static int Close() {
+    if (Pressed) { mouse_event(4, 0, 0, 0, UIntPtr.Zero); Pressed = false; }
+    int spared = 0;
+    // Twice: a process may have started another one meanwhile.
+    for (int turn = 0; turn < 2; turn++) {
+      spared = 0;
+      HashSet<int> close = new HashSet<int>();
+      foreach (int pid in Pids()) {
+        try {
+          using (Process one = Process.GetProcessById(pid)) {
+            if (Installing && IsSetup(one.ProcessName)) { spared++; continue; }
+          }
+          close.Add(pid);
+        } catch (ArgumentException) { } catch (InvalidOperationException) { }
+      }
+      // Out of sight first, all at once.
+      EnumWindows((w, _) => {
+        uint pid; GetWindowThreadProcessId(w, out pid);
+        if (close.Contains((int)pid) && IsWindowVisible(w)) ShowWindowAsync(w, 0);
+        return true;
+      }, IntPtr.Zero);
+      foreach (int pid in close) {
+        try { using (Process one = Process.GetProcessById(pid)) one.Kill(); }
+        catch (ArgumentException) { } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+      }
+    }
+    return spared;
+  }
+
+  // Without a key press: someone may be typing. Windows usually gives it back
+  // by itself once our windows are gone.
+  public static bool GiveBack() {
+    for (int i = 0; i < 10; i++) {
+      IntPtr now = GetForegroundWindow();
+      if (now == front || !IsWindow(front)) return true;
+      uint pid, thread = GetWindowThreadProcessId(now, out pid), self = GetCurrentThreadId();
+      bool joined = thread != 0 && thread != self && AttachThreadInput(self, thread, true);
+      SetForegroundWindow(front);
+      if (joined) AttachThreadInput(self, thread, false);
+      Thread.Sleep(30);
+    }
+    return GetForegroundWindow() == front;
+  }
+}
+
+public sealed class RealDesk : IDesk {
+  struct Info { public uint Size, Time; }
+  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Info info);
+  [DllImport("kernel32.dll")] static extern uint GetTickCount();
+  public uint Now() { return GetTickCount(); }
+  public uint LastInput() {
+    Info info = new Info(); info.Size = 8;
+    // Without an answer, nobody could be seen coming: that is a stop too.
+    if (!GetLastInputInfo(ref info)) throw new InvalidOperationException("Windows does not say when the last input was.");
+    return info.Time;
+  }
+  public void Leave() {
+    Own.Close(); Own.GiveBack();
+    // What the script was just starting.
+    Thread.Sleep(300); Own.Close();
+  }
+}
