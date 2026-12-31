@@ -310,6 +310,7 @@ mod tests {
 
     use super::*;
     use crate::covers::tests::{question, with_network};
+    use crate::covers::{Question, questions_of};
     use crate::tracking::CHANGED;
 
     const SAID: &str = "2027-01-15 09h00m00";
@@ -748,18 +749,12 @@ mod tests {
                 });
                 let (own, first) = (Arc::clone(&pc), AtomicBool::new(true));
                 let worker = thread::spawn(move || {
-                    // Asked once: what is written after comes from there.
-                    let questions = || {
-                        let is_first = first.swap(false, Ordering::SeqCst);
-                        Some(
-                            is_first
-                                .then(|| question(2, "Jeu", true))
-                                .into_iter()
-                                .collect(),
-                        )
-                    };
+                    // One turn: what is written after comes from there. The
+                    // question itself stays the same.
+                    let seen = || first.swap(false, Ordering::SeqCst);
+                    let questions = || Some(vec![question(2, "Jeu", true)]);
                     own.gallery
-                        .look(&own.tracking, || true, questions, || false, || ());
+                        .look(&own.tracking, seen, questions, || false, || ());
                 });
                 match &stalled {
                     Some(stalled) => stalled.wait(),
@@ -798,13 +793,10 @@ mod tests {
         let source = pc.save();
         let (own, first) = (Arc::clone(&pc), AtomicBool::new(true));
         let worker = thread::spawn(move || {
-            let questions = || {
-                let is_first = first.swap(false, Ordering::SeqCst);
-                let asked = is_first.then(|| question(2, "Jeu", true));
-                Some(asked.into_iter().collect())
-            };
+            let seen = || first.swap(false, Ordering::SeqCst);
+            let questions = || Some(vec![question(2, "Jeu", true)]);
             let look = &own.gallery;
-            look.look(&own.tracking, || true, questions, || false, || ());
+            look.look(&own.tracking, seen, questions, || false, || ());
         });
         is_asked.recv().unwrap();
         let whole = pc.whole();
@@ -822,6 +814,210 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(pc.files(), before);
         assert!(pc.gallery.rows().is_empty());
+    }
+
+    /// Steam, for titles it knows by their first letter. One request waits until
+    /// it is let go, whatever was cancelled.
+    struct Steam {
+        /// 1 for the first request.
+        waits_at: usize,
+        asked: Arc<Mutex<Vec<String>>>,
+        stalled: Stalled,
+    }
+
+    impl Transport for Steam {
+        fn get(&self, url: &str, limit: usize, cancel: &Cancel) -> Result<Reply, Failed> {
+            let waits = {
+                let mut asked = self.asked.lock().unwrap();
+                asked.push(
+                    url.rsplit(['=', '/'])
+                        .nth(usize::from(!url.contains("term=")))
+                        .unwrap()
+                        .to_owned(),
+                );
+                asked.len() == self.waits_at
+            };
+            let image = if waits {
+                self.stalled.get(url, limit, cancel)?
+            } else {
+                Reply::Body(cover())
+            };
+            let Some((_, name)) = url.split_once("term=") else {
+                return Ok(image);
+            };
+            let id = u32::from(name.as_bytes()[0]);
+            let item = serde_json::json!({ "type": "app", "name": name, "id": id });
+            let answer = serde_json::json!({ "items": [item] });
+            Ok(Reply::Body(answer.to_string().into_bytes()))
+        }
+    }
+
+    /// A covers thread that is waiting for its first answer.
+    struct Search {
+        pc: Arc<Pc>,
+        /// What was asked of Steam: a title, or the number of a game.
+        asked: Arc<Mutex<Vec<String>>>,
+        is_asked: Receiver<()>,
+        let_go: Sender<()>,
+    }
+
+    impl Search {
+        fn new() -> Self {
+            Self::waiting_at(1)
+        }
+
+        fn waiting_at(waits_at: usize) -> Self {
+            let asked = Arc::default();
+            let (started, is_asked) = mpsc::sync_channel(1);
+            let (let_go, wait) = mpsc::channel();
+            let pc = Pc::with(Steam {
+                waits_at,
+                asked: Arc::clone(&asked),
+                stalled: Stalled {
+                    asked: started,
+                    let_go: Mutex::new(wait),
+                },
+            });
+            Self {
+                pc,
+                asked,
+                is_asked,
+                let_go,
+            }
+        }
+
+        fn start(
+            &self,
+            questions: impl Fn(&Tracking) -> Option<Vec<Question>> + Send + 'static,
+        ) -> thread::JoinHandle<()> {
+            let own = Arc::clone(&self.pc);
+            thread::spawn(move || {
+                let questions = || questions(&own.tracking);
+                own.gallery
+                    .look(&own.tracking, || true, questions, || false, || ());
+            })
+        }
+
+        /// The games other than the first one that have a cover.
+        fn covers(&self) -> Vec<i64> {
+            let engine = self.pc.gallery.engine();
+            let has = |game: &i64| engine.kept(*game).cover.is_some();
+            (2..=4).filter(has).collect()
+        }
+    }
+
+    /// Both ways: the search is stopped by the command, or the choice is only
+    /// recorded, as when it is lost without one.
+    #[test]
+    fn a_game_ignored_during_its_title_search_asks_nothing_more() {
+        for is_told in [true, false] {
+            let search = Search::new();
+            let pc = &search.pc;
+            for name in ["Jeu", "Voisin", "Zone"] {
+                pc.add(name);
+            }
+            let worker = search.start(questions_of);
+            search.is_asked.recv().unwrap();
+            let first = search.asked.lock().unwrap()[0].clone();
+            let names = ["Jeu", "Voisin", "Zone"];
+            let place = names.iter().position(|name| *name == first).unwrap();
+            let game = place as i64 + 2;
+            let ignored = pc
+                .tracking
+                .change(|tracker| tracker.set_ignored(game, true).is_ok());
+            assert_eq!(ignored, Ok(true));
+            if is_told {
+                pc.gallery.halt();
+            }
+            search.let_go.send(()).unwrap();
+            worker.join().unwrap();
+            // The others are served, each with one search and one picture.
+            let asked = search.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 5, "{asked:?}");
+            assert_eq!(asked.iter().filter(|one| **one == first).count(), 1);
+            let number = first.as_bytes()[0].to_string();
+            assert!(!asked.contains(&number), "{asked:?}");
+            let others: Vec<i64> = (2..=4).filter(|one| *one != game).collect();
+            assert_eq!(search.covers(), others);
+        }
+    }
+
+    #[test]
+    fn a_picture_on_its_way_for_an_ignored_game_is_not_kept() {
+        for is_told in [true, false] {
+            // After the search of its title.
+            let search = Search::waiting_at(2);
+            let pc = &search.pc;
+            pc.add("Jeu");
+            let worker = search.start(questions_of);
+            search.is_asked.recv().unwrap();
+            let ignored = pc
+                .tracking
+                .change(|tracker| tracker.set_ignored(2, true).is_ok());
+            assert_eq!(ignored, Ok(true));
+            if is_told {
+                pc.gallery.halt();
+            }
+            search.let_go.send(()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(*search.asked.lock().unwrap(), ["Jeu", "74"]);
+            assert!(search.covers().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_game_ignored_while_a_cache_is_read_asks_nothing() {
+        for is_told in [true, false] {
+            let search = Search::new();
+            let pc = &search.pc;
+            search.let_go.send(()).unwrap();
+            let cache = pc.folder.path().join(r"data\Steam\appcache\librarycache\2");
+            std::fs::create_dir_all(&cache).unwrap();
+            let file = cache.join("library_600x900.jpg");
+            std::fs::write(&file, "no image").unwrap();
+            let stalled = StalledFile::new(&file);
+            let is_followed = Arc::new(AtomicBool::new(true));
+            let own = Arc::clone(&is_followed);
+            let worker = search.start(move |_| {
+                let confirmed = own.load(Ordering::SeqCst);
+                Some(vec![
+                    question(2, "Jeu", confirmed),
+                    question(3, "Voisin", true),
+                ])
+            });
+            stalled.wait();
+            is_followed.store(false, Ordering::SeqCst);
+            if is_told {
+                pc.gallery.halt();
+            }
+            drop(stalled);
+            worker.join().unwrap();
+            // The cover and the wide picture of the other one.
+            assert_eq!(*search.asked.lock().unwrap(), ["3", "3"]);
+            assert_eq!(search.covers(), [3]);
+        }
+    }
+
+    #[test]
+    fn a_game_renamed_during_its_title_search_is_searched_by_its_new_title() {
+        for is_told in [true, false] {
+            let search = Search::new();
+            let pc = &search.pc;
+            pc.add("Jeu");
+            let worker = search.start(questions_of);
+            search.is_asked.recv().unwrap();
+            let renamed = pc
+                .tracking
+                .change(|tracker| tracker.rename(2, "Autre").is_ok());
+            assert_eq!(renamed, Ok(true));
+            if is_told {
+                pc.gallery.halt();
+            }
+            search.let_go.send(()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(*search.asked.lock().unwrap(), ["Jeu", "Autre", "65"]);
+            assert_eq!(search.covers(), [2]);
+        }
     }
 
     /// The icon never waits, so the pause is not held by the gate: it belongs to

@@ -122,7 +122,7 @@ pub fn rename_game(
         .change(|tracker| tracker.rename(game, &name))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
-    covers::wake(&app);
+    covers::permission_changed(&app);
     Ok(())
 }
 
@@ -149,6 +149,8 @@ pub fn delete_session(
         .change(|tracker| tracker.delete_session(session))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
+    // Perhaps the only one that confirmed the game.
+    covers::permission_changed(&app);
     Ok(())
 }
 
@@ -163,7 +165,7 @@ pub fn set_ignored(
         .change(|tracker| tracker.set_ignored(game, ignored))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
-    covers::wake(&app);
+    covers::permission_changed(&app);
     Ok(())
 }
 

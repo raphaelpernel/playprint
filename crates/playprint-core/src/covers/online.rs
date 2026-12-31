@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use super::picture::MAX_BYTES;
-use super::{Cancel, Kind};
+use super::{Cancel, Kind, Missing};
 
 const IMAGES: &str = "https://shared.steamstatic.com/store_item_assets/steam/apps";
 const SEARCH: &str = "https://store.steampowered.com/api/storesearch/?l=english&cc=FR&term=";
@@ -31,6 +31,14 @@ pub trait Transport: Send + Sync {
     fn get(&self, url: &str, limit: usize, cancel: &Cancel) -> Result<Reply, Failed>;
 }
 
+/// How one search asks: each request, a redirection included, needs the
+/// permission of that moment.
+pub(super) struct Line<'a> {
+    pub network: &'a dyn Transport,
+    pub cancel: &'a Cancel,
+    pub prepare: &'a dyn Fn() -> Result<(), Missing>,
+}
+
 pub(super) enum Download {
     Body(Vec<u8>),
     NotFound,
@@ -47,8 +55,8 @@ pub(super) fn image_address(app: u32, kind: Kind) -> String {
     format!("{IMAGES}/{app}/{file}")
 }
 
-pub(super) fn cover(network: &dyn Transport, app: u32, kind: Kind, cancel: &Cancel) -> Download {
-    follow(network, image_address(app, kind), MAX_BYTES, cancel)
+pub(super) fn cover(line: &Line, app: u32, kind: Kind) -> Download {
+    follow(line, image_address(app, kind), MAX_BYTES)
 }
 
 pub(super) enum Search {
@@ -59,10 +67,10 @@ pub(super) enum Search {
 }
 
 /// The AppID of the game whose title is identical to `title`.
-pub(super) fn search(network: &dyn Transport, title: &str, cancel: &Cancel) -> Search {
+pub(super) fn search(line: &Line, title: &str) -> Search {
     let wanted = title_key(title);
     let address = format!("{SEARCH}{}", encoded(plain(title).trim()));
-    let Download::Body(body) = follow(network, address, MAX_SEARCH_BYTES, cancel) else {
+    let Download::Body(body) = follow(line, address, MAX_SEARCH_BYTES) else {
         return Search::Failed;
     };
     let Ok(answer) = serde_json::from_slice::<Value>(&body) else {
@@ -113,15 +121,15 @@ fn steam_host(url: &str) -> Option<&str> {
     (plain && ours).then_some(host)
 }
 
-fn follow(network: &dyn Transport, mut url: String, limit: usize, cancel: &Cancel) -> Download {
+fn follow(line: &Line, mut url: String, limit: usize) -> Download {
     for _ in 0..=MAX_REDIRECTS {
         let Some(host) = steam_host(&url) else {
             return Download::Refused;
         };
-        if cancel.is_cancelled() {
+        if (line.prepare)().is_err() || line.cancel.is_cancelled() {
             return Download::Failed;
         }
-        match network.get(&url, limit, cancel) {
+        match line.network.get(&url, limit, line.cancel) {
             Ok(Reply::Body(body)) if body.len() <= limit => return Download::Body(body),
             Ok(Reply::Body(_) | Reply::TooLarge) => return Download::Refused,
             Ok(Reply::NotFound) => return Download::NotFound,
@@ -143,6 +151,14 @@ pub(super) mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    fn line<'a>(network: &'a Fake, cancel: &'a Cancel) -> Line<'a> {
+        Line {
+            network,
+            cancel,
+            prepare: &|| Ok(()),
+        }
+    }
 
     type Answer = dyn Fn(&str) -> Result<Reply, Failed> + Send + Sync;
 
@@ -187,7 +203,7 @@ pub(super) mod tests {
 
     fn found(title: &str, items: &'static [(&str, &str, u32)]) -> Option<u32> {
         let network = Fake::new(move |_| Ok(Reply::Body(results(items))));
-        match search(&network, title, &Cancel::default()) {
+        match search(&line(&network, &Cancel::default()), title) {
             Search::Found(app) => Some(app),
             Search::None => None,
             Search::Failed => panic!("the search failed"),
@@ -209,7 +225,7 @@ pub(super) mod tests {
     #[test]
     fn the_title_is_the_only_thing_that_changes_in_the_address() {
         let network = Fake::new(|_| Ok(Reply::Body(results(&[]))));
-        search(&network, "Éclat® & Co™ #2?", &Cancel::default());
+        search(&line(&network, &Cancel::default()), "Éclat® & Co™ #2?");
         assert_eq!(
             *network.asked.lock().unwrap(),
             [
@@ -250,12 +266,12 @@ pub(super) mod tests {
                     Reply::Redirect(to.to_owned())
                 })
             });
-            let download = cover(&network, 10, Kind::Cover, &Cancel::default());
+            let download = cover(&line(&network, &Cancel::default()), 10, Kind::Cover);
             assert_eq!(matches!(download, Download::Body(_)), followed, "{to}");
             assert_eq!(network.count(), if followed { 2 } else { 1 }, "{to}");
         }
         let turning = Fake::new(|url| Ok(Reply::Redirect(url.to_owned())));
-        let download = cover(&turning, 10, Kind::Cover, &Cancel::default());
+        let download = cover(&line(&turning, &Cancel::default()), 10, Kind::Cover);
         assert!(matches!(download, Download::Refused));
         assert_eq!(turning.count(), MAX_REDIRECTS + 1);
     }

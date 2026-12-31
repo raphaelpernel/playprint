@@ -152,9 +152,9 @@ pub fn wake(app: &AppHandle) {
     }
 }
 
-/// A permission changed: the requests it allowed stop now, those that wait
-/// included, and what is still allowed starts again. Call it once the change is
-/// recorded.
+/// A permission changed, or what is asked about a game: the requests it allowed
+/// stop now, those that wait included, and what is still allowed starts again.
+/// Call it once the change is recorded.
 pub fn permission_changed(app: &AppHandle) {
     if let Some(gallery) = app.try_state::<Gallery>() {
         gallery.halt();
@@ -216,7 +216,10 @@ pub fn show_kept(app: &AppHandle) {
 }
 
 fn questions(app: &AppHandle) -> Option<Vec<Question>> {
-    let tracking = app.state::<Tracking>();
+    questions_of(&app.state::<Tracking>())
+}
+
+pub fn questions_of(tracking: &Tracking) -> Option<Vec<Question>> {
     let read = tracking.with(|tracker| Ok((tracker.cover_games()?, tracker.cover_download()?)));
     let (games, download) = read
         .ok()?
@@ -241,13 +244,18 @@ impl Gallery {
         }
     }
 
-    fn halt(&self) {
+    /// Stops what is looked for now: what is still allowed is asked again.
+    pub fn halt(&self) {
         std::mem::take(&mut *self.cancel()).cancel();
     }
 
     /// Answers every question in turn. The way to stop is taken before the
     /// permissions are read: a no recorded after that stops this turn, and one
     /// recorded before is read. No request can leave between the two.
+    ///
+    /// The question is also read again before each request and before anything
+    /// is kept: if it is not the same any more (the game is ignored, has another
+    /// title, lost its only session), nobody has to remember to stop it.
     ///
     /// A cache or a server may never answer: it is waited for outside of the
     /// gate and of every lock, on this only thread. What it gives is kept inside
@@ -269,19 +277,25 @@ impl Gallery {
             let list = data.is_ok().then(&questions).flatten();
             (cancel, data.unwrap_or_default(), list.unwrap_or_default())
         };
+        let is_same = |question: &Question| questions().is_some_and(|list| list.contains(question));
         let (mut cancel, mut data, mut list) = read();
         while seen()
             && let Some(question) = self.next(&list)
         {
             let prepare = || {
                 let _inside = tracking.same(data).map_err(|_| Missing::Cancelled)?;
+                if !is_same(&question) {
+                    // Not a failure of the network, to be tried again later.
+                    self.halt();
+                    return Err(Missing::Cancelled);
+                }
                 self.engine.prepare(question.game.id)
             };
             let finding = self.find(&question, &cancel, &prepare);
             if self.quitting.load(Ordering::Acquire) {
                 return;
             }
-            let published = self.publish(tracking, data, &cancel, question, finding);
+            let published = self.publish(tracking, (data, &cancel), question, finding, is_same);
             if published == Some(true) {
                 tell();
             }
@@ -301,16 +315,16 @@ impl Gallery {
     fn publish(
         &self,
         tracking: &Tracking,
-        data: u64,
-        cancel: &Cancel,
+        (data, cancel): (u64, &Cancel),
         question: Question,
         finding: Finding,
+        is_same: impl Fn(&Question) -> bool,
     ) -> Option<bool> {
         let _inside = tracking.same(data).ok()?;
         let _one = self.showing();
         // Looked at last: a deletion is inside the gate too, and stops what is
         // looked for before it takes `showing`.
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || !is_same(&question) {
             return None;
         }
         let art = self.engine.publish(finding);

@@ -200,7 +200,8 @@ impl Covers {
     /// game keeps what it has. `now_utc_ms` dates what is remembered.
     ///
     /// `prepare` is called before each request, and must call `Covers::prepare`
-    /// or refuse: nothing is asked for what could not be kept.
+    /// or refuse: nothing is asked for what could not be kept, nor for a game
+    /// that lost its permission since. To refuse for that, it also cancels.
     ///
     /// One call at a time, so one request at a time.
     pub fn find(
@@ -531,10 +532,14 @@ impl Lookup<'_> {
             return Err(Missing::Unreachable);
         }
 
-        let network = self.covers.network.as_ref();
+        let line = online::Line {
+            network: self.covers.network.as_ref(),
+            cancel: self.cancel,
+            prepare: self.prepare,
+        };
         let app = match app.or(found) {
             Some(app) => app,
-            None => match online::search(network, self.game.name, self.cancel) {
+            None => match online::search(&line, self.game.name) {
                 Search::Found(app) => {
                     self.state.found = Some(Found { title, app });
                     // The cache of this PC comes before the public images.
@@ -547,7 +552,7 @@ impl Lookup<'_> {
                 Search::Failed => return Err(self.failed()),
             },
         };
-        match online::cover(network, app, kind, self.cancel) {
+        match online::cover(&line, app, kind) {
             Download::Body(bytes) => {
                 self.state.retry = None;
                 match picture::clean(&bytes, MAX_BYTES, kind.fit()) {
