@@ -62,6 +62,8 @@ function Test-Counting {
   Save-Window '2-session-enregistree'
   # Its only session: the list is empty afterwards.
   Request-Deletion
+  # Once it has faded in.
+  [Guard]::Rest(300)
   Save-Window '3-supprimer'
   Click '#delete'
   $empty = Wait-For { Get-Overview | Where-Object { ($_.games | Where-Object id -eq $id).sessions -eq 0 } }

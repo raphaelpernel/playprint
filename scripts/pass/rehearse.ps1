@@ -51,6 +51,13 @@ try {
   Click '#startup'
   Check 'The start with Windows is asked' ([bool](Wait-For { (Invoke-App 'startup') -eq 'on' }))
 
+  # The smallest window, with a session that is too short to count.
+  Open-State 'state=playing&screen=game&game=0'
+  [void](Invoke-Page "void (document.body.style.width = '1024px')")
+  [void](Wait-For { Invoke-Page "document.querySelector('.uncounted') !== null" })
+  Check 'A short session is written beside its button, not under it' ((Invoke-Page "document.querySelector('.uncounted') !== null") -and (Test-Fits))
+  Check 'Hyphens keep their own width in the text' (Invoke-Page "getComputedStyle(document.querySelector('.page')).fontVariantNumeric === 'normal'")
+
   Open-State 'state=welcome&theme=dark'
   $script:steps = @()
   Step-FirstLaunch { param($step) $script:steps += $step }

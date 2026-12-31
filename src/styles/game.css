@@ -348,7 +348,7 @@
 }
 
 .uncounted {
-  white-space: nowrap;
+  display: block;
   color: var(--text-muted);
   font-size: 13px;
   line-height: 16px;

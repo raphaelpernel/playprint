@@ -33,6 +33,8 @@ function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$s
   Check 'Mêmes jeux ignorés' ((Get-Ignored $after) -ceq (Get-Ignored $before)) (Get-Ignored $after)
   Check 'Aucun premier lancement, le suivi continue' (-not $after.firstLaunch -and $after.active -and $after.status.kind -eq 'waiting' -and (Invoke-Page "document.querySelector('#nav-games') !== null")) $after.status.kind
   Check 'La base a été copiée avant de changer' (Test-Path "$data\playprint.v$schema.bak")
+  Wait-Drawn
+  [Guard]::Rest(300)
   Save-Window "mise-a-jour-depuis-$version"
   $process
 }

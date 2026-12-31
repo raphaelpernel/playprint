@@ -20,7 +20,19 @@
   color: var(--text-body);
   background: var(--canvas);
   font: 15px/1.5 var(--ui);
+}
+
+/* Digits of one width, only where they tick or stand in columns: Inter then
+   also widens the hyphen, which would cut words in two everywhere else. */
+.card-timer,
+.total,
+.card-bottom b,
+.history table {
   font-variant-numeric: tabular-nums;
+}
+
+.history .parts {
+  font-variant-numeric: normal;
 }
 
 * {
@@ -75,7 +87,6 @@ input,
 select {
   color: inherit;
   font: inherit;
-  font-variant-numeric: inherit;
 }
 
 button {

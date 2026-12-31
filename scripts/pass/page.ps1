@@ -52,8 +52,8 @@ function Wait-Pictures {
   [void](Wait-For { $now = Get-Pictures; $now.seen -eq $now.drawn } 5)
   Get-Pictures
 }
-# Nothing wider than the window.
-function Test-Fits { Invoke-Page "document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.content')].every((one) => one.scrollWidth <= one.clientWidth)" }
+# Nothing wider than the window, nor than its cell in the history.
+function Test-Fits { Invoke-Page "document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.content')].every((one) => one.scrollWidth <= one.clientWidth) && [...document.querySelectorAll('.history td')].every((one) => one.scrollWidth <= one.clientWidth)" }
 
 # Seconds shown by the timer, or -1.
 function Get-Timer {
