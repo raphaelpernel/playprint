@@ -11,6 +11,8 @@ export interface CardRequest {
   nickname: string | null;
   /** Where to find the cover of a game: see `coverAddresses`. */
   covers: (game: number) => string[];
+  /** How a cover is loaded: the screen and the file share the same answers. */
+  load?: ((addresses: string[]) => Promise<CoverPicture | null>) | undefined;
 }
 
 /** Draws the card in a canvas of its real size, whatever the scaling of Windows.
@@ -37,7 +39,7 @@ export async function cardFile(request: CardRequest): Promise<Blob> {
     Promise.all(
       top.map(async ({ id }): Promise<[number, CoverPicture | null]> => [
         id,
-        await loadCover(request.covers(id)),
+        await (request.load ?? loadCover)(request.covers(id)),
       ]),
     ),
     needFonts(),

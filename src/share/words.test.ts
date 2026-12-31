@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { headlineParts, shortDuration } from "../format";
 import { CARDS } from "../preview/cards";
-import { emptyText, factText, othersText, periodName, sinceText } from "./words";
+import { emptyText, factText, fileName, othersText, periodName, sinceText } from "./words";
 
 const plain = (text: string | null | undefined) => text?.replaceAll("\u00a0", " ");
 const figures = (name: string) => {
@@ -21,6 +21,17 @@ test("the period is said in words", () => {
   );
   expect(sinceText({ ...figures("year"), trackingSince: "2026-03-01" })).toBe("Suivi depuis le 1er mars");
   expect(sinceText(figures("year"))).toBeNull();
+});
+
+test("a file name only says the period, with plain spaces", () => {
+  expect(fileName(figures("week"))).toBe("Playprint 7 au 13 décembre 2026.png");
+  expect(fileName(figures("year"))).toBe("Playprint Rewind 2026.png");
+});
+
+test("no preview card lists a game without time", () => {
+  for (const { figures } of Object.values(CARDS)) {
+    expect(figures.games.filter(({ durationMs }) => durationMs === 0)).toEqual([]);
+  }
 });
 
 test("durations go from seconds to thousands of hours", () => {

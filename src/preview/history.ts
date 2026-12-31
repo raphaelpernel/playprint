@@ -30,7 +30,7 @@ const DAY = 86_400_000;
 const time = (day: string) => Date.parse(`${day}T00:00:00Z`);
 const iso = (utc: number) => new Date(utc).toISOString().slice(0, 10);
 
-function daysOf(period: Period): [string, string] {
+export function daysOf(period: Period): [string, string] {
   const year = Number(TODAY.slice(0, 4));
   if (period.kind === "week") return [iso(time(TODAY) - 6 * DAY), TODAY];
   if (period.kind === "month") {

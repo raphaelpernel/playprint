@@ -1,4 +1,4 @@
-import type { Overview, StartupState, Summary, Update } from "../api";
+import type { CardChoice, Overview, StartupState, Summary, Update } from "../api";
 import type { Drawn } from "./art";
 import { idOf, overviewOf, TODAY, type Played } from "./history";
 import type { Scene } from "./pictures";
@@ -28,6 +28,8 @@ export interface State {
   update?: Partial<Update>;
   /** What "Mettre à jour" and "Vérifier maintenant" give. */
   updateRefused?: string;
+  /** The share screen: what was hidden before, what to press, what answers. */
+  share?: ShareState;
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -41,6 +43,30 @@ export interface DataState {
   erase?: "slow" | (string & {});
   backup?: Summary;
   copy?: string;
+}
+
+/** `slow` never answers, another text is a refusal. */
+export interface ShareState {
+  hidden?: string[];
+  choice?: Partial<CardChoice>;
+  press?: string[];
+  figures?: "slow" | (string & {});
+  copy?: "slow" | (string & {});
+  save?: "slow" | (string & {});
+  /** The window of Windows is closed without a choice. */
+  cancelled?: boolean;
+  /** The choices cannot be kept. */
+  keep?: string;
+  /** Written in the field of the card. */
+  nickname?: string;
+  /** Pressed once Rust has the image, which leaves all the same. */
+  meanwhile?: string[];
+  /** Rust stops the image in time. */
+  dropped?: boolean;
+  /** Only one format went into the clipboard. */
+  partly?: boolean;
+  /** The figures that follow the first game hidden here never come. */
+  stalled?: boolean;
 }
 
 const A = "Comète Zéro";
@@ -331,6 +357,17 @@ const failed = (name: string, failure: string) =>
   updateState(name, { ...available, failure }, { updateRefused: failure });
 const unchecked = (name: string, failure: string) =>
   updateState(name, { phase: { kind: "idle" }, failure }, { updateRefused: failure });
+const several = [...usual, at(9, D, 45), at(12, E, 65), at(13, D, 25)];
+const shareState = (name: string, share: ShareState, history = several, nickname: string | null = "Zoé"): State => ({
+  name: `Partage : ${name}`,
+  history,
+  since,
+  overview: { ...calm(history), nickname },
+  share,
+});
+const COPY_IMAGE = ["#copy-image"];
+const SAVE_IMAGE = ["#save-image"];
+const HIDE = [`.share-games [title="${A}"]`];
 
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
@@ -692,6 +729,12 @@ export const STATES: Record<string, State> = {
     phase: { kind: "ready" },
     failure: "L'installateur n'a pas pu être arrêté. Rien n'a changé : ferme-le avant de réessayer.",
   }),
+  updateImage: updateState("image en cours", {
+    ...available,
+    phase: { kind: "ready" },
+    failure:
+      "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.",
+  }),
   updateStopped: updateState("installation arrêtée", {
     ...available,
     phase: { kind: "ready" },
@@ -721,4 +764,80 @@ export const STATES: Record<string, State> = {
     unreadable:
       "Un fichier est encore utilisé par un autre programme : l'effacement n'est pas terminé. Quitte Playprint puis rouvre-le, il finira tout seul.",
   },
+  shareUsual: shareState("habituel", {}),
+  sharePlaying: {
+    ...shareState("en jeu", {}),
+    overview: {
+      ...overviewOf(several, live, STORES),
+      nickname: "Zoé",
+      status: { kind: "inGame", game: B },
+    },
+  },
+  shareMany: { ...library("Partage : beaucoup de jeux", 60), share: {} },
+  shareHidden: shareState("un jeu masqué", { hidden: [A] }),
+  shareAllHidden: shareState("tout masqué", { hidden: [A, B, C, D, E, F] }),
+  shareNoNickname: shareState("sans pseudo", { choice: { withNickname: false } }),
+  shareUnnamed: shareState("pseudo jamais choisi", {}, several, null),
+  shareNoCovers: shareState("sans images", { choice: { covers: false } }),
+  shareCopying: shareState("copie en cours", { press: COPY_IMAGE, copy: "slow" }),
+  shareCopied: shareState("copiée", { press: COPY_IMAGE }),
+  shareCopyRefused: shareState("copie impossible", {
+    press: COPY_IMAGE,
+    copy: "Une autre application utilise le presse-papiers. Réessaie dans un instant, ou enregistre l'image.",
+  }),
+  shareSaved: shareState("enregistrée", { press: SAVE_IMAGE }),
+  shareSaveCancelled: shareState("enregistrement annulé", { press: SAVE_IMAGE, cancelled: true }),
+  shareSaveRefused: shareState("enregistrement impossible", {
+    press: SAVE_IMAGE,
+    save: "Il n'y a plus assez de place sur ce disque.",
+  }),
+  shareUnkept: shareState("choix impossible à garder", {
+    press: ["#with-covers"],
+    keep: "Les données locales ne sont pas accessibles (database is locked).",
+  }),
+  shareDropped: shareState("copie arrêtée par un changement", {
+    press: COPY_IMAGE,
+    meanwhile: HIDE,
+    dropped: true,
+  }),
+  shareLate: shareState("copiée avant le changement", {
+    press: COPY_IMAGE,
+    meanwhile: [...HIDE, "#with-covers"],
+  }),
+  shareSaveLate: shareState("enregistrée avant le changement", {
+    press: SAVE_IMAGE,
+    meanwhile: HIDE,
+  }),
+  sharePartly: shareState("copiée en un seul format", { press: COPY_IMAGE, partly: true }),
+  shareTaken: shareState("un fichier du même nom", {
+    press: SAVE_IMAGE,
+    save: "« Playprint semaine.png » existe déjà dans ce dossier et n'a pas été remplacé. Enregistre l'image sous un autre nom.",
+  }),
+  shareStalled: shareState("jeu masqué, chiffres en attente", { press: HIDE, stalled: true }),
+  shareFull: {
+    ...library("Partage : tous les messages", 60),
+    share: {
+      hidden: [A, B],
+      nickname: "Un pseudo beaucoup trop long pour elle",
+      press: COPY_IMAGE,
+      meanwhile: ["#with-covers"],
+      keep: "Les données locales ne sont pas accessibles (database is locked).",
+    },
+  },
+  shareUpdate: { ...shareState("nouvelle version", {}), update: available },
+  shareUpdateFull: {
+    ...library("Partage : tous les messages, et une image qui retient la mise à jour", 60),
+    share: { hidden: [A, B], press: COPY_IMAGE, copy: "slow" },
+    update: {
+      ...available,
+      phase: { kind: "ready" },
+      failure:
+        "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.",
+    },
+  },
+  shareUnread: shareState("chiffres illisibles", {
+    figures: "Les données locales ne sont pas accessibles (database is locked).",
+  }),
+  shareLoading: shareState("chiffres en attente", { figures: "slow" }),
+  shareNothing: shareState("rien sur la période", {}, older.filter(({ day }) => day < "2026-11-20")),
 };

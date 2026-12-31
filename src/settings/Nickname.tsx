@@ -17,7 +17,7 @@ export function Nickname({ name }: { name: string | null }) {
           <label htmlFor="nickname">Pseudo</label>
         </p>
         <p className="setting-about" id="nickname-about">
-          Facultatif. Il s’affiche en bas du menu et ne quitte pas ce PC.
+          Facultatif. Il s’affiche en bas du menu, et sur les cartes que tu partages si tu le choisis.
         </p>
         {error && (
           <p id="nickname-error" className="failure-text" role="alert">

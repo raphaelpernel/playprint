@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use playprint_core::chosen::{Checks, PATIENCE};
@@ -18,12 +18,17 @@ use tauri::{AppHandle, Manager};
 use crate::covers::{self, Gallery};
 use crate::detection;
 use crate::gate::Closed;
+use crate::share::Images;
 use crate::startup::Startup;
 use crate::tracking::{self, BUSY, CHANGED, Tracking, open_tracker};
 use crate::update::{self, Outcome, Problem, Setup, Updates};
 use crate::window;
 
-const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
+pub const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
+
+/// For an image that is being copied or saved, before an update.
+const IMAGE_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+const IMAGE: &str = "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.";
 
 /// What a file holds, and what is there now.
 #[derive(Serialize)]
@@ -85,6 +90,7 @@ struct Whole<'a> {
     tracking: &'a Tracking,
     gallery: &'a Gallery,
     updates: &'a Updates,
+    images: &'a Images,
 }
 
 impl<'a> Whole<'a> {
@@ -94,6 +100,7 @@ impl<'a> Whole<'a> {
             tracking: app.state::<Tracking>().inner(),
             gallery: app.state::<Gallery>().inner(),
             updates: app.state::<Arc<Updates>>().inner(),
+            images: app.state::<Images>().inner(),
         }
     }
 
@@ -182,7 +189,12 @@ impl<'a> Whole<'a> {
             copy: name.into_owned(),
         };
         let problem = match self.mark(Some(&installing)) {
-            Ok(()) => self.hand_over(&self.close(), data, setup),
+            // An image ends first, while the gate is open and the tracking goes on:
+            // its drive may be slow. The next one waits until this is decided.
+            Ok(()) => match self.images.still(IMAGE_PATIENCE) {
+                Some(_still) => self.hand_over(&self.close(), data, setup),
+                None => Problem::Data(IMAGE.into()),
+            },
             Err(error) => Problem::Data(error),
         };
         // What cannot be removed now is at the next start (`settle_update`): the
@@ -455,6 +467,7 @@ fn follow_new_data(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -465,7 +478,7 @@ mod tests {
 
     use playprint_core::covers::{Cancel, Failed, PlayerImage, Reply, Transport};
     use playprint_core::observe::{Clock, Foreground, Observer, ProcessId, SystemClock};
-    use playprint_core::store::Store;
+    use playprint_core::store::{CardChoice, Store};
 
     use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, FILE_SHARE_READ};
@@ -474,8 +487,10 @@ mod tests {
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     use super::*;
+    use crate::clipboard::{Board, Copied, Format, tests::png};
     use crate::covers::tests::{question, with_network};
     use crate::covers::{Question, questions_of};
+    use crate::share::target_of;
     use crate::update::{Host, Release, Source};
 
     const SAID: &str = "2027-01-15 09h00m00";
@@ -489,6 +504,7 @@ mod tests {
         tracking: Tracking,
         gallery: Gallery,
         updates: Updates,
+        images: Images,
         github: Arc<Delayed>,
         image: PlayerImage,
     }
@@ -628,6 +644,7 @@ mod tests {
             let gallery = with_network(&root, network);
             let (github, own) = (Arc::<Delayed>::default(), Arc::<OnceLock<_>>::default());
             let pc = Self {
+                images: Images::new(root),
                 folder,
                 vault,
                 tracking,
@@ -665,6 +682,7 @@ mod tests {
                 tracking: &self.tracking,
                 gallery: &self.gallery,
                 updates: &self.updates,
+                images: &self.images,
             }
         }
 
@@ -1667,6 +1685,161 @@ mod tests {
         assert_eq!(left.unwrap(), (None, true, true));
         assert_eq!(pc.names(), ["Lune Rousse"]);
         assert!(pc.has_picture());
+    }
+
+    /// A clipboard that another program holds until the test lets it go.
+    struct Held<'a>(&'a Delayed);
+
+    impl Board for Held<'_> {
+        type Ready = ();
+        fn prepare(&mut self, _: Format, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn open(&mut self) -> bool {
+            self.0.answer();
+            true
+        }
+        fn empty(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn give(&mut self, _: Format, (): ()) -> Result<(), String> {
+            Ok(())
+        }
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn an_image_ends_before_the_setup_starts_and_the_next_one_waits() {
+        let pc = Pc::new();
+        let card = png(1600, 900);
+        let shown = pc.folder.path().join("shown");
+        std::fs::create_dir(&shown).unwrap();
+        let target = target_of(&shown.join("a.png").to_string_lossy()).unwrap();
+        let files = || shown.read_dir().unwrap().count();
+        let clipboard = Delayed::default();
+        let has_ended = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let copy = scope.spawn(|| {
+                let copied = pc.images.copy(1, &card, &mut Held(&clipboard));
+                has_ended.store(true, Ordering::SeqCst);
+                copied
+            });
+            clipboard.asked.wait();
+            scope.spawn(|| {
+                // The update got as far as it can.
+                let limit = Instant::now() + Duration::from_secs(10);
+                let mark = || pc.tracking.with(Tracker::update_installing);
+                while mark().unwrap().unwrap().is_none() {
+                    assert!(Instant::now() < limit, "no mark");
+                    thread::yield_now();
+                }
+                thread::sleep(Duration::from_millis(200));
+                // Nothing else waits meanwhile.
+                assert!(pc.tracking.enter().is_ok());
+                clipboard.let_go.comes();
+            });
+            let mut save = None;
+            let problem = update(&pc, &mut || {
+                assert!(has_ended.load(Ordering::SeqCst), "cut in the middle");
+                save = Some(scope.spawn(|| pc.images.save(2, &target, &card)));
+                thread::sleep(Duration::from_millis(200));
+                assert_eq!(files(), 0, "Playprint may end now");
+                Problem::Refused
+            });
+            assert_eq!(problem, Problem::Refused);
+            assert_eq!(copy.join().unwrap(), Ok(Copied::Whole));
+            assert_eq!(save.unwrap().join().unwrap(), Ok(true));
+        });
+        assert_eq!(std::fs::read(shown.join("a.png")).unwrap(), card);
+        assert_eq!(files(), 1);
+    }
+
+    #[test]
+    fn an_image_that_never_ends_refuses_the_update() {
+        let pc = Pc::new();
+        let card = png(1600, 900);
+        let clipboard = Delayed::default();
+        thread::scope(|scope| {
+            let copy = scope.spawn(|| pc.images.copy(1, &card, &mut Held(&clipboard)));
+            clipboard.asked.wait();
+            let problem = update(&pc, &mut || unreachable!());
+            assert_eq!(problem, Problem::Data(IMAGE.into()));
+            assert_eq!(left(&pc), (0, None));
+            assert!(pc.tracking.enter().is_ok());
+            clipboard.let_go.comes();
+            assert_eq!(copy.join().unwrap(), Ok(Copied::Whole));
+        });
+        // Once it ended, the same click works.
+        let mut launches = 0;
+        update(&pc, &mut || {
+            launches += 1;
+            Problem::Refused
+        });
+        assert_eq!(launches, 1);
+    }
+
+    /// The games hidden on the cards, and the choices of the cards.
+    fn cards(tracker: &mut Tracker, opening: u64) -> (BTreeSet<i64>, CardChoice) {
+        let period = playprint_core::stats::Period::Week;
+        let card = tracker.open_card(opening, period, &Local).unwrap().unwrap();
+        (card.hidden, card.choice)
+    }
+
+    #[test]
+    fn what_is_hidden_on_the_cards_crosses_an_update() {
+        let pc = Pc::new();
+        let choice = CardChoice {
+            covers: false,
+            with_nickname: true,
+            nickname: Some("Zo".into()),
+        };
+        let expected = (BTreeSet::from([1]), choice.clone());
+        let chosen = pc.tracking.change(|tracker| {
+            tracker.set_hidden_games(&[1].into()).unwrap();
+            tracker.set_card_choice(choice).unwrap();
+        });
+        chosen.unwrap();
+        let next = pc.folder.path().join("next");
+        std::fs::create_dir(&next).unwrap();
+        let problem = update(&pc, &mut || {
+            // Nothing can be hidden now: the page says that it is not remembered.
+            let late = |tracker: &mut Tracker| tracker.set_hidden_games(&[].into());
+            assert!(pc.tracking.change(late).is_err());
+            // This is what the next Playprint finds.
+            let live = pc.vault.database();
+            let there = Vault::new(next.clone()).database();
+            for more in ["", "-wal", "-shm"] {
+                let of = |path: &Path| PathBuf::from(format!("{}{more}", path.display()));
+                let _ = std::fs::copy(of(&live), of(&there));
+            }
+            std::fs::create_dir_all(next.join("copies")).unwrap();
+            let copy = copies(&pc).pop().unwrap();
+            std::fs::copy(&copy, next.join("copies").join(copy.file_name().unwrap())).unwrap();
+            Problem::Refused
+        });
+        assert_eq!(problem, Problem::Refused);
+        let here = pc.tracking.follow(|tracker| cards(tracker, 1));
+        assert_eq!(here.unwrap(), expected);
+
+        let vault = Vault::new(next.clone());
+        let tracking = Tracking::open(&vault);
+        let version = "9.1.0".to_owned();
+        let outcome = settle(&vault, &tracking, &version, false);
+        assert_eq!(outcome, Some(Outcome::Updated { version }));
+        let there = tracking.follow(|tracker| cards(tracker, 1));
+        assert_eq!(there.unwrap(), expected);
+
+        // Shown again since: the copy made before the update still has it hidden.
+        let shown = pc
+            .tracking
+            .change(|tracker| tracker.set_hidden_games(&[].into()));
+        shown.unwrap().unwrap();
+        let copy = next.join("copies").read_dir().unwrap().next().unwrap();
+        let staged = pc.vault.inspect(&copy.unwrap().path()).unwrap();
+        let whole = pc.whole();
+        whole.restore(&whole.close(), staged, (1, SAID)).unwrap();
+        let back = pc.tracking.follow(|tracker| cards(tracker, 2));
+        assert_eq!(back.unwrap(), expected);
     }
 
     /// What is left of an update that was refused.

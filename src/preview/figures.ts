@@ -21,7 +21,8 @@ export function figuresOf(
   hidden: string[] = [],
 ): ShareFigures {
   const played = history.filter(({ day }) => day >= from && day <= to);
-  const inside = played.filter(({ game }) => !hidden.includes(game));
+  // `share.rs` has no game without time either.
+  const inside = played.filter(({ game, minutes }) => minutes > 0 && !hidden.includes(game));
   const totals = new Map<string, { ms: number; sessions: number }>();
   const days = new Map<string, number>();
   for (const { day, game, minutes, sessions = 1 } of inside) {
