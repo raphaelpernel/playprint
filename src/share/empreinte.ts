@@ -17,6 +17,8 @@ import {
   type Print,
 } from "./shape";
 
+export type Focus = { game: number } | { zone: number };
+
 export interface Placed {
   /** The centre of the triangle, in pixels. */
   x: number;
@@ -26,8 +28,9 @@ export interface Placed {
   colours: Pick<CardColours, "symbol" | "games" | "quiet">;
   /** How much of the period is drawn, 0 to 1, zone after zone. */
   progress?: number;
-  /** One game stands out: its place in the ranking, and how much, 0 to 1. */
-  focus?: { game: number; strength: number };
+  /** One game stands out, by its place in the ranking, or one zone with all its
+   *  games, and how much, 0 to 1. */
+  focus?: Focus & { strength: number };
 }
 
 /** A line where nothing was played, then what the hours add, in units. */
@@ -60,18 +63,31 @@ function atRest(line: number, strong: number): number {
  *  light of a game uses them again. */
 export function drawEmpreinte(ctx: CanvasRenderingContext2D, print: Print, placed: Placed) {
   const { x, y, scale, colours, focus, progress = 1 } = placed;
-  const { paths, stops, fills } = finished(print, placed, progress);
+  const drawing = finished(print, placed, progress);
+  const { paths, fills } = drawing;
+  const stops =
+    focus && "zone" in focus
+      ? (drawing.everyStop ??= drawing.sectors.reduce<Stop[][]>(
+          (all, sector) => all.map((line, at) => line.concat(sector.lines[at] ?? [])),
+          Array.from({ length: LINES }, () => []),
+        ))
+      : drawing.stops;
   const strength = focus ? clamp(focus.strength) : 0;
   const { bright } = labsOf(colours);
+  const isLit = (games: number[], zone: number) =>
+    focus !== undefined && ("game" in focus ? games.includes(focus.game) : focus.zone === zone);
 
   ctx.save();
   for (let line = 0; line < LINES; line++) {
     const path = paths[line];
     if (!path) continue;
-    const lit = print.lines.map((of) => (focus && of[line]?.games.includes(focus.game) ? 1 : 0));
+    const lit = print.lines.map((of, zone) => {
+      const drawn = of[line];
+      return drawn && isLit(drawn.games, zone) ? 1 : 0;
+    });
     const dim = 1 - 0.8 * strength;
     if (!focus || strength === 0 || !lit.includes(1)) {
-      // Nothing of the chosen game here: the same colours, only paler.
+      // Nothing of what stands out here: the same colours, only paler.
       const fill = (fills[line] ??= ctx.createConicGradient(-Math.PI / 2, x, y));
       if (!filled.has(fill)) {
         filled.add(fill);
@@ -85,7 +101,8 @@ export function drawEmpreinte(ctx: CanvasRenderingContext2D, print: Print, place
         const light =
           strength * presence * ((lit[zone] ?? 0) * (1 - turn) + (lit[next] ?? 0) * turn);
         // The others share one colour: the chosen one takes that of the symbol.
-        const shone = focus.game >= TOP && light > 0 ? toRgb(mix(tone, bright, light)) : rgb;
+        const isOther = "game" in focus && focus.game >= TOP;
+        const shone = isOther && light > 0 ? toRgb(mix(tone, bright, light)) : rgb;
         fill.addColorStop(clock, toCss(shone, alpha * dim + (1 - alpha * dim) * light));
       }
       ctx.globalAlpha = 1;
@@ -130,6 +147,8 @@ interface Finished {
   progress: number;
   sectors: Sector[];
   stops: Stop[][];
+  /** With both ends of every zone too, for one of them to stand out. */
+  everyStop?: Stop[][];
   /** The lines without any game standing out, ready to be painted. */
   fills: CanvasGradient[];
 }
