@@ -67,6 +67,10 @@ pub trait Observer: Send {
     fn is_running(&mut self, id: ProcessId) -> bool;
     /// Whether the player's session is locked right now, if Windows can tell.
     fn session_locked(&mut self) -> Option<bool>;
+    /// The file of every program that runs, but those Windows hides. Only for a
+    /// question that the observations cannot answer: see `Tracker::open_game`.
+    /// `None` if Windows does not say which programs run.
+    fn programs(&mut self) -> Option<Vec<String>>;
 }
 
 /// What Windows announces about the PC. The same event may come twice.

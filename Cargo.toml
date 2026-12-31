@@ -16,6 +16,9 @@ windows = "0.101"
 [profile.release]
 lto = "thin"
 strip = true
+# A shared program names no folder of the PC that built it. `release/traces.mjs`
+# looks for them in the setup.
+trim-paths = "object"
 # A crash stops the app instead of leaving a window open with a dead tracker.
 # The open session is closed at its last saved point on the next start.
 panic = "abort"

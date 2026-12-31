@@ -87,6 +87,10 @@ const FIRST_LAUNCH: &str = "first_launch";
 const TRACKING: &str = "tracking";
 const NICKNAME: &str = "nickname";
 const COVERS_FOLDER: &str = "covers_folder";
+/// Absent until the player was told that Playprint asks for new versions.
+const UPDATE_CHECK: &str = "update_check";
+const UPDATE_CHECKED: &str = "update_checked";
+const UPDATE_INSTALLING: &str = "update_installing";
 const CARD_COVERS: &str = "card_covers";
 const CARD_WITH_NICKNAME: &str = "card_with_nickname";
 /// Absent while the card follows `NICKNAME`.
@@ -94,7 +98,15 @@ const CARD_NICKNAME: &str = "card_nickname";
 
 /// What belongs to this PC rather than to the history: a restored backup never
 /// changes them. `COVERS_FOLDER` is written by the restore itself.
-const OF_THIS_PC: [&str; 4] = [TRACKING, FIRST_LAUNCH, PAUSED, COVERS_FOLDER];
+const OF_THIS_PC: [&str; 7] = [
+    TRACKING,
+    FIRST_LAUNCH,
+    PAUSED,
+    COVERS_FOLDER,
+    UPDATE_CHECK,
+    UPDATE_CHECKED,
+    UPDATE_INSTALLING,
+];
 
 /// The version this Playprint writes.
 pub(crate) const VERSION: usize = MIGRATIONS.len();
@@ -258,6 +270,16 @@ pub struct Added {
     pub game: GameId,
     /// It answers for a game that was already detected.
     pub detected: bool,
+}
+
+/// What a setup is about to replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installing {
+    pub version: String,
+    /// The version there before.
+    pub from: String,
+    /// The name of the copy made for it.
+    pub copy: String,
 }
 
 pub struct Store {
@@ -614,11 +636,13 @@ impl Store {
         Ok(())
     }
 
-    /// Ends the first launch, or does nothing.
+    /// Ends the first launch, or does nothing. `updates` is the answer about new
+    /// versions, if the player saw the question.
     pub fn finish_first_launch(
         &mut self,
         activate: bool,
         choice: Option<&GamesChoice>,
+        updates: Option<bool>,
     ) -> Result<(), StoreError> {
         let transaction = self.connection.transaction()?;
         if let Some(choice) = choice {
@@ -627,9 +651,68 @@ impl Store {
         if activate {
             save_preference(&transaction, TRACKING, "1")?;
         }
+        if let Some(updates) = updates {
+            save_preference(&transaction, UPDATE_CHECK, if updates { "1" } else { "0" })?;
+        }
         save_preference(&transaction, FIRST_LAUNCH, "done")?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// Whether Playprint may ask by itself if a new version exists. `None`
+    /// until the player was told; anything but a clear yes is a no.
+    pub fn update_check(&self) -> Result<Option<bool>, StoreError> {
+        Ok(self.preference(UPDATE_CHECK)?.map(|saved| saved == "1"))
+    }
+
+    pub fn set_update_check(&mut self, allowed: bool) -> Result<(), StoreError> {
+        self.set_preference(UPDATE_CHECK, if allowed { "1" } else { "0" })
+    }
+
+    /// The last time GitHub answered.
+    pub fn update_checked(&self) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .preference(UPDATE_CHECKED)?
+            .and_then(|saved| saved.parse().ok()))
+    }
+
+    pub fn set_update_checked(&mut self, utc_ms: i64) -> Result<(), StoreError> {
+        self.set_preference(UPDATE_CHECKED, &utc_ms.to_string())
+    }
+
+    /// The setup that is about to replace this Playprint. Being there proves
+    /// nothing: it may not have been removed after a refusal.
+    pub fn set_update_installing(
+        &mut self,
+        installing: Option<&Installing>,
+    ) -> Result<(), StoreError> {
+        match installing {
+            Some(Installing {
+                version,
+                from,
+                copy,
+            }) => self.set_preference(UPDATE_INSTALLING, &format!("{version}\n{from}\n{copy}")),
+            None => {
+                self.connection.execute(
+                    "DELETE FROM preferences WHERE key = ?1",
+                    [UPDATE_INSTALLING],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn update_installing(&self) -> Result<Option<Installing>, StoreError> {
+        let saved = self.preference(UPDATE_INSTALLING)?;
+        Ok(saved.map(|saved| {
+            let mut lines = saved.lines().map(str::to_owned);
+            let mut next = || lines.next().unwrap_or_default();
+            Installing {
+                version: next(),
+                from: next(),
+                copy: next(),
+            }
+        }))
     }
 
     pub fn nickname(&self) -> Result<Option<String>, StoreError> {

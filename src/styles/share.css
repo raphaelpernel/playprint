@@ -21,6 +21,11 @@
 /* The card on the left, what the player chooses on the right. The screen fits the
    window: only the list of games scrolls. */
 
+/* So that the column on the right can follow its height. */
+.content:has(> .page.share) {
+  container-type: size;
+}
+
 .page.share {
   --gap: 32px;
   --side: 320px;
@@ -107,9 +112,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  /* The window without what is above and below this column. When many things are said
+  /* The height of the screen, less when the strip of an update is under it, without
+     what is above and below this column. When many things are said
      at once, it scrolls under the two actions, rather than taking the list away. */
-  max-height: calc(100vh - 131px + 8px);
+  max-height: calc(100cqh - 131px + 8px);
   margin: -4px;
   padding: 4px;
   overflow-y: auto;

@@ -1,4 +1,4 @@
-import type { CardChoice, Overview, StartupState, Summary } from "../api";
+import type { CardChoice, Overview, StartupState, Summary, Update } from "../api";
 import type { Drawn } from "./art";
 import * as cards from "./cards";
 import { idOf, overviewOf, TODAY, type Played } from "./history";
@@ -25,6 +25,10 @@ export interface State {
   nicknameRefused?: string;
   /** The buttons of "Tes données" to press on the way, and what each answers. */
   data?: DataState;
+  /** What is known of new versions. Up to date otherwise. */
+  update?: Partial<Update>;
+  /** What "Mettre à jour" and "Vérifier maintenant" give. */
+  updateRefused?: string;
   /** The share screen: what was hidden before, what to press, what answers. */
   share?: ShareState;
   /** The Rewind: what its figures answer, one question after the other. */
@@ -348,6 +352,21 @@ const unreadableState = (name: string, data: DataState): State => ({
   unreadable: "Les données locales ne sont pas accessibles (file is not a database).",
 });
 
+const NEW = {
+  version: "9.1.0",
+  notes: ["Un récapitulatif de ton année", "La recherche des jeux est plus rapide"],
+};
+const MEGA = 1_000_000;
+const updateState = (
+  name: string,
+  update: Partial<Update>,
+  more: Partial<State> = {},
+): State => ({ ...usualState(`Mise à jour : ${name}`, calm(usual)), update, ...more });
+const available = { phase: { kind: "available" }, offer: NEW } as const;
+const failed = (name: string, failure: string) =>
+  updateState(name, { ...available, failure }, { updateRefused: failure });
+const unchecked = (name: string, failure: string) =>
+  updateState(name, { phase: { kind: "idle" }, failure }, { updateRefused: failure });
 const several = [...usual, at(9, D, 45), at(12, E, 65), at(13, D, 25)];
 const shareState = (name: string, share: ShareState, history = several, nickname: string | null = "Zoé"): State => ({
   name: `Partage : ${name}`,
@@ -639,6 +658,147 @@ export const STATES: Record<string, State> = {
     press: [...RECOVER, "#confirm-restore"],
     backup: BACKUP,
   }),
+  updateNotice: updateState("à dire une fois", {
+    phase: { kind: "idle" },
+    automatic: null,
+    lastCheckUtcMs: null,
+  }),
+  updateOff: updateState("vérification désactivée", {
+    phase: { kind: "idle" },
+    automatic: false,
+  }),
+  updateNever: updateState("jamais vérifiée", {
+    phase: { kind: "idle" },
+    lastCheckUtcMs: null,
+  }),
+  updateWaiting: updateState(
+    "en attente du suivi",
+    { phase: { kind: "idle" }, waiting: true, lastCheckUtcMs: null },
+    {
+      overview: {
+        ...overviewOf(usual, live, STORES),
+        active: false,
+        status: { kind: "inactive" },
+      },
+    },
+  ),
+  updateNone: updateState("à jour", {}),
+  updateChecking: updateState("recherche en cours", { checking: true }),
+  updateAvailable: updateState("disponible", available),
+  updateLongNotes: updateState("disponible, notes longues", {
+    ...available,
+    offer: {
+      version: "10.12.3",
+      notes: [
+        "Playprint reconnaît maintenant les jeux dont le fichier change à chaque mise à jour, et te demande lequel choisir seulement s’il ne peut pas le savoir…",
+        "Le graphique de l’année est plus lisible",
+        "Une session coupée par une mise en veille garde la bonne durée",
+        "Les images arrivent plus vite",
+        "Les titres très longs ne débordent plus",
+        "Des corrections",
+      ],
+    },
+  }),
+  updateNoNotes: updateState("disponible, sans notes", {
+    ...available,
+    offer: { version: "9.1.0", notes: [] },
+  }),
+  updatePostponed: updateState("plus tard", { ...available, postponed: true }),
+  updateDownloading: updateState("téléchargement", {
+    ...available,
+    phase: { kind: "downloading", received: 1.7 * MEGA, total: 4 * MEGA },
+  }),
+  updateUnknownSize: updateState("téléchargement, taille inconnue", {
+    ...available,
+    phase: { kind: "downloading", received: 1.7 * MEGA, total: null },
+  }),
+  updateCancelled: updateState("annulée", { ...available, cancelled: true }),
+  updateInGame: updateState(
+    "disponible, en jeu (rien ne s’affiche)",
+    available,
+    {
+      overview: {
+        ...overviewOf(usual, live, STORES),
+        status: { kind: "inGame", game: B },
+      },
+      updateRefused: `${B} était ouvert, la mise à jour n'a pas été lancée. Ferme ton jeu, puis réessaie.`,
+    },
+  ),
+  updateGameOpen: failed(
+    "refusée, jeu ouvert",
+    `${B} était ouvert, la mise à jour n'a pas été lancée. Ferme ton jeu, puis réessaie.`,
+  ),
+  updateReady: updateState("prête", { ...available, phase: { kind: "ready" } }),
+  updateReadyGameOpen: updateState("prête, jeu ouvert", {
+    ...available,
+    phase: { kind: "ready" },
+    failure: `${B} était ouvert, la mise à jour n'a pas été lancée. Ferme ton jeu, puis réessaie.`,
+  }),
+  updateInstalling: updateState("installation", {
+    ...available,
+    phase: { kind: "installing" },
+  }),
+  updateOffline: unchecked(
+    "sans connexion",
+    "GitHub ne répond pas. Vérifie ta connexion Internet, puis réessaie.",
+  ),
+  updateUnavailable: unchecked(
+    "GitHub indisponible",
+    "GitHub ne donne pas la nouvelle version pour l'instant. Réessaie plus tard.",
+  ),
+  updateUnreadable: unchecked(
+    "réponse illisible",
+    "La réponse de GitHub n'est pas lisible. Réessaie plus tard.",
+  ),
+  updateCut: failed(
+    "téléchargement coupé",
+    "Le téléchargement s'est interrompu. Réessaie dans un instant.",
+  ),
+  updateForged: failed(
+    "fichier refusé",
+    "Le fichier reçu n'est pas une version authentique de Playprint. Il n'a pas été gardé.",
+  ),
+  updateFull: failed("disque plein", "Il n'y a plus assez de place sur ce disque."),
+  updateRefused: updateState("installation refusée", {
+    ...available,
+    phase: { kind: "ready" },
+    failure: "Windows n'a pas lancé l'installation. Réessaie dans un instant.",
+  }),
+  updateLingers: updateState("installateur encore là", {
+    ...available,
+    phase: { kind: "ready" },
+    failure: "L'installateur n'a pas pu être arrêté. Rien n'a changé : ferme-le avant de réessayer.",
+  }),
+  updateImage: updateState("image en cours", {
+    ...available,
+    phase: { kind: "ready" },
+    failure:
+      "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.",
+  }),
+  updateStopped: updateState("installation arrêtée", {
+    ...available,
+    phase: { kind: "ready" },
+    failure:
+      "L'installation s'est arrêtée avant de commencer. Rien n'a changé, réessaie dans un instant.",
+  }),
+  updateElsewhere: updateState("dossier d’un autre programme", {
+    ...available,
+    phase: { kind: "ready" },
+    failure:
+      "Le dossier de Playprint contient aussi un autre programme. La mise à jour n'a rien changé.",
+  }),
+  updateUnsure: failed(
+    "programmes illisibles",
+    "Windows ne dit pas si un jeu est ouvert, la mise à jour attend. Ferme tes jeux, puis réessaie.",
+  ),
+  updateDone: updateState("faite", {
+    phase: { kind: "idle" },
+    outcome: { kind: "updated", version: "9.1.0" },
+  }),
+  updateNotInstalled: updateState("non installée", {
+    phase: { kind: "idle" },
+    outcome: { kind: "notInstalled", version: "9.1.0" },
+  }),
   dataUnfinished: {
     ...usualState("Données : effacement à finir", calm(usual)),
     unreadable:
@@ -702,6 +862,17 @@ export const STATES: Record<string, State> = {
       press: COPY_IMAGE,
       meanwhile: ["#with-covers"],
       keep: "Les données locales ne sont pas accessibles (database is locked).",
+    },
+  },
+  shareUpdate: { ...shareState("nouvelle version", {}), update: available },
+  shareUpdateFull: {
+    ...library("Partage : tous les messages, et une image qui retient la mise à jour", 60),
+    share: { hidden: [A, B], press: COPY_IMAGE, copy: "slow" },
+    update: {
+      ...available,
+      phase: { kind: "ready" },
+      failure:
+        "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.",
     },
   },
   shareUnread: shareState("chiffres illisibles", {

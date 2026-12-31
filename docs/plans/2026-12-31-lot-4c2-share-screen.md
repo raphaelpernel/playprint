@@ -82,7 +82,8 @@ of part C1 ("What C2 needs"), the product brief, sections 5, 6 and 10.
    before the renaming, so Playprint killed between the two may leave the temporary file.
    So may a power cut, at any moment. On a disk that refuses the mark, the save goes on with
    the ordinary cleanup, and Playprint killed at any moment may leave it. Nothing more is
-   planned for it.
+   planned for it. An update of Playprint is not one of these cases: it waits for
+   every image that Rust received (`Images::ask`, `still`), or is refused after 10 s.
    When ".png" had to be added to the name, the player only agreed to replace the name
    without it: a file that is already there stays, and the screen asks for another name.
 9. **Covers.** `cover:` answers allow the page's own origin and no other

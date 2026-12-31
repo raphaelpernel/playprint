@@ -19,7 +19,7 @@ use crate::share::{OpenCard, Reading, Rewind, ShareFigures, share_figures};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
 use crate::stats::{Period, PeriodStats, days_of, period_stats};
 use crate::store::{
-    Added, CardChoice, FoundTitle, Game, GamesChoice, Step, Store, StoreError, Theme,
+    Added, CardChoice, FoundTitle, Game, GamesChoice, Installing, Step, Store, StoreError, Theme,
 };
 
 const RECENT_SESSIONS: usize = 10;
@@ -141,6 +141,8 @@ pub struct Overview {
     pub sources: Vec<SourceRow>,
     pub detecting: bool,
     pub recent: Vec<SessionRow>,
+    /// A game that still runs, even in the background with its session over.
+    pub running: Option<String>,
 }
 
 /// The time counted right now, for the timer on the screen.
@@ -183,6 +185,10 @@ pub enum GameError {
     Store(#[from] StoreError),
 }
 
+/// Windows does not say which programs run: a game may be open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CannotTell;
+
 pub struct Tracker {
     store: Store,
     engine: Engine,
@@ -194,6 +200,8 @@ pub struct Tracker {
     hints: HashMap<(&'static str, String), String>,
     detecting: bool,
     names: HashMap<GameId, String>,
+    /// Processes of games that were seen in the foreground and still run.
+    running: Vec<Seen>,
     /// Changes the store refused so far, in order.
     unsaved: Vec<Change>,
     save_error: Option<String>,
@@ -251,6 +259,7 @@ impl Tracker {
             hints: HashMap::new(),
             detecting: false,
             names: HashMap::new(),
+            running: Vec::new(),
             unsaved: Vec::new(),
             save_error: None,
             denied: false,
@@ -305,7 +314,47 @@ impl Tracker {
         };
         let observer = &mut self.observer;
         let changes = self.engine.tick(now, seen, |id| observer.is_running(id));
+        self.forget_closed(seen);
+        if let Some(seen) = seen {
+            self.running.push(seen);
+        }
         self.save(changes);
+    }
+
+    /// `seen` was just observed: Windows is not asked about it again.
+    fn forget_closed(&mut self, seen: Option<Seen>) {
+        let observer = &mut self.observer;
+        self.running.retain(|known| {
+            seen.map(|seen| seen.process) != Some(known.process)
+                && observer.is_running(known.process)
+        });
+    }
+
+    /// A game seen earlier whose process still runs, whatever became of its
+    /// session. Asks Windows about those processes only.
+    pub fn running_game(&mut self) -> Option<String> {
+        self.forget_closed(None);
+        self.last_running()
+    }
+
+    /// A game open right now, even one never seen: during a pause, or while the
+    /// tracking is held. Looks at the programs that run and keeps nothing of
+    /// them. Before the player agreed to the tracking, looks at nothing.
+    pub fn open_game(&mut self) -> Result<Option<String>, CannotTell> {
+        if !self.active {
+            return Ok(None);
+        }
+        if let Some(game) = self.running_game() {
+            return Ok(Some(game));
+        }
+        let programs = self.observer.programs().ok_or(CannotTell)?;
+        let mut keys = programs.iter().map(|path| normalize(path));
+        let game = keys.find_map(|key| self.rules.find(&key));
+        Ok(game.map(|game| self.name(game)))
+    }
+
+    fn last_running(&self) -> Option<String> {
+        self.running.last().map(|seen| self.name(seen.game))
     }
 
     /// Ends the session and the tracking for good.
@@ -348,6 +397,7 @@ impl Tracker {
         self.engine = Engine::default();
         self.sources.clear();
         self.hints.clear();
+        self.running.clear();
         (self.denied, self.denied_utc_ms) = (false, None);
         self.generation = next_generation();
         self.card = None;
@@ -411,9 +461,10 @@ impl Tracker {
         &mut self,
         activate: bool,
         choice: Option<&GamesChoice>,
+        updates: Option<bool>,
     ) -> Result<(), StoreError> {
         if self.first_launch.is_some() {
-            self.store.finish_first_launch(activate, choice)?;
+            self.store.finish_first_launch(activate, choice, updates)?;
             self.first_launch = None;
             self.active |= activate;
             self.load_games()?;
@@ -694,6 +745,8 @@ impl Tracker {
             sources: self.sources.clone(),
             detecting: self.detecting,
             recent,
+            // Not looked at during a pause: nothing is said rather than guessed.
+            running: (!self.paused).then(|| self.last_running()).flatten(),
         })
     }
 
@@ -748,6 +801,44 @@ impl Tracker {
 
     pub fn set_cover_download(&mut self, allowed: bool) -> Result<(), StoreError> {
         self.store.set_cover_download(allowed)
+    }
+
+    /// What the player said about asking for new versions, `None` if they were
+    /// not told yet.
+    pub fn update_check(&self) -> Result<Option<bool>, StoreError> {
+        self.store.update_check()
+    }
+
+    pub fn set_update_check(&mut self, allowed: bool) -> Result<(), StoreError> {
+        self.store.set_update_check(allowed)
+    }
+
+    /// Playprint may ask by itself: never during the first launch, nor before
+    /// the player activated the tracking. An answer of GitHub before that can
+    /// only come from their click on "Vérifier maintenant".
+    pub fn may_check_updates(&self) -> Result<bool, StoreError> {
+        Ok(self.first_launch.is_none()
+            && self.update_check()? == Some(true)
+            && (self.active || self.update_checked()?.is_some()))
+    }
+
+    pub fn update_checked(&self) -> Result<Option<i64>, StoreError> {
+        self.store.update_checked()
+    }
+
+    pub fn set_update_checked(&mut self, utc_ms: i64) -> Result<(), StoreError> {
+        self.store.set_update_checked(utc_ms)
+    }
+
+    pub fn set_update_installing(
+        &mut self,
+        installing: Option<&Installing>,
+    ) -> Result<(), StoreError> {
+        self.store.set_update_installing(installing)
+    }
+
+    pub fn update_installing(&self) -> Result<Option<Installing>, StoreError> {
+        self.store.update_installing()
     }
 
     /// The figures of one period, from the same calculation as `overview`.
@@ -1118,6 +1209,11 @@ mod tests {
         foreground: Option<String>,
         denied: bool,
         locked: Option<bool>,
+        /// What was started and closed since.
+        closed: bool,
+        /// Every program that runs, seen or not.
+        /// `None` when Windows does not say.
+        programs: Option<Vec<String>>,
         /// How many times this PC was looked at, in any way.
         looks: usize,
     }
@@ -1142,13 +1238,19 @@ mod tests {
             }
         }
         fn is_running(&mut self, _: ProcessId) -> bool {
-            self.0.lock().unwrap().looks += 1;
-            true
+            let mut state = self.0.lock().unwrap();
+            state.looks += 1;
+            !state.closed
         }
         fn session_locked(&mut self) -> Option<bool> {
             let mut state = self.0.lock().unwrap();
             state.looks += 1;
             state.locked
+        }
+        fn programs(&mut self) -> Option<Vec<String>> {
+            let mut state = self.0.lock().unwrap();
+            state.looks += 1;
+            state.programs.clone()
         }
     }
 
@@ -1162,7 +1264,7 @@ mod tests {
         /// Someone who went through the first launch.
         fn new() -> Self {
             let mut bench = Self::first_launch();
-            bench.tracker.finish_first_launch(true, None).unwrap();
+            bench.tracker.finish_first_launch(true, None, None).unwrap();
             bench
         }
 
@@ -1177,6 +1279,8 @@ mod tests {
                 foreground: None,
                 denied: false,
                 locked: Some(false),
+                closed: false,
+                programs: Some(Vec::new()),
                 looks: 0,
             })));
             let tracker = start(&folder, &computer);
@@ -2830,7 +2934,10 @@ mod tests {
             assert_eq!(bench.tracker.first_launch(), Some(step));
         }
         // Explored without agreeing, now and after a restart.
-        bench.tracker.finish_first_launch(false, None).unwrap();
+        bench
+            .tracker
+            .finish_first_launch(false, None, None)
+            .unwrap();
         bench.show(Some(&path), 60);
         bench.restart();
         bench.show(Some(&path), 60);
@@ -2862,7 +2969,7 @@ mod tests {
         assert!(
             bench
                 .tracker
-                .finish_first_launch(true, Some(&left))
+                .finish_first_launch(true, Some(&left), None)
                 .is_err()
         );
         assert!(bench.tracker.activate().is_err());
@@ -2907,7 +3014,7 @@ mod tests {
             .unwrap();
         assert_eq!(confirmed(&bench), [left, late]);
         assert!(!bench.tracker.cover_download().unwrap());
-        bench.tracker.finish_first_launch(true, None).unwrap();
+        bench.tracker.finish_first_launch(true, None, None).unwrap();
         bench.show(Some(&paths[0]), 60);
         assert_eq!(bench.total(), 0, "a game left out does not count");
         bench.show(Some(&paths[1]), 60);
@@ -2959,5 +3066,151 @@ mod tests {
         }
         let nickname = bench.tracker.overview(&Utc).unwrap().nickname.unwrap();
         assert_eq!(nickname, "é".repeat(30), "the one it had stays");
+    }
+
+    #[test]
+    fn a_game_in_the_background_still_runs_after_its_session() {
+        let mut bench = Bench::new();
+        let exe = bench.exe("lune.exe");
+        let file = GameFile::check(&exe).unwrap();
+        bench.tracker.add_game("Lune Rousse", &file).unwrap();
+        assert_eq!(bench.tracker.running_game(), None);
+        bench.show(Some(&exe), 60);
+        bench.show(None, 300);
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!(overview.status, Status::Waiting { suspended: None });
+        assert_eq!(overview.running.as_deref(), Some("Lune Rousse"));
+        let running = bench.tracker.running_game();
+        assert_eq!(running.as_deref(), Some("Lune Rousse"));
+
+        // The pause looks at no program, so the screen says nothing about it.
+        // Only the lock of the session is still read, once for each tick.
+        bench.tracker.set_paused(true);
+        let looks = bench.computer.0.lock().unwrap().looks;
+        bench.show(None, 10);
+        assert_eq!(bench.tracker.overview(&Utc).unwrap().running, None);
+        assert_eq!(bench.computer.0.lock().unwrap().looks, looks + 5);
+        assert!(bench.tracker.running_game().is_some());
+
+        bench.computer.0.lock().unwrap().closed = true;
+        assert_eq!(bench.tracker.running_game(), None);
+    }
+
+    #[test]
+    fn a_game_never_seen_is_found_among_the_programs_and_nothing_is_recorded() {
+        let mut bench = Bench::new();
+        let exe = bench.exe("lune.exe");
+        bench.add("Lune Rousse", &exe);
+        let open = |bench: &mut Bench, paths: &[&Path]| {
+            let paths = paths.iter().map(|path| path.to_string_lossy().into());
+            bench.computer.0.lock().unwrap().programs = Some(paths.collect());
+            bench.tracker.open_game().unwrap()
+        };
+        let other = bench.exe("autre.exe");
+        assert_eq!(open(&mut bench, &[&other]), None);
+        for prepare in [
+            (|_| ()) as fn(&mut Tracker),
+            |tracker| tracker.set_paused(true),
+            |tracker| tracker.hold().unwrap(),
+        ] {
+            prepare(&mut bench.tracker);
+            let found = open(&mut bench, &[&other, &exe]);
+            assert_eq!(found.as_deref(), Some("Lune Rousse"));
+        }
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!((overview.running, overview.recent.len()), (None, 0));
+
+        // An ignored game is no longer one.
+        bench.tracker.set_ignored(1, true).unwrap();
+        assert_eq!(open(&mut bench, &[&exe]), None);
+
+        // Without the list, nobody can say that no game is open.
+        bench.computer.0.lock().unwrap().programs = None;
+        assert_eq!(bench.tracker.open_game(), Err(CannotTell));
+
+        // Before the player agreed, no program is looked at.
+        let mut bench = Bench::first_launch();
+        let exe = bench.exe("lune.exe");
+        bench.add("Lune Rousse", &exe);
+        let looks = bench.computer.0.lock().unwrap().looks;
+        assert_eq!(open(&mut bench, &[&exe]), None);
+        assert_eq!(bench.computer.0.lock().unwrap().looks, looks);
+    }
+
+    #[test]
+    fn nothing_is_asked_about_new_versions_before_the_tracking_or_a_click() {
+        let may = |bench: &Bench| bench.tracker.may_check_updates().unwrap();
+        // "Explorer sans activer", with the setting left on.
+        let explorer = || {
+            let mut bench = Bench::first_launch();
+            let on = Some(true);
+            bench.tracker.finish_first_launch(false, None, on).unwrap();
+            assert!(!may(&bench));
+            bench.restart();
+            assert!(!may(&bench));
+            bench
+        };
+        // The tracking is activated later. A pause changes nothing.
+        let mut bench = explorer();
+        bench.tracker.activate().unwrap();
+        assert!(may(&bench));
+        bench.tracker.set_paused(true);
+        assert!(may(&bench));
+        // GitHub answered to "Vérifier maintenant".
+        let mut bench = explorer();
+        bench.tracker.set_update_checked(5).unwrap();
+        assert!(may(&bench));
+        bench.tracker.set_update_check(false).unwrap();
+        assert!(!may(&bench));
+    }
+
+    #[test]
+    fn nothing_is_asked_about_new_versions_before_the_player_is_told() {
+        let mut bench = Bench::first_launch();
+        let may = |bench: &Bench| bench.tracker.may_check_updates().unwrap();
+        // An answer does not count before the end of the first launch.
+        bench.tracker.set_update_check(true).unwrap();
+        bench.tracker.activate().unwrap();
+        assert!(!may(&bench));
+        bench
+            .tracker
+            .finish_first_launch(false, None, None)
+            .unwrap();
+        assert!(may(&bench));
+
+        // Left before the question: told later, by the notice.
+        let mut bench = Bench::first_launch();
+        bench
+            .tracker
+            .finish_first_launch(false, None, None)
+            .unwrap();
+        assert_eq!(bench.tracker.update_check().unwrap(), None);
+        assert!(!may(&bench));
+        for allowed in [true, false] {
+            let mut bench = Bench::first_launch();
+            let choice = Some(allowed);
+            bench
+                .tracker
+                .finish_first_launch(true, None, choice)
+                .unwrap();
+            assert_eq!(may(&bench), allowed);
+        }
+    }
+
+    #[test]
+    fn the_setup_about_to_run_is_known_at_the_next_start() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.tracker.update_installing().unwrap(), None);
+        let installing = Installing {
+            version: "9.9.0".into(),
+            from: "9.8.0".into(),
+            copy: "Avant mise à jour 1.playprint".into(),
+        };
+        let set = bench.tracker.set_update_installing(Some(&installing));
+        set.unwrap();
+        bench.tracker = start(&bench.folder, &bench.computer);
+        assert_eq!(bench.tracker.update_installing().unwrap(), Some(installing));
+        bench.tracker.set_update_installing(None).unwrap();
+        assert_eq!(bench.tracker.update_installing().unwrap(), None);
     }
 }

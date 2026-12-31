@@ -301,6 +301,9 @@ impl Observer for Shared {
     fn session_locked(&mut self) -> Option<bool> {
         Some(false)
     }
+    fn programs(&mut self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
 }
 
 /// Total before, then after a minute of the game, and the status then.
@@ -352,6 +355,36 @@ fn whoever_already_played_is_asked_nothing_and_keeps_counting() {
     let (before, after, status) = play_a_minute(&path, etoile, true);
     assert_eq!(after - before, 60_000);
     assert!(matches!(status, Status::InGame { .. }));
+}
+
+/// The updates came before the hidden games: what the old Playprint wrote right
+/// before the setup is read after the change of schema.
+#[test]
+fn what_an_update_left_is_read_after_the_games_can_be_hidden() {
+    let (folder, path) = saved(LOT_3C);
+    // The fourth version, as it was released.
+    let fourth = "ALTER TABLE games ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1));
+        PRAGMA user_version = 4;";
+    let write = "INSERT INTO preferences VALUES ('update_check', '1'), ('update_checked', '5'),
+        ('update_installing', ?1)";
+    let mark = "9.1.0\n9.0.0\none.playprint";
+    let connection = Connection::open(&path).unwrap();
+    connection.execute_batch(fourth).unwrap();
+    connection.execute(write, [mark]).unwrap();
+    drop(connection);
+    let before = rows(&path);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(version(&path), CURRENT);
+    assert!(folder.path().join("playprint.v4.bak").exists());
+    let installing = store.update_installing().unwrap().unwrap();
+    assert_eq!(
+        (&*installing.version, &*installing.from),
+        ("9.1.0", "9.0.0")
+    );
+    assert_eq!(store.update_check().unwrap(), Some(true));
+    assert!(store.hidden_games().unwrap().is_empty());
+    drop(store);
+    assert_eq!(rows(&path), before);
 }
 
 #[test]

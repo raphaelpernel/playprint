@@ -4,3 +4,4 @@
 *.db binary
 *.webp binary
 *.woff2 binary
+src-tauri/src/update/fixtures/* -text

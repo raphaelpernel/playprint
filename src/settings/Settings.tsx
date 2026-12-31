@@ -22,11 +22,13 @@ import { statusDetail } from "../status";
 import { Notice } from "../ui/Notice";
 import { Setting, SwitchSetting } from "../ui/Setting";
 import { useChoice } from "../ui/useChoice";
+import { useUpdate } from "../update/updates";
 import { Data } from "./Data";
 import { DeleteCovers, Licences } from "./Dialogs";
 import { STAYS, whatLeaves } from "./leaves";
 import { Nickname } from "./Nickname";
 import { Part } from "./Part";
+import { Updates } from "./Updates";
 
 const THEMES: [Theme, string][] = [
   ["system", "Système"],
@@ -39,10 +41,8 @@ const FIRST_IGNORED = 5;
 export function Settings(props: {
   overview: Overview | undefined;
   error: string | undefined;
-  /** Opened to write the nickname. */
-  naming: boolean;
-  /** Opened once a backup took the place of data that could not be read. */
-  recovered: boolean;
+  /** What it was opened for: this element takes the focus. */
+  target: string | undefined;
   /** Offers that, beside the error. */
   recover: ReactNode;
   /** All the data was replaced by that of a backup. */
@@ -68,7 +68,7 @@ export function Settings(props: {
 
   // The field only exists once the choices are read.
   const ready = choices !== undefined && overview !== undefined && !error;
-  const target = props.naming ? "nickname" : props.recovered ? "restore-data" : undefined;
+  const { target } = props;
   useEffect(() => {
     if (ready && target) document.getElementById(target)?.focus();
   }, [ready, target]);
@@ -92,7 +92,7 @@ export function Settings(props: {
           overview={overview}
           choices={choices}
           read={read}
-          recovered={props.recovered}
+          recovered={target === "restore-data"}
           onRestored={props.onRestored}
           onErased={props.onErased}
         />
@@ -114,6 +114,8 @@ function Content(props: {
   const [deleted, setDeleted] = useState(false);
   const theme = useChoice(choices.theme, setTheme, read);
   const download = useChoice(choices.coverDownload, setCoverDownload, read);
+  const update = useUpdate();
+  const updates = (update?.automatic ?? false) && !update?.waiting;
 
   return (
     <>
@@ -198,10 +200,14 @@ function Content(props: {
         onErased={props.onErased}
       />
 
+      <Updates version={choices.version} />
+
       <Part id="part-privacy" title="Confidentialité">
         <div className="setting-text">
           <p>{STAYS}</p>
-          <p>{whatLeaves(download.value ?? true)}</p>
+          {whatLeaves(download.value ?? true, updates).map((said) => (
+            <p key={said}>{said}</p>
+          ))}
         </div>
       </Part>
 

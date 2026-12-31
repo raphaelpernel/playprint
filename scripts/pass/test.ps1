@@ -234,6 +234,7 @@ try {
     'the entry without the folder' = { New-Item -Force $invented.Keys | Out-Null }
     'the startup line alone' = { New-ItemProperty $invented.Lists[0] 'Playprint Test' -Value 'x' | Out-Null }
     'invented data' = { New-Item -ItemType Directory "$out\invente\magasins", "$out\sans-boutique" | Out-Null }
+    'the setup that the app started' = { New-Item -ItemType Directory "$out\temporaire\playprint-abc" | Out-Null; Set-Content "$out\temporaire\playprint-abc\Playprint-9.1.0-setup.exe" 'x' }
     'an old journal' = { New-Item -ItemType Directory $out -Force | Out-Null; Set-Content "$out\en-cours.txt" "$PID"; New-Item -ItemType Directory $invented.Folders[1] | Out-Null }
   }
   # Closed, then while a program named like the installed Playprint runs.
@@ -243,7 +244,7 @@ try {
       & $steps[$step]
       $dirty = [bool](Get-Left $invented)
       $first = "$(Invoke-Clean $invented $out)"
-      $clean = -not (Get-Left $invented) -and -not (Test-Path "$out\invente") -and -not (Test-Path "$out\sans-boutique")
+      $clean = -not (Get-Left $invented) -and -not (Test-Path "$out\invente") -and -not (Test-Path "$out\sans-boutique") -and -not (Test-Path "$out\temporaire")
       $second = "$(Invoke-Clean $invented $out)"
       if (-not $clean -or $dirty -ne ($first -match '^Nettoyé') -or $second -cne 'Rien ne reste de la version de test.') { "$step, open $open" }
     }
@@ -277,10 +278,62 @@ try {
   $player = Get-PlayerPlaces
   Check 'The real places are those of the test identity only' (-not ($real.Folders + $real.Keys | Where-Object { $_ -in $player.App, $player.Entry, $player.Data -or $player.App.StartsWith("$_\") -or $player.Data.StartsWith("$_\") }))
 
+  # Where the test version may be installed by the update from the app.
+  Clear-Places $invented
+  New-Item -Force "$uninstalls\Playprint" | Out-Null
+  $own = @{ App = "$work\local\Playprint\playprint.exe"; Entry = "$uninstalls\Playprint" }
+  $say = { param($where) New-ItemProperty $own.Entry UninstallString -Value "`"$where\uninstall.exe`"" -Force | Out-Null }
+  & $say "$work\local\Playprint"
+  Check 'The free place of the test version is accepted' (-not (Get-SpotRefusal $invented $own))
+  $bad = foreach ($step in 'a setup half done', 'the entry without the folder', 'the startup line alone', 'a shortcut half written') {
+    & $steps[$step]
+    if (-not (Get-SpotRefusal $invented $own)) { $step }
+    Clear-Places $invented
+  }
+  Check 'It is refused when anything of it is already there' (-not $bad) ($bad -join ', ')
+  $bad = foreach ($where in $invented.Folders[0], $invented.Folders[0].ToUpper(), "$($invented.Folders[0])\dedans", "$work\local") {
+    & $say $where
+    if (-not (Get-SpotRefusal $invented $own)) { $where }
+  }
+  & $say "$work\local\Playprint"
+  if (-not (Get-SpotRefusal $invented @{ App = "$($invented.Folders[0])\playprint.exe"; Entry = $own.Entry })) { $bad += 'its program' }
+  Check 'And when the installed Playprint is there, inside or above' (-not $bad) ($bad -join ', ')
+  $wrong = Get-TestPlaces $roots; $wrong.Folders = @("$work\local\Playprint", $wrong.Folders[1], $wrong.Folders[2])
+  Check 'Another folder than its own is refused' ([bool](Get-SpotRefusal $wrong $own))
+  New-Item -ItemType Junction "$work\lien" -Value "$work\local" | Out-Null
+  $through = $roots.Clone(); $through.Local = "$work\lien"
+  Check 'So is one behind a link' ((Get-SpotRefusal (Get-TestPlaces $through) $own) -match 'mène ailleurs')
+  [IO.Directory]::Delete("$work\lien")
+  New-Item -Force $invented.Keys[0] | Out-Null
+  $is = { param($where) New-ItemProperty $invented.Keys[0] UninstallString -Value "`"$where\uninstall.exe`"" -Force | Out-Null; Test-Spot $invented }
+  $without = & $is $invented.Folders[0]
+  New-Item -ItemType Directory $invented.Folders[0] | Out-Null; Set-Content $invented.Target 'x'
+  Check 'What was installed must be there, and nowhere else' ((& $is $invented.Folders[0]) -and -not $without -and -not (& $is "$work\local\Playprint"))
+  Clear-Places $invented
+  $commit = 'a' * 40
+  $bad = @(($commit, "$commit modified"), ("$commit modified", "$commit modified"), ($commit, ('b' * 40)), ('', '')) | Where-Object { -not (Get-SourceRefusal $_[0] $_[1]) }
+  Check 'Setups made from other sources are refused' (-not $bad -and -not (Get-SourceRefusal $commit $commit))
+
+  # The app closes and opens again, as it would be seen.
+  $desk = New-Object FakeDesk
+  [Guard]::Start($desk, 60)
+  function Watch-Invented($moments) { $script:moment = 0; Watch-Replacement 1 { $moments[[Math]::Min($script:moment++, $moments.Count - 1)] } 1 }
+  $look = { param($apps, [bool]$setup) @{ Apps = @($apps); Setup = $setup } }
+  $seen = Watch-Invented @((& $look 1), (& $look 1 $true), (& $look @() $true), (& $look 2 $true))
+  Check 'A replacement is followed to its end' ($seen.Next -eq 2 -and $seen.Closed -and $seen.Setup -and $seen.Most -eq 1)
+  $seen = Watch-Invented @((& $look 1), (& $look @(1, 2) $true), (& $look 2))
+  Check 'Two Playprints at once are seen' ($seen.Most -eq 2 -and $seen.Next -eq 2 -and -not $seen.Closed)
+  $seen = Watch-Invented @((& $look 1), (& $look @()))
+  Check 'One that never comes back is given up' ($seen.Next -eq 0 -and $seen.Closed -and $seen.Seconds -lt 3)
+  $desk.PersonIn(200)
+  Check 'Someone who comes meanwhile stops it' (Test-Stopped { Watch-Replacement 1 { @{ Apps = @(1); Setup = $false } } 20 })
+  [Guard]::Stop()
+
   # The installed Playprint, before and after.
   $player = @{ App = "$work\local\Playprint\fichier.txt"; Entry = "$uninstalls\Playprint"; Memory = "$registry\Memory"; Lists = $invented.Lists; Links = @("$work\menu"); Data = "$work\local\fr.playprint.desktop\fichier.txt" }
   $before = Get-PlayerState $player @()
   Check 'Nothing moved' (-not (Compare-PlayerState $before (Get-PlayerState $player @())))
+  Check 'What the report says of it holds no path' ((Write-PlayerState $before) -match 'données : présentes, ouvert : non' -and (Write-PlayerState $before) -notmatch '\\')
   Set-Content $player.Data 'xx'
   Check 'Its data written is reported' ((Compare-PlayerState $before (Get-PlayerState $player @())) -eq 'data written')
   $before = Get-PlayerState $player @()
@@ -318,7 +371,7 @@ try {
   $functions = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) } | ForEach-Object Name
   $commands = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) } | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique
   $unknown = $commands | Where-Object { $_ -notin $functions -and -not (Get-Command $_ -ErrorAction SilentlyContinue) }
-  Check 'Every command of the pass exists' (-not $unknown -and -not ('update', 'screens', 'counting', 'window', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
+  Check 'Every command of the pass exists' (-not $unknown -and -not ('inapp', 'update', 'screens', 'counting', 'window', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
   $asked = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.MemberExpressionAst] -and $args[0].Static }, $true) } |
     Where-Object { "$($_.Expression)" -in '[Win]', '[Own]', '[Guard]' } | ForEach-Object { "$($_.Expression)$($_.Member)" } | Sort-Object -Unique
   $unknown = $asked | Where-Object { $type, $member = $_ -split '(?<=\])'; -not ($type.Trim('[]') -as [type]).GetMember($member, 'Public,Static') }

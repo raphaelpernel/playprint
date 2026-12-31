@@ -27,6 +27,8 @@ import { WindowBar } from "./shell/WindowBar";
 import { followSession, followTimer, openSession } from "./timer";
 import { same } from "./ui/same";
 import { useRefresh } from "./ui/useRefresh";
+import { followUpdate, rereadUpdate } from "./update/updates";
+import { UpdateStrip } from "./update/UpdateStrip";
 
 /** Where the page goes once a backup replaced data that could not be read. */
 const RECOVERED = "restore-data";
@@ -81,7 +83,7 @@ export function App() {
       );
     };
     refresh();
-    const listening = [onOverviewChanged(refresh), followTimer(), followCovers()];
+    const listening = [onOverviewChanged(refresh), followTimer(), followCovers(), followUpdate()];
     return () => {
       for (const one of listening) void one.then((stop) => stop());
     };
@@ -103,6 +105,10 @@ export function App() {
     if (first.current && !step) content.current?.focus({ preventScroll: true });
     first.current = Boolean(step);
   }, [step]);
+
+  // Kept with the data: read again once that can be read.
+  const readable = !error;
+  useEffect(() => void (readable && rereadUpdate()), [readable]);
 
   const status: Status | undefined = error
     ? { kind: "error", message: error }
@@ -268,8 +274,7 @@ export function App() {
           <Settings
             overview={overview}
             error={error}
-            naming={visit.focus === "nickname"}
-            recovered={visit.focus === RECOVERED}
+            target={visit.focus}
             recover={recover}
             onRestored={startOver}
             onErased={erased}
@@ -295,6 +300,13 @@ export function App() {
           />
         )}
       </main>
+      {!error && overview && (
+        <UpdateStrip
+          playing={overview.running !== null || overview.status.kind === "inGame"}
+          settings={visit.screen === "settings"}
+          onDetails={() => setVisit({ screen: "settings", focus: "part-updates" })}
+        />
+      )}
       <WindowBar />
     </div>
   );

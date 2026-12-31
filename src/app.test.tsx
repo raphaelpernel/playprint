@@ -5,7 +5,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { Overview, Period, Stats } from "./api";
+import type { Overview, Period, Stats, Update } from "./api";
 import { App } from "./App";
 import { statsOf } from "./preview/history";
 import { STATES } from "./preview/states";
@@ -24,6 +24,9 @@ let statsAnswer: (answer: () => Stats) => Stats | Promise<Stats>;
 let dataAnswer: (command: string) => unknown;
 /** Every reading fails with this. */
 let unreadable: string | undefined;
+let update: Update;
+/** The commands about updates and the first launch, as they came. */
+let asked: [string, unknown][];
 let root: Root;
 
 const settle = () =>
@@ -90,6 +93,19 @@ beforeEach(async () => {
   statsAnswer = (answer) => answer();
   dataAnswer = () => null;
   unreadable = undefined;
+  asked = [];
+  update = {
+    phase: { kind: "upToDate" },
+    checking: false,
+    offer: null,
+    postponed: false,
+    cancelled: false,
+    failure: null,
+    outcome: null,
+    automatic: true,
+    waiting: false,
+    lastCheckUtcMs: null,
+  };
   mockWindows("main");
   mockIPC(
     (command, payload) => {
@@ -111,6 +127,18 @@ beforeEach(async () => {
           return { sessions: [], total: 0, months: [] };
         case "settings":
           return { theme: "light", coverDownload: false, version: "0.0.0" };
+        case "update_state":
+          return structuredClone(update);
+        case "finish_first_launch":
+        case "set_update_check":
+        case "check_update":
+        case "download_update":
+        case "cancel_update":
+        case "install_update":
+        case "postpone_update":
+        case "dismiss_update":
+          asked.push([command, payload]);
+          return null;
         case "startup":
           return { on: false, blockedByWindows: false };
         case "plugin:dialog|open":
@@ -547,4 +575,126 @@ test("the data of a newer Playprint is not offered to be replaced", async () => 
   await change({});
   expect(document.body.textContent).toContain("version plus récente");
   expect(find("#recover-data")).toBeNull();
+});
+
+const updateTo = async (part: Partial<Update>) => {
+  update = { ...update, ...part };
+  await act(() => emit("update-changed"));
+  await settle();
+};
+const strip = () => find(".update-strip");
+const offer = { version: "9.1.0", notes: ["Un", "Deux", "Trois"] };
+
+test("a new version is offered under the screens, never during a game", async () => {
+  expect(strip()).toBeNull();
+  await updateTo({ phase: { kind: "available" }, offer });
+  expect(strip()?.textContent).toContain("Playprint 9.1.0 est disponible");
+  // Nothing moved the focus, nothing was asked.
+  expect(document.activeElement).toBe(document.body);
+  expect(asked).toEqual([]);
+
+  await change({ running: "Comète Zéro" });
+  expect(strip()).toBeNull();
+  await change({ running: null });
+  expect(strip()).not.toBeNull();
+});
+
+test("the download is followed, stopped, and keeps the focus close", async () => {
+  await updateTo({ phase: { kind: "available" }, offer });
+  await click("#update-now");
+  expect(asked).toEqual([["download_update", {}]]);
+  await updateTo({ phase: { kind: "downloading", received: 1, total: 4 } });
+  expect(need("progress").getAttribute("aria-valuetext")).toBe("25\u00a0%");
+  expect(document.activeElement).toBe(strip());
+
+  // The end of the download takes "Annuler" away, without any click.
+  need("#update-cancel").focus();
+  await updateTo({ phase: { kind: "installing" } });
+  expect(document.activeElement).toBe(strip());
+  await updateTo({ phase: { kind: "downloading", received: 1, total: 4 } });
+
+  await click("#update-cancel");
+  await updateTo({ phase: { kind: "available" }, cancelled: true });
+  expect(strip()?.textContent).toContain("Téléchargement annulé");
+  await updateTo({ cancelled: false, failure: "Plus de place." });
+  expect(strip()?.querySelector("[role=alert]")?.textContent).toBe("Plus de place.");
+
+  await click("#update-later");
+  await updateTo({ postponed: true, failure: null });
+  expect(strip()).toBeNull();
+  expect(document.activeElement).toBe(find(".content"));
+  expect(asked.map(([command]) => command)).toEqual([
+    "download_update",
+    "cancel_update",
+    "postpone_update",
+  ]);
+});
+
+test("the player is told once, before anything is asked of GitHub", async () => {
+  await updateTo({ automatic: null, phase: { kind: "idle" } });
+  expect(strip()?.textContent).toContain("GitHub");
+  await click("#update-no");
+  expect(asked).toEqual([["set_update_check", { automatic: false }]]);
+  await updateTo({ automatic: false });
+  expect(strip()).toBeNull();
+});
+
+test("Réglages has the choice, the check and all the notes", async () => {
+  await updateTo({ phase: { kind: "available" }, offer });
+  await click(".update-strip .link");
+  expect(document.activeElement?.id).toBe("part-updates");
+  expect(strip()).toBeNull();
+  expect(document.querySelectorAll(".settings .notes li")).toHaveLength(3);
+  const privacy = () => need("[aria-labelledby=part-privacy]").textContent;
+  expect(privacy()).toContain("Au démarrage, puis une fois par jour");
+
+  await click("#check-update");
+  const heard = [...document.querySelectorAll("[role=status]")].map((one) => one.textContent);
+  expect(heard).toContain("Playprint 9.1.0 est disponible");
+  await click("#update-check");
+  await updateTo({ automatic: false });
+  expect(privacy()).not.toContain("une fois par jour");
+  expect(asked).toEqual([
+    ["check_update", {}],
+    ["set_update_check", { automatic: false }],
+  ]);
+});
+
+test("before the tracking, Réglages says that nothing is asked yet", async () => {
+  await updateTo({ phase: { kind: "available" }, offer, waiting: true });
+  await click(".update-strip .link");
+  const part = (id: string) => need(`[aria-labelledby=${id}]`).textContent;
+  expect(part("part-updates")).toContain("Il commencera quand tu activeras le suivi");
+  expect(part("part-privacy")).toContain("que si tu cliques sur «\u00a0Vérifier maintenant");
+  await updateTo({ waiting: false });
+  expect(part("part-updates")).not.toContain("Il commencera");
+  expect(part("part-privacy")).toContain("Au démarrage, puis une fois par jour");
+});
+
+test("a version that waits lets the player look for another one", async () => {
+  await updateTo({ phase: { kind: "ready" }, offer: { version: "9.1.0", notes: ["1", "2", "3"] } });
+  await click(".update-strip .link");
+  expect(need("#check-update").getAttribute("aria-disabled")).toBe("false");
+  await click("#check-update");
+  expect(asked).toEqual([["check_update", {}]]);
+  await updateTo({ phase: { kind: "installing" } });
+  expect(need("#check-update").getAttribute("aria-disabled")).toBe("true");
+});
+
+test("without readable data, nothing is said of the updates", async () => {
+  await updateTo({ automatic: null });
+  unreadable = "Illisible.";
+  await change({});
+  expect(strip()).toBeNull();
+});
+
+test("the first launch asks, and only its last step answers", async () => {
+  await change({ active: false, firstLaunch: "games" });
+  await click("#first-explore");
+  await change({ firstLaunch: "background" });
+  expect(need<HTMLInputElement>("#update-check").checked).toBe(true);
+  await click("#update-check");
+  await click("#first-next");
+  const answers = asked.map(([, sent]) => (sent as { checkUpdates: unknown }).checkUpdates);
+  expect(answers).toEqual([null, false]);
 });

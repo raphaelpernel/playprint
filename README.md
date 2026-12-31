@@ -3,7 +3,7 @@ A lightweight Windows app that automatically tracks your playtime across all lau
 
 ## Current state
 
-Lot 4, parts A, C and D: finds the games, tracks them every day, tells the year in a Rewind, turns a period into an image to share, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
+Lot 4, parts A, B, C and D: finds the games, tracks them every day, tells the year in a Rewind, turns a period into an image to share, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
 
 - explain on a new installation what it looks at and keeps, in three short steps, and measure nothing before "Activer le suivi"; the app can be explored without it;
 - open with Windows if you ask for it, hidden near the clock;
@@ -16,6 +16,7 @@ Lot 4, parts A, C and D: finds the games, tracks them every day, tells the year 
 - show the games with their covers, to search, sort and filter; the played ones apart from those only found on the PC;
 - show the page of a game: total, session in progress, and every finished session with its start, its end, the time counted and why;
 - save all your data in one file, restore it, or erase everything, from the settings;
+- tell you, inside its window, that a new version exists, then download and install it when you say so;
 - delete a session that should not count, which updates every figure at once; rename a game or change its picture;
 - find the games installed by Steam and Epic, World of Warcraft and Diablo IV, from their local files;
 - add any other game from its open window or its `.exe`, whatever launcher or shortcut starts it;
@@ -29,11 +30,19 @@ Lot 4, parts A, C and D: finds the games, tracks them every day, tells the year 
 
 Your play time never leaves the PC. There is no account, telemetry or log file, and unknown applications are never recorded. The stores' files are only read, at start and when you ask for it.
 
-### Covers, and the only network requests
+### Covers
 
 The covers come from the images already on the PC: yours, then Steam's and Battle.net's. When one is missing, Playprint asks Steam for it. **This download is on by default.** The switch to turn it off is in the first launch, before any request, and in Réglages. Turning it off also drops the requests that were waiting. Réglages can delete the pictures Playprint kept, yours included.
 
 A request leaves only for a game you confirmed: you kept it in the first launch, you added it, you chose its file, or you played it. A game that was only found on the PC never causes one: it shows a local image or its initials. The request goes to Steam's public addresses, over HTTPS, with the game's Steam number or its title and nothing else: no account, identifier, play time or file name. Ignored games ask for nothing. Without a connection, the app works the same, with initials where a cover is missing.
+
+### Updates
+
+Playprint asks GitHub whether a new version exists, shortly after it starts, then once a day. **This is on by default for a new installation**: the switch is in the last step of the first launch and in Réglages. If you already used Playprint, it tells you once and asks nothing by itself before you answer. Nor does it before you activated the tracking or used "Vérifier maintenant", which always works. When you ask for an update, Playprint looks once at the programs that are open, to be sure that none of your games is: it keeps nothing of them.
+
+The request is the same for everyone and says nothing about you or your games, not even your version. A new version is only announced inside the window, never during a game. Nothing is downloaded or installed without a click. Playprint only takes a higher version, from this repository's releases, signed with our key. It ends the session, copies your data, closes, installs and opens again. Whatever fails, the version you have goes on.
+
+These covers and updates are the only network requests.
 
 ## Build it (Windows 11 x64)
 
@@ -54,6 +63,7 @@ npm run app:dev     # run in development, with its own data
 npm run screens     # every screen and state in a browser, with invented data
 npm run check       # typecheck, page build, lint and all tests
 npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.3.0_x64-setup.exe
+npm run app:release # signed setup and latest.json: see docs/RELEASING.md
 ```
 
 The setup is not signed, so Windows SmartScreen may warn before running it.
@@ -64,7 +74,7 @@ To look at the screens, open <http://localhost:1430/preview.html> while `npm run
 
 Sessions live in `%LOCALAPPDATA%\fr.playprint.desktop\playprint.db`, outside the install folder. Uninstalling keeps them unless you tick the option that deletes them. Development and validation builds use separate folders (`.dev` and `.test`).
 
-To update, quit Playprint and run the new setup. In its assistant, choose "Ne pas désinstaller".
+From 0.3.0 or earlier, update by hand once: quit Playprint and run the new setup. In its assistant, choose "Ne pas désinstaller".
 
 When a new version changes the structure of the database, it first copies it next to the original as `playprint.v<old version>.bak`. An older Playprint refuses to open a database updated by a newer one.
 
@@ -81,12 +91,14 @@ In Réglages, "Tes données":
 
 ## More
 
+- [Release a version](docs/RELEASING.md)
+- [Try an update step by step, in French](docs/lot-4b-verification.md)
 - [Try saving, restoring and erasing step by step, in French](docs/lot-4a-verification.md)
 - [Update from 0.1.0 and try lots 2 and 3 step by step, in French](docs/lot-3-verification.md)
 - [Lot 2: how a game is recognised, what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)
 - [Lot 1: what was checked on real Windows, and the known limits](docs/lot-1-validation.md)
 - [Try lot 1 step by step, in French](docs/lot-1-verification.md)
 
-## Fonts and icons
+## Fonts, icons and updates
 
-[Inter](https://github.com/rsms/inter) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (SIL Open Font License 1.1) and [Appica Icons](https://www.npmjs.com/package/@appica/icons-react) (MIT). Their licences are in `public/licences` and in the installed app.
+[Inter](https://github.com/rsms/inter) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (SIL Open Font License 1.1) and [Appica Icons](https://www.npmjs.com/package/@appica/icons-react) (MIT), and [Tauri's updater](https://github.com/tauri-apps/plugins-workspace/tree/v2/plugins/updater) (MIT or Apache-2.0). Their licences are in `public/licences` and in the installed app.

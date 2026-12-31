@@ -102,8 +102,9 @@ function Clear-Places($places, [int]$tries = 20) {
   }
 }
 # What the pass makes in its own report folder, besides the report and captures.
+# The setup started by the app itself leaves its files in the last one.
 function Clear-Work([string]$out) {
-  foreach ($one in 'invente', 'sans-boutique') { if (Test-There "$out\$one") { Remove-Tree "$out\$one" } }
+  foreach ($one in 'invente', 'sans-boutique', 'temporaire') { if (Test-There "$out\$one") { Remove-Tree "$out\$one" } }
 }
 # `-Clean`: whatever a killed pass left, at any step. These names belong to the
 # test version only, so nothing else has to say that it was ours.
@@ -118,6 +119,61 @@ function Invoke-Clean($places, [string]$out, [int]$tries = 20) {
     elseif ($left | Where-Object { $_ -in $places.Links }) { "Un raccourci de ce nom qui n'ouvre pas la version de test est laissé tel quel." }
   } elseif ($found) { "Nettoyé : $($found -join ', ')" }
   else { 'Rien ne reste de la version de test.' }
+}
+
+# Why nothing may be installed in the folder of the test version, or nothing.
+# Asked before the pass starts, then again right before the first write.
+function Get-SpotRefusal($places, $player) {
+  try { Assert-TestPlaces $places } catch { return "$_" }
+  $folder = $places.Folders[0]
+  $taken = @($folder; $places.Links | Where-Object { $_ }) | Where-Object { Test-There $_ }
+  $taken = @($taken) + @($places.Keys | Where-Object { Test-Path -LiteralPath $_ }) + @($places.Lists | Where-Object { Test-Entry $_ 'Playprint Test' })
+  if ($taken) { return "La place de la version de test est déjà prise : $($taken -join ', ')" }
+  # Through a link, the setup would write somewhere else.
+  for ($up = Split-Path $folder; $up; $up = Split-Path $up) {
+    if ([IO.File]::GetAttributes($up) -band [IO.FileAttributes]::ReparsePoint) { return "Ce dossier mène ailleurs : $up" }
+  }
+  # Where the player's own Playprint is, and where Windows says that it is.
+  $own = @(Split-Path $player.App)
+  $said = "$((Get-ItemProperty -LiteralPath $player.Entry -ErrorAction SilentlyContinue).UninstallString)".Trim('"')
+  if ($said) { $own += Split-Path $said }
+  foreach ($one in $own) {
+    if ("$one\".StartsWith("$folder\", 'OrdinalIgnoreCase') -or "$folder\".StartsWith("$one\", 'OrdinalIgnoreCase')) { return "Le Playprint installé est à cet endroit : $one" }
+  }
+}
+# After the old version is there, before the new one: a setup follows this entry.
+function Test-Spot($places) {
+  $said = "$((Get-ItemProperty -LiteralPath $places.Keys[0] -ErrorAction SilentlyContinue).UninstallString)"
+  $said -ceq "`"$($places.Folders[0])\uninstall.exe`"" -and (Test-There $places.Target)
+}
+# Both setups come from the sources that are here, and from nothing else.
+function Get-SourceRefusal([string]$made, [string]$now) {
+  if ($made -cne $now -or $now -notmatch '^[0-9a-f]{40}$') { return "Les installations d'essai ne viennent pas exactement de ce commit. Refais-les : npm run update:build" }
+}
+# As an administrator, the setup would open the app through Windows' own shell: it
+# would lose its invented stores, and the pass could not close it.
+function Test-Administrator {
+  $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+  $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+# From the click until another Playprint is there and the old one is gone. `$look`
+# says what runs now: the numbers of the Playprints, and whether the setup is seen.
+function Watch-Replacement([int]$old, [scriptblock]$look, [int]$seconds = 60) {
+  $seen = [pscustomobject]@{ Most = 0; Setup = $false; Closed = $false; Next = 0; Seconds = 0.0 }
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  while ($clock.Elapsed.TotalSeconds -lt $seconds) {
+    $now = & $look
+    $apps = @($now.Apps)
+    $seen.Most = [Math]::Max($seen.Most, $apps.Count)
+    if ($now.Setup) { $seen.Setup = $true }
+    # A moment without any: the old one really closed first.
+    if (-not $apps.Count) { $seen.Closed = $true }
+    $next = @($apps | Where-Object { $_ -ne $old })
+    if ($next.Count -and $old -notin $apps) { $seen.Next = $next[0]; break }
+    [Guard]::Rest(50)
+  }
+  $seen.Seconds = $clock.Elapsed.TotalSeconds
+  $seen
 }
 
 # One pass or one cleaning at a time on this PC, wherever it is started from.
@@ -166,6 +222,12 @@ function Compare-PlayerState($before, $after) {
     if ($before[$what] -cne $after[$what]) { $what }
   }
   if ($before.running.Count -or $after.running.Count) { 'running' }
+}
+# For the report: nothing of the data, and no path.
+function Write-PlayerState($state) {
+  $size, $ticks = $state.program -split ' '
+  $date = if ($ticks) { "du $((New-Object DateTime ([long]$ticks), 'Utc').ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss')), $size octets" } else { $size }
+  "version $(if ($state.version) { $state.version } else { 'absente' }), programme $date, démarrage avec Windows : $($state['startup entry']), raccourcis : $(if ($state.shortcuts) { 'oui' } else { 'non' }), données : $(if ($state['data file'] -eq 'absent') { 'absentes' } else { 'présentes' }), ouvert : $(if ($state.running.Count) { 'oui' } else { 'non' })"
 }
 function Get-PlayerProcesses { @(Get-Process playprint -ErrorAction SilentlyContinue | ForEach-Object Id) }
 

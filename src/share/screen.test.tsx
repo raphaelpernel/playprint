@@ -6,7 +6,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CardChoice, Overview, Period } from "../api";
+import type { CardChoice, Overview, Period, Update } from "../api";
 import { App } from "../App";
 import { figuresOf } from "../preview/figures";
 import { daysOf, idOf, statsOf, TODAY } from "../preview/history";
@@ -508,5 +508,55 @@ test("the figures are asked of the last opening that worked", async () => {
   expect(calls("open_card").at(-1)?.[1]["opening"]).toBeGreaterThan(first);
   await click(`#shown-${A}`);
   expect(calls("share_figures").at(-1)?.[1]["opening"]).toBe(first);
+  expect(label()).not.toContain("Comète");
+});
+
+/** What is known of a new version, on its own beside the card. */
+const offered = (part: Partial<Update>): Update => ({
+  phase: { kind: "available" },
+  checking: false,
+  offer: { version: "9.1.0", notes: [] },
+  postponed: false,
+  cancelled: false,
+  failure: null,
+  outcome: null,
+  automatic: true,
+  waiting: false,
+  lastCheckUtcMs: null,
+  ...part,
+});
+
+test("an update goes on beside the card, which keeps its choices and its image", async () => {
+  let update = offered({});
+  answers["update_state"] = () => structuredClone(update);
+  const becomes = async (part: Partial<Update>) => {
+    update = offered(part);
+    await act(() => emit("update-changed"));
+    await settle();
+  };
+  await open();
+  await click(`#shown-${A}`);
+  const held = hold("copy_image");
+  await click("#copy-image");
+  await click("#update-now");
+  expect(calls("download_update")).toHaveLength(1);
+  await becomes({ phase: { kind: "installing" } });
+  expect(text(".update-strip")).toContain("Installation de Playprint 9.1.0");
+  // Refused in the end: nothing here was lost.
+  const why = "Une image est encore en train d'être copiée";
+  await becomes({ phase: { kind: "ready" }, failure: why });
+  expect(text(".update-strip")).toContain(why);
+  expect(label()).not.toContain("Comète");
+  expect(calls("open_card")).toHaveLength(1);
+  expect(calls("cancel_image")).toHaveLength(0);
+  held[0]?.answer("whole");
+  await settle();
+  expect(said()).toContain("Image copiée");
+  await click("#update-now");
+  expect(calls("install_update")).toHaveLength(1);
+  // The card can be left and found again, the strip stays.
+  await click("#back");
+  expect(find(".update-strip")).not.toBeNull();
+  await click("#share");
   expect(label()).not.toContain("Comète");
 });
