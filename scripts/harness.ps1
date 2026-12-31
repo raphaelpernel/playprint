@@ -11,6 +11,7 @@ $release = (Resolve-Path "$PSScriptRoot\..\target\release").Path
 $app = "$release\playprint-test.exe"
 $game = "$release\playprint-test-window.exe"
 . "$PSScriptRoot\pass\place.ps1"
+. "$PSScriptRoot\pass\evidence.ps1"
 $data = (Get-TestPlaces).Folders[1]
 # Invented stores, empty unless a script fills them: the real libraries of this
 # PC never enter a validation. Only the test identity reads this variable.
@@ -50,10 +51,13 @@ function Hold([IntPtr]$target, [double]$seconds) {
 }
 function Invoke-Page([string]$expression) {
   [Guard]::Check()
+  # Says where a validation was, if it ever stays there.
+  if ($Out -and (Test-Path $Out)) { [IO.File]::AppendAllText("$Out\etapes.txt", "$((Get-Date).ToString('HH:mm:ss.fff')) $expression`r`n") }
   $answer = & node "$PSScriptRoot\page.mjs" $Port eval ($expression -replace '"', '\"')
   if ($LASTEXITCODE -eq 3) {
     # Whether Windows still gets an answer from the window tells a stuck app from a stuck page.
     $alive = @(Get-Process playprint-test -ErrorAction SilentlyContinue | ForEach-Object { "window answers: $($_.Responding), threads: $($_.Threads.Count), processor: $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" })
+    if ($Out) { try { Save-Evidence "$Out\blocage" $data "$expression [$answer]" } catch { } }
     throw "Page: $expression [$answer] [$($alive -join ' / ')]"
   }
   if ($LASTEXITCODE) { throw "Page: $expression [$answer]" }
