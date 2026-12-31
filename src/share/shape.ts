@@ -202,15 +202,21 @@ export function flowAt(print: Print, clock: number, shown: readonly number[]): F
   };
 }
 
+/** What only depends on the line, worked out once: this runs for every point. */
+const REACH = Array.from({ length: LINES }, (_, line) => {
+  const out = line / (LINES - 1);
+  return { out, swell: SWELL * out ** 1.15, texture: TEXTURE * out ** 1.6 };
+});
+
 /** The factor that grows the triangle into line `line`. It grows with `line` at
  *  every angle, so two lines never meet: the test goes through every case. */
 export function growth(line: number, clock: number, { swell, texture }: Flow): number {
-  const out = line / (LINES - 1);
+  const reach = REACH[line] ?? { out: 0, swell: 0, texture: 0 };
   const away =
     START +
     line * GAP * (TIGHT + (1 - TIGHT) * swell) +
-    swell * SWELL * out ** 1.15 +
-    texture * TEXTURE * out ** 1.6 +
-    swell * WAVE * out * Math.sin(clock * TAU * WAVES + line * TWIST);
+    swell * reach.swell +
+    texture * reach.texture +
+    swell * WAVE * reach.out * Math.sin(clock * TAU * WAVES + line * TWIST);
   return 1 + away / DOUBLE;
 }

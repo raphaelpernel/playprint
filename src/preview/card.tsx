@@ -80,7 +80,7 @@ function cost(request: CardRequest, print: Print): string {
     // The first ones also prepare the code and the canvas.
     if (turn >= 8) wholes.push(performance.now() - begun);
   }
-  return `Une image : ${place(wholes, 0.5)} ms, 95 % sous ${place(wholes, 0.95)} ms (dont calcul ${place(works, 0.5)} ms).`;
+  return `Une image : ${place(wholes, 0.5)} ms, au mieux ${place(wholes, 0)} ms, 95 % sous ${place(wholes, 0.95)} ms (dont calcul ${place(works, 0.5)} ms).`;
 }
 
 /** The empreinte in motion, over and over, with its cost and its real pace. */

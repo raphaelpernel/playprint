@@ -81,9 +81,12 @@ export function drawEmpreinte(ctx: CanvasRenderingContext2D, print: Print, place
   for (let line = 0; line < LINES; line++) {
     const rest = atRest(line, print.strong);
     const fill = ctx.createConicGradient(-Math.PI / 2, x, y);
+    // Most of a line keeps one colour: it is only worked out when it changes.
+    let known: { tone: Lab; alpha: number; css: string } = { tone: quiet, alpha: 0, css: toCss(quiet, 0) };
     for (const { clock, zone, next, turn, presence } of stops) {
-      let tone = mix(toneOf(zone, line), toneOf(next, line), turn);
-      tone = mix(quiet, tone, clamp(presence * 1.3));
+      const [one, other] = [toneOf(zone, line), toneOf(next, line)];
+      let tone = one === other || turn === 0 ? one : turn === 1 ? other : mix(one, other, turn);
+      if (presence * 1.3 < 1) tone = mix(quiet, tone, presence * 1.3);
       let alpha = rest + (1 - rest) * presence;
       if (focus && strength > 0) {
         const lit = strength * presence * (isLit(zone, line) * (1 - turn) + isLit(next, line) * turn);
@@ -92,7 +95,10 @@ export function drawEmpreinte(ctx: CanvasRenderingContext2D, print: Print, place
         alpha *= 1 - 0.8 * strength;
         alpha += (1 - alpha) * lit;
       }
-      fill.addColorStop(clock, toCss(tone, alpha));
+      if (known.tone !== tone || known.alpha !== alpha) {
+        known = { tone, alpha, css: toCss(tone, alpha) };
+      }
+      fill.addColorStop(clock, known.css);
     }
     ctx.fillStyle = fill;
     traceLine(ctx, print, flows, line, placed);
@@ -119,37 +125,43 @@ function traceLine(
   { x, y, scale }: Placed,
 ) {
   const count = POINTS.length;
-  const centre = POINTS.map((point, index) => {
-    const factor = growth(line, point.clock, flows[index] ?? NONE) * scale;
-    return [x + point.x * factor, y + point.y * factor] as const;
+  const [cx, cy, half] = [0, 1, 2].map(() => new Float64Array(count)) as Three;
+  POINTS.forEach((point, index) => {
+    const flow = flows[index] ?? NONE;
+    const factor = growth(line, point.clock, flow) * scale;
+    cx[index] = x + point.x * factor;
+    cy[index] = y + point.y * factor;
+    half[index] = ((WIDTH + WIDER * flow.swell) * scale) / 2;
   });
-  const at = (index: number) => centre[((index % count) + count) % count] ?? [x, y];
-  const sides = centre.map(([px, py], index) => {
-    const [ax, ay] = at(index - 1);
-    const [bx, by] = at(index + 1);
-    const long = Math.hypot(bx - ax, by - ay) || 1;
-    const half = ((WIDTH + WIDER * (flows[index]?.swell ?? 0)) * scale) / 2;
-    const [ox, oy] = [((by - ay) / long) * half, ((ax - bx) / long) * half];
-    return [px + ox, py + oy, px - ox, py - oy] as const;
-  });
-  const side = (place: number) => {
-    const part = place - Math.floor(place);
-    const one = sides[Math.floor(place) % count] ?? [x, y, x, y];
-    if (part === 0) return one;
-    const other = sides[(Math.floor(place) + 1) % count] ?? one;
-    return one.map((value, index) => value + ((other[index] ?? value) - value) * part);
+  /** Outer x and y, then inner x and y, one point after the other. */
+  const sides = new Float64Array(count * 4);
+  for (let index = 0; index < count; index++) {
+    const [before, after] = [(index + count - 1) % count, (index + 1) % count];
+    const dx = (cx[after] ?? 0) - (cx[before] ?? 0);
+    const dy = (cy[after] ?? 0) - (cy[before] ?? 0);
+    const part = (half[index] ?? 0) / (Math.hypot(dx, dy) || 1);
+    const [px, py] = [cx[index] ?? 0, cy[index] ?? 0];
+    sides[index * 4] = px + dy * part;
+    sides[index * 4 + 1] = py - dx * part;
+    sides[index * 4 + 2] = px - dy * part;
+    sides[index * 4 + 3] = py + dx * part;
+  }
+  /** One number of a side, between two points if need be. */
+  const side = (place: number, at: number) => {
+    const floor = Math.floor(place);
+    const part = place - floor;
+    const one = sides[(floor % count) * 4 + at] ?? 0;
+    return part === 0 ? one : one + ((sides[((floor + 1) % count) * 4 + at] ?? 0) - one) * part;
   };
   /** Both ends may lie between two points. */
   const stretch = (from: number, to: number) => {
-    const places = [from];
-    for (let index = Math.floor(from) + 1; index < to; index++) places.push(index);
-    places.push(to);
-    const across = places.map(side);
-    across.forEach(([ox = x, oy = y], index) => {
-      if (index === 0) ctx.moveTo(ox, oy);
-      else ctx.lineTo(ox, oy);
-    });
-    for (const [, , ix = x, iy = y] of across.reverse()) ctx.lineTo(ix, iy);
+    const [first, last] = [Math.floor(from) + 1, Math.ceil(to) - 1];
+    ctx.moveTo(side(from, 0), side(from, 1));
+    for (let index = first; index <= last; index++) ctx.lineTo(side(index, 0), side(index, 1));
+    ctx.lineTo(side(to, 0), side(to, 1));
+    ctx.lineTo(side(to, 2), side(to, 3));
+    for (let index = last; index >= first; index--) ctx.lineTo(side(index, 2), side(index, 3));
+    ctx.lineTo(side(from, 2), side(from, 3));
     ctx.closePath();
   };
 
@@ -158,12 +170,11 @@ function traceLine(
     print.strong && line > CORE && (flows[index % count]?.presence ?? 0) < 0.2;
   const start = POINTS.findIndex((_, index) => isDashed(index) !== isDashed(index + 1));
   if (start < 0 && !isDashed(0)) {
-    for (const inner of [false, true]) {
-      sides.forEach(([ox, oy, ix, iy], index) => {
-        const [px, py] = inner ? [ix, iy] : [ox, oy];
-        if (index === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
+    for (const inner of [0, 2]) {
+      ctx.moveTo(sides[inner] ?? 0, sides[inner + 1] ?? 0);
+      for (let at = 4 + inner; at < sides.length; at += 4) {
+        ctx.lineTo(sides[at] ?? 0, sides[at + 1] ?? 0);
+      }
       ctx.closePath();
     }
     return;
@@ -175,9 +186,9 @@ function traceLine(
     let to = from;
     const along = [0];
     while (to < first + count && isDashed(to) === dashed) {
-      const [ax, ay] = at(to);
-      const [bx, by] = at(to + 1);
-      along.push((along.at(-1) ?? 0) + Math.hypot(bx - ax, by - ay));
+      const [here, there] = [to % count, (to + 1) % count];
+      const [dx, dy] = [(cx[there] ?? 0) - (cx[here] ?? 0), (cy[there] ?? 0) - (cy[here] ?? 0)];
+      along.push((along.at(-1) ?? 0) + Math.hypot(dx, dy));
       to++;
     }
     if (!dashed) stretch(from, to);
@@ -186,11 +197,12 @@ function traceLine(
       const dashes = Math.max(1, Math.round(long / ((DASH + SPACE) * scale)));
       const pitch = long / dashes;
       const drawn = (pitch * DASH) / (DASH + SPACE);
+      // Only asked for lengths that grow: it goes on from where it was.
+      let after = 1;
       const placeOf = (length: number) => {
-        const after = along.findIndex((one) => one > length);
-        if (after < 1) return after < 0 ? to : from;
+        while (after < along.length - 1 && (along[after] ?? 0) < length) after++;
         const [before, next] = [along[after - 1] ?? 0, along[after] ?? 0];
-        return from + after - 1 + (length - before) / (next - before);
+        return from + after - 1 + Math.min(1, (length - before) / (next - before || 1));
       };
       for (let dash = 0; dash < dashes; dash++) {
         const begin = dash * pitch + (pitch - drawn) / 2;
@@ -201,4 +213,5 @@ function traceLine(
   }
 }
 
+type Three = [Float64Array, Float64Array, Float64Array];
 const NONE: Flow = { swell: 0, presence: 0, texture: 0 };
