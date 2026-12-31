@@ -6,22 +6,28 @@ export function useTask() {
   const [error, setError] = useState("");
   const current = useRef(0);
 
-  useEffect(() => () => void (current.current = -1), []);
+  // In development, React runs this twice: an action already started must live on.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => void (gone.current = true);
+  }, []);
 
   /** Runs `action`, unless one is already running. `done` gets its answer,
    *  except when the player gave up in between. */
   async function run<T>(action: () => Promise<T>, done?: (answer: T) => void) {
     if (busy) return;
     const mine = ++current.current;
+    const wanted = () => mine === current.current && !gone.current;
     setBusy(true);
     setError("");
     try {
       const answer = await action();
-      if (mine === current.current) done?.(answer);
+      if (wanted()) done?.(answer);
     } catch (reason) {
-      if (mine === current.current) setError(String(reason));
+      if (wanted()) setError(String(reason));
     } finally {
-      if (mine === current.current) setBusy(false);
+      if (wanted()) setBusy(false);
     }
   }
 

@@ -7,8 +7,11 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-/** Over the page, which stops answering. The buttons of the window still do:
- *  that is why this is not `showModal`, which would freeze them too.
+const CONTROLS = "button, input, select, textarea, a[href]";
+
+/** Over the page, which stops answering. The buttons of the window still answer
+ *  the mouse: that is why this is not `showModal`, which would freeze them too.
+ *  Tab turns inside the dialog.
  *
  *  The focus goes to the element with `data-first`, else to the first control,
  *  and back to where it was when the dialog leaves. */
@@ -41,6 +44,15 @@ export function Dialog(props: {
   useEffect(() => {
     const leave = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.defaultPrevented) onClose();
+      if (event.key !== "Tab" || event.defaultPrevented || !box.current) return;
+      const inside = [...box.current.querySelectorAll<HTMLElement>(CONTROLS)].filter(
+        (control) => !control.matches(":disabled, [tabindex='-1']"),
+      );
+      const now = inside.findIndex((control) => control === document.activeElement);
+      const edge = event.shiftKey ? 0 : inside.length - 1;
+      if (now !== edge && now !== -1) return;
+      event.preventDefault();
+      inside.at(event.shiftKey ? -1 : 0)?.focus();
     };
     document.addEventListener("keydown", leave);
     return () => document.removeEventListener("keydown", leave);
