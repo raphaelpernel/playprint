@@ -13,7 +13,47 @@
 
 Var StartupCommand
 
+; An update started by Playprint itself must never leave the player without
+; Playprint. The program is copied before it is replaced. If the setup stops
+; there, the copy goes back in its place and Playprint opens again: it then says
+; that nothing was installed. `.onInstFailed` runs when the setup is closed after
+; a failure, and Tauri's template has none of its own.
+
+!macro NSIS_HOOK_PREFINISHPAGE
+  Function .onInstFailed
+    ${If} $UpdateMode = 1
+      ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe.old"
+        ClearErrors
+        CopyFiles /SILENT /FILESONLY "$INSTDIR\${MAINBINARYNAME}.exe.old" "$INSTDIR\${MAINBINARYNAME}.exe"
+        ${IfNot} ${Errors}
+          Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
+        ${EndIf}
+      ${EndIf}
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    ${EndIf}
+  FunctionEnd
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  ; "Ignore" would end on a program that is half the old one.
+  AllowSkipFiles off
+  ${If} $UpdateMode = 1
+  ${AndIf} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ClearErrors
+    CopyFiles /SILENT /FILESONLY "$INSTDIR\${MAINBINARYNAME}.exe" "$INSTDIR\${MAINBINARYNAME}.exe.old"
+    ${If} ${Errors}
+      Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
+      Abort "Playprint garde sa version actuelle : ce disque est peut-${U+00EA}tre plein."
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe.old"
   StrCpy $StartupCommand ""
   ${If} $EXEDIR == $INSTDIR
     ReadRegStr $StartupCommand HKCU "${STARTUP_LIST}" "${PRODUCTNAME}"

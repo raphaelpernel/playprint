@@ -9,7 +9,7 @@ export default defineConfig(
   tseslint.configs.strict,
   reactHooks.configs.flat.recommended,
   {
-    files: ["scripts/**"],
+    files: ["scripts/**", "release/**"],
     languageOptions: {
       globals: {
         Buffer: "readonly",
