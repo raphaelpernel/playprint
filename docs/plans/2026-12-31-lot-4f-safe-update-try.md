@@ -4,6 +4,8 @@
 
 **Goal:** the update from the app can be tried for real, with the test identity, without any effect on the installed Playprint and without leaving anything behind, even killed in the middle.
 
+**The update itself is tried by the owner, in front of the screen** (decided after the first review): `npm run update:try` prepares, guides and compares, and never clicks. It uses the folder, the marks and the cleaning below.
+
 **Architecture:** the pass stays what it is (`docs/plans/2026-12-31-lot-3e-real-window-pass.md`). What changes: each pass lives in a new folder of its own and deletes almost nothing; the few places that must be elsewhere carry its mark; processes and windows are recognised by the job and their path; the guard watches from the first look to the foreground given back; the setups are tied to a commit and a digest.
 
 **Spec:** the Chief's brief for lot 4F, corrected by the first review (less machinery, not more), not stored here.
@@ -19,7 +21,7 @@ Not a program that works against us between two instructions. No defence is writ
 - Nothing is run for real in this step: no app, no setup, no script of `scripts/` except `scripts/pass/test.ps1`, which is part of `npm run check` and opens no window.
 - Neither `src-tauri/src`, `src/` nor `installer/hooks.nsh` change.
 - No earlier protection is weaker. Invented names only.
-- The block `inapp` refuses to start until it is adapted to the new handover of 4B.
+- The try refuses to start until it is adapted to the new handover of 4B.
 
 ## Decisions
 
@@ -32,22 +34,23 @@ Not a program that works against us between two instructions. No defence is writ
 | Shortcuts | None: every setup is started with `/NS`, and an update makes none. |
 | Startup entry | Never written, by any block. The block `update` starts the program with `--hidden` itself. |
 | Network | The default pass is offline. `webviewInstallMode: skip` in the test configuration, refusal without WebView, `NO_PROXY` for this PC, inherited `PLAYPRINT_*`, `WEBVIEW2_*` and proxy variables cleared, a proxy that does not exist for the page. The two covers asked of Steam are the block `covers`, never by default. The page that is driven must be the one of the app, on 127.0.0.1, without a redirection. |
-| Processes and windows | Each click, capture, focus and stop first asks whose the window or the program is: in the job and at an expected path, or the pass stops without pressing. No key is sent any more, and the step on the notification icon is gone: that window belongs to Windows. |
-| Someone who comes back | The watch begins before the first look. Windows dates an input while it is sent: a later date, even during a gesture of ours, is somebody's. Every program and setup starts through `Guard.Run`, which refuses after a stop. |
-| Something held | A click is one call. Only a drag holds the button: a stop releases it, a kill of the script in the middle of one cannot, and the button then stays down for Windows until the next real click. |
+| Processes and windows | Each capture, focus and stop first asks whose the window or the program is: in the job and at an expected path, or the pass stops. |
+| Clicks and keys | None: the block `window` is gone, and its gestures are a short list for the owner in `docs/lot-4b-verification.md`. The older `validate-windows.ps1` and `validate-tracking.ps1` keep the real mouse for the notification icon, in `scripts/tray.ps1`, which the pass never loads. |
+| Someone who comes back | The watch begins before the first look. The pass sends no input, so any input is a person. Every program and setup starts through `Guard.Run`, which refuses after a stop. |
+| The try | `pass.ps1 -Try`: the same obstacles, folder and end, without the watch of the mouse. Seven steps: offered, refused during a game, forged file, setup that dies, offered again, the real update, the new version. Each is said, awaited in the state of the app, then confirmed by the owner with Enter or N. A game, a full screen or the installed Playprint stops it, as Ctrl+C does, which is read as a key so that everything is tidied up. |
 | Setups | `essai.json`: the commit and the SHA-256 of each file, the generated scripts `9.0.0.nsi` and `9.1.0.nsi` included. Checked before the start and right before the installation. |
 | `-Check` | Lists every reason, a damaged journal included, and creates nothing. Refused together with `-Clean`. |
 
 ## What remains
 
-- An input in the same tick of Windows' clock (16 ms) as one of our clicks cannot be told from it: that person is seen at their next move.
+- The try is only simulated: an invented app, player and server (`scripts/pass/test-try.ps1`). A download that is cut, slow or absent stays with `npm run update:serve`.
 - Killed between a place and its mark, the pass leaves an empty folder or key without a mark: named, never removed.
 - `-Clean` only knows this workspace. A place made from another one is named, and is cleaned from there.
 
 ## Review focus
 
 1. Killed between two steps: `-Clean` removes what is marked and names the rest.
-2. Someone moves the mouse while the PC is being looked at, or during one of our clicks: nothing starts afterwards.
+2. Someone moves the mouse while the PC is being looked at: nothing starts afterwards.
 3. Another program with the name of the test version: stops the pass, and still runs afterwards.
 4. A file that is open or a mark that cannot be read: the journal stays, and `-Clean` works later.
 
@@ -56,7 +59,7 @@ Not a program that works against us between two instructions. No defence is writ
 Each one: test first in the named file, seen failing, then the code, then a commit.
 
 ### 1. Guard and processes
-`scripts/guard.cs`: `Guard.Start(IDesk, int)`, `Guard.Run(Func<object>)`, `Guard.Halt(string)`, `Own.Places`, `Own.Named(string) : int[]`, `Own.Holds(IntPtr) : bool`. `scripts/windows.cs`: `Focus`, `Picture` and every press ask `Own.Holds`. Tests in `scripts/pass/test.ps1` with harmless programs without a window. None may disturb anyone even if a protection is missing: that `Focus` asks first is read, not tried.
+`scripts/guard.cs`: `Guard.Start(IDesk, int)`, `Guard.Run(Func<object>)`, `Guard.Halt(string)`, `Own.Places`, `Own.Named(string) : int[]`, `Own.Holds(IntPtr) : bool`. `scripts/windows.cs`: `Focus`, `Picture` ask `Own.Holds`. Tests in `scripts/pass/test.ps1` with harmless programs without a window. None may disturb anyone even if a protection is missing: that `Focus` asks first is read, not tried.
 
 ### 2. Marks and cleaning
 `scripts/pass/place.ps1`: `New-Pass`, `Add-Place`, `Get-State`, `Clear-Made`, `Get-Taken`, `Get-Damaged`, `Invoke-Clean`. Tests in `scripts/pass/test-places.ps1` on invented folders and keys: every state a kill can leave, real children killed at any moment, each other mark, names that look alike, a file kept open, a mark that cannot be read, a hard link, a junction.

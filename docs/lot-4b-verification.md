@@ -4,6 +4,32 @@ La mise à jour depuis Playprint. Les refus, les pannes, les calculs et les écr
 
 L'essai se fait avec « Playprint Test » : un autre programme, avec ses propres données, installé à côté du tien. Ton Playprint et tes heures ne sont pas touchés. Rien ne vient d'Internet, tout reste sur ce PC.
 
+## L'essai guidé (moins de 5 min)
+
+**Commence par là : il suffit pour savoir si une mise à jour marche en vrai.** Le reste de cette page est pour aller plus loin, environ 20 minutes.
+
+1. Une seule fois, dans le dossier du projet : `npm run update:build`, puis `npm run pass:tools`. Environ 10 minutes d'attente.
+2. Quitte ton Playprint : clic droit sur son icône près de l'horloge, puis « Quitter ». Ferme tes jeux.
+3. `npm run update:try`
+   **Attendu :** soit une phrase dit ce qui empêche de commencer, soit Playprint Test s'ouvre et le terminal te guide, une étape à la fois. C'est toi qui cliques, jamais lui.
+4. Pour arrêter à tout moment : Ctrl+C dans le terminal. Tout est rangé comme à la fin.
+5. À la fin, le terminal dit ce qu'il a comparé, enlevé et gardé. **Une seule ligne « RATÉ » : dis-le-moi, et ne publie rien.**
+
+Si tu fermes le terminal en plein milieu, Playprint Test se ferme aussi. `npm run pass -- -Clean` range alors ce qui reste.
+
+## La fenêtre, à la main (1 min)
+
+Avec ton Playprint, quand tu veux. Aucun programme ne bouge plus ta souris pour le vérifier.
+
+- Attrape la barre du haut et déplace la fenêtre. **Attendu :** elle suit, sans changer de taille.
+- Double-clique sur cette barre, deux fois de suite. **Attendu :** elle s'agrandit sans cacher la barre des tâches, puis reprend sa taille. Le bouton Agrandir fait pareil.
+- Laisse la souris une seconde sur le bouton Agrandir. **Attendu :** Windows propose ses dispositions.
+- Tire chaque bord, puis le coin en bas à droite vers l'intérieur. **Attendu :** seul ce bord bouge, et la fenêtre s'arrête à une taille où tout se lit encore.
+- Clique sur la croix, puis relance Playprint par le menu Démarrer. **Attendu :** la même fenêtre revient, avec une seule icône près de l'horloge.
+- Clic droit sur cette icône, puis « Quitter ». **Attendu :** l'icône disparaît.
+
+# Pour aller plus loin
+
 Environ 20 minutes, plus la préparation, sans jeu ouvert.
 
 ## Préparer (une fois, environ 10 minutes d'attente)

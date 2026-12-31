@@ -92,7 +92,7 @@ function build() {
   if (sealed.status !== 0) stop("The setup that dies could not be signed.");
   if (source() !== made) stop("The sources changed during the build: start again.");
   sealTry(FOLDER, made);
-  console.log(`Install ${at(setupName(PRODUCT, OLD))}, then: npm run update:serve`);
+  console.log("The setups are ready. Then: npm run update:try");
 }
 
 async function start(how) {

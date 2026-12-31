@@ -24,10 +24,8 @@ try {
   Check 'Someone comes: the script stops in less than two seconds' ($stopped -and $ms -lt 2000) "$ms ms"
   $clock.Restart(); while ($desk.Left -eq 0 -and $clock.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 10 }
   Check 'The windows are closed once' ($desk.Left -eq 1)
-  $sent = $desk.Sent
-  Check 'Nothing is clicked afterwards' ((Test-Stopped { [Guard]::Do({ $desk.Input() }) }) -and $desk.Sent -eq $sent)
   [Guard]::Stop()
-  Check 'Not even once the watch is over' ((Test-Stopped { [Guard]::Do({ $desk.Input() }) }) -and $desk.Sent -eq $sent)
+  Check 'It stays stopped once the watch is over' (Test-Stopped { [Guard]::Check() })
 
   # The script waits outside of the guard: the watch does not need it.
   $desk = New-Object FakeDesk
@@ -39,16 +37,8 @@ try {
 
   $desk = New-Object FakeDesk
   [Guard]::Start($desk, 60)
-  for ($i = 0; $i -lt 40; $i++) { [Guard]::Do({ $desk.Input() }); [Guard]::Rest(15) }
-  Check 'Its own clicks do not stop it' (-not [Guard]::Reason -and $desk.Sent -eq 40)
-  $desk.DelayMs = 120
-  [Guard]::Do({ $desk.Input() }); [Guard]::Rest(200)
-  Check 'Nor a click that Windows notes late' (-not [Guard]::Reason)
-  $desk.DelayMs = 0
-  # In the middle of a drag, just before the next move.
-  $desk.Person()
-  Check 'Someone between two of its own clicks is seen' (Test-Stopped { [Guard]::Do({ $desk.Input() }) })
-  Check 'And the click is not sent' ($desk.Sent -eq 41)
+  [Guard]::Rest(300)
+  Check 'Nobody: it goes on' (-not [Guard]::Reason -and $desk.Left -eq 0)
   [Guard]::Stop()
 
   $desk = New-Object FakeDesk
@@ -61,11 +51,6 @@ try {
   Check 'It stops when Windows no longer answers' (Test-Stopped { [Guard]::Rest(5000) })
   [Guard]::Stop()
 
-  # Two inputs at once: ours, and somebody's during that very gesture.
-  $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60)
-  Check 'Someone during its own click is seen' ((Test-Stopped { [Guard]::Do({ $desk.Input(); $desk.Person() }); [Guard]::Rest(100) }) -and $desk.Left -eq 1)
-  [Guard]::Stop()
   # Between the last look and the start of a program.
   $desk = New-Object FakeDesk
   [Guard]::Start($desk, 60)
@@ -79,36 +64,6 @@ try {
   $desk = New-Object FakeDesk
   [Guard]::Start($desk, 60)
   Check 'A stop asked by the pass itself is one for good' ((Test-Stopped { [Guard]::Halt('a stranger.') }) -and [Guard]::Reason -ceq 'a stranger.' -and $desk.Left -eq 1 -and (Test-Stopped { [Guard]::Check() }))
-  [Guard]::Stop()
-
-  # Whatever is pressed when someone comes is released. No real input: an
-  # invented hand notes what would be sent.
-  $gestures = [ordered]@{
-    'start of a drag' = @({ [Win]::Drag(10, 10, 50, 50) }, 1, 60)
-    'middle of a drag' = @({ [Win]::Drag(10, 10, 50, 50) }, 1, 300)
-  }
-  $bad = foreach ($name in $gestures.Keys) {
-    $desk = New-Object FakeDesk
-    $desk.Closes = $true
-    $hand = New-Object FakeHand $desk
-    $hand.At = $gestures[$name][1]; $hand.After = $gestures[$name][2]
-    [Hand]::One = $hand
-    [Guard]::Start($desk, 60)
-    $stopped = Test-Stopped $gestures[$name][0]
-    $limit = [Diagnostics.Stopwatch]::StartNew(); while ($desk.Left -eq 0 -and $limit.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 5 }
-    [Guard]::Stop()
-    if (-not $stopped -or $hand.Held) { "$name (stopped $stopped, held $($hand.Held))" }
-  }
-  Check 'A button held when someone comes is released' (-not $bad) ($bad -join ', ')
-  # Without anyone, each is released once and nothing is left to release.
-  $desk = New-Object FakeDesk
-  $hand = New-Object FakeHand $desk
-  [Hand]::One = $hand
-  [Guard]::Start($desk, 60)
-  [Win]::Click(10, 10, $true); [Win]::Click(10, 10, $false)
-  $sent = $desk.Sent
-  [Hand]::Release()
-  Check 'A click is one call: killed at any moment, nothing stays held' ($hand.Held -eq 0 -and $hand.Taps -eq 2 -and $hand.Presses -eq 0 -and $desk.Sent -eq $sent)
   [Guard]::Stop()
 
   # Real processes, without a window. One is there before the pass begins.
@@ -138,17 +93,17 @@ try {
   Check 'A place is a whole one, not the beginning of its name' (Test-Stopped { & $named @("$work\ic") })
   $mine | Stop-Process -Force; [void]$mine.WaitForExit(3000)
   Check 'One that has just ended is nobody' (-not (& $named @("$work\ici\")))
-  # The window of someone else is neither captured nor pressed. The desktop of
+  # The window of someone else is neither captured nor closed. The desktop of
   # Windows stands for it. Nothing here could disturb anyone, even if a check were
   # missing: so bringing to the front is not tried, only read.
-  $desk = New-Object FakeDesk; $hand = New-Object FakeHand $desk; [Hand]::One = $hand
+  $desk = New-Object FakeDesk
   $other = [Win]::Desktop()
-  $bad = foreach ($what in { [Own]::Holds($other) }, { [Win]::Shot($other, "$work\autre.png") }, { [Win]::Click(10, 10, $false) }, { [Win]::DoubleClick(10, 10) }, { [Win]::Drag(10, 10, 5, 5) }) {
+  $bad = foreach ($what in { [Own]::Holds($other) }, { [Win]::Shot($other, "$work\autre.png") }) {
     [Guard]::Start($desk, 60)
     if (-not (Test-Stopped $what)) { "$what" }
     [Guard]::Stop()
   }
-  Check 'The window of another program is neither captured nor pressed' (-not $bad -and $hand.Presses + $hand.Taps -eq 0 -and -not (Test-Path "$work\autre.png")) ($bad -join ', ')
+  Check 'The window of another program is never captured' (-not $bad -and -not (Test-Path "$work\autre.png")) ($bad -join ', ')
   $focus = [IO.File]::ReadAllText("$PSScriptRoot\..\windows.cs") -split 'public static bool Focus' | Select-Object -Last 1
   Check 'Nor brought to the front: that is asked first' ($focus.IndexOf('if (!Own.Holds(w)) return false;') -gt 0 -and $focus.IndexOf('if (!Own.Holds(w)) return false;') -lt $focus.IndexOf('Own.Bring(w)'))
   # A window of the job that is never shown: this script's own.
@@ -258,7 +213,7 @@ try {
   $functions = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) } | ForEach-Object Name
   $commands = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) } | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique
   $unknown = $commands | Where-Object { $_ -notin $functions -and -not (Get-Command $_ -ErrorAction SilentlyContinue) }
-  Check 'Every command of the pass exists' (-not $unknown -and -not ('inapp', 'covers', 'update', 'screens', 'counting', 'window', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
+  Check 'Every command of the pass exists' (-not $unknown -and -not ('try', 'covers', 'update', 'screens', 'counting', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
   $asked = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.MemberExpressionAst] -and $args[0].Static }, $true) } |
     Where-Object { "$($_.Expression)" -in '[Win]', '[Own]', '[Guard]' } | ForEach-Object { "$($_.Expression)$($_.Member)" } | Sort-Object -Unique
   $unknown = $asked | Where-Object { $type, $member = $_ -split '(?<=\])'; -not ($type.Trim('[]') -as [type]).GetMember($member, 'Public,Static') }
@@ -298,7 +253,7 @@ try {
     }
     foreach ($one in $tree.FindAll({ $args[0] -is [Management.Automation.Language.FileRedirectionAst] }, $true)) { $writes += "$one" }
   }
-  Check '-Check cannot reach anything that writes, starts or stops' ($reached.Contains('Get-Taken') -and $reached.Contains('Get-Damaged') -and $reached.Contains('Get-InappObstacles') -and $reached.Contains('Get-Refusals') -and -not $writes) ($writes -join ' / ')
+  Check '-Check cannot reach anything that writes, starts or stops' ($reached.Contains('Get-Taken') -and $reached.Contains('Get-Damaged') -and $reached.Contains('Get-TryObstacles') -and $reached.Contains('Get-Refusals') -and -not $writes) ($writes -join ' / ')
   $both = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match '^if \(\$Check -and \$Clean\)' }
   $alone = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match 'Enter-Pass$|^\. ' } | Select-Object -First 1
   $refused = try { & { $Check = $Clean = $true; & ([scriptblock]::Create("$($statements[$both])")) }; $false } catch { "$_" -match 'one of them' }
@@ -317,10 +272,10 @@ try {
   $byName = $scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and ($_.Name -in 'pass.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') } | Select-String 'Get-Process' | Where-Object Line -notmatch 'Get-Process -Id|est déjà ouverte|est ouverte\. Ferme-la|function Get-PlayerProcesses'
   Check 'No program is chosen by its name alone' (-not $byName) ($byName -join ' / ')
 
-  $inputs = @($scripts | Where-Object Name -notlike 'test*.ps1') + @(Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.cs' | Where-Object Name -ne 'guard.cs') | Select-String 'mouse_event|keybd_event|SendInput|SendKeys|\.Press\('
-  Check 'Every press goes through the hand that a stop releases' (-not $inputs) ($inputs -join ' / ')
-  $forbidden = 'Clipboard|LockWorkStation|SetSuspendState|ChangeDisplaySettings|AppsUseLightTheme|SystemUsesLightTheme|Stop-Computer|Restart-Computer'
   $sources = @($scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and ($_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') }) + @(Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.cs')
+  $inputs = $sources | Select-String 'mouse_event|keybd_event|SendInput|SendKeys|SetCursorPos|Forms\.Cursor|tray\.ps1'
+  Check 'The pass never moves the mouse nor presses anything' ($sources.Count -gt 10 -and -not $inputs) ($inputs -join ' / ')
+  $forbidden = 'Clipboard|LockWorkStation|SetSuspendState|ChangeDisplaySettings|AppsUseLightTheme|SystemUsesLightTheme|Stop-Computer|Restart-Computer'
   Check 'No clipboard, lock, sleep, screen or Windows theme' (-not ($sources | Select-String $forbidden))
 } finally {
   [Guard]::Stop()

@@ -1,12 +1,8 @@
 // Stops a validation as soon as someone uses the mouse or the keyboard.
 //
-// Windows tells when the last input was, never which one. The validation's own
-// clicks change that time too: they all go through Guard.Do, which notes it.
-// Any other change is a person. An input is dated while it is sent: a later date,
-// even during a gesture of ours, is somebody's. Two in the same tick of Windows'
-// clock (16 ms) are one to it: whoever is there is then seen at their next move.
-// The watch runs on a thread of its own, so a
-// script that waits for something never delays it.
+// Windows tells when the last input was. The pass never moves the mouse nor presses
+// a key, so any input is a person. The watch runs on a thread of its own: a script
+// that waits for something never delays it.
 //
 // Written for the C# 5 compiler of Windows PowerShell.
 using System;
@@ -33,7 +29,6 @@ public static class Guard {
   const int EveryMs = 50;
   static readonly object gate = new object();
   static IDesk desk;
-  static uint ours;
   static uint limit;
   static string reason;
   static int left;
@@ -48,7 +43,7 @@ public static class Guard {
   public static void Start(IDesk one, int seconds) {
     lock (gate) {
       desk = one; reason = null; left = 0;
-      ours = Since = one.LastInput();
+      Since = one.LastInput();
       limit = one.Now() + (uint)seconds * 1000;
     }
     watch = new Thread(Watch);
@@ -79,7 +74,7 @@ public static class Guard {
   static void Look() {
     if (reason != null || desk == null) return;
     try {
-      if (desk.LastInput() != ours) reason = Someone;
+      if (desk.LastInput() != Since) reason = Someone;
       else if ((int)(desk.Now() - limit) > 0) reason = "it takes longer than allowed.";
     } catch (InvalidOperationException error) { reason = error.Message; }
   }
@@ -94,29 +89,6 @@ public static class Guard {
 
   static void Leave(IDesk one) {
     if (Interlocked.Exchange(ref left, 1) == 0) one.Leave();
-  }
-
-  // One input of the validation. Refused if someone else was there first.
-  public static void Do(Action input) {
-    IDesk one;
-    lock (gate) {
-      one = desk;
-      if (one == null) { if (reason == null) input(); }
-      else {
-        Look();
-        if (reason == null) {
-          uint start = one.Now();
-          input();
-          uint end = one.Now();
-          // Until Windows has noted it, so that it is not taken for a person.
-          for (int i = 0; i < 60 && (int)(one.LastInput() - start) < 0; i++) Thread.Sleep(5);
-          uint seen = one.LastInput();
-          if ((int)(seen - end) > 0) reason = Someone; else ours = seen;
-        }
-      }
-    }
-    if (reason != null && one != null) Leave(one);
-    Check();
   }
 
   // Starts a program, unless someone is there. The gate is held meanwhile: what
@@ -145,52 +117,6 @@ public static class Guard {
       long still = ms - clock.ElapsedMilliseconds;
       if (still <= 0) return;
       Thread.Sleep((int)Math.Min(still, EveryMs));
-    }
-  }
-}
-
-// What moves the mouse and presses, replaced by an invented one in the tests.
-public interface IHand {
-  void Move(int x, int y);
-  // 1 and 2 are the left and right buttons. A tap is down and up in one call.
-  void Tap(int what);
-  void Press(int what, bool down);
-}
-
-public sealed class RealHand : IHand {
-  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
-  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
-  public void Move(int x, int y) {
-    SetCursorPos(x, y);
-    // A real move as well: windows follow it, and Windows dates it.
-    int l = GetSystemMetrics(76), t = GetSystemMetrics(77), w = GetSystemMetrics(78), h = GetSystemMetrics(79);
-    mouse_event(0xC001, (int)(((x - l) * 65536L + 32768) / w), (int)(((y - t) * 65536L + 32768) / h), 0, UIntPtr.Zero);
-  }
-  public void Tap(int what) { mouse_event(what == 1 ? 6u : 24u, 0, 0, 0, UIntPtr.Zero); }
-  public void Press(int what, bool down) {
-    mouse_event(what == 1 ? (down ? 2u : 4u) : (down ? 8u : 16u), 0, 0, 0, UIntPtr.Zero);
-  }
-}
-
-// What a drag holds down, and nothing else does. A stop releases it, on whichever
-// thread. A script that is killed meanwhile cannot: the button then stays down for
-// Windows until the next real click.
-public static class Hand {
-  public static IHand One = new RealHand();
-  static readonly List<int> held = new List<int>();
-
-  public static void Down(int what) {
-    // Noted first: released even if the press only half succeeds.
-    lock (held) { held.Add(what); One.Press(what, true); }
-  }
-  public static void Up(int what) {
-    // Already released by a stop: not a second time.
-    lock (held) { if (held.Remove(what)) One.Press(what, false); }
-  }
-  public static void Release() {
-    lock (held) {
-      for (int i = held.Count - 1; i >= 0; i--) { int what = held[i]; held.RemoveAt(i); One.Press(what, false); }
     }
   }
 }
@@ -319,7 +245,6 @@ public static class Own {
 
   // Returns how many processes are left to finish.
   public static int Close() {
-    Hand.Release();
     int spared = 0;
     // Twice: a process may have started another one meanwhile.
     for (int turn = 0; turn < 2; turn++) {

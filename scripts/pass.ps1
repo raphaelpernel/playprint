@@ -1,17 +1,17 @@
 ﻿# The pass in the real window of lot 3: the real app, under the test identity
-# and with invented data, in about ten minutes. It takes the foreground and the
-# mouse. As soon as someone uses the mouse or the keyboard, it closes what it
+# and with invented data, in about nine minutes. It takes the foreground, never the
+# mouse nor the keyboard. As soon as someone uses the mouse or the keyboard, it closes what it
 # opened, gives the foreground back and tidies up.
 #
 #   npm run app:setup:test
 #   npm run pass:tools
 #   npm run pass                          everything below, without Internet
-#   npm run pass -- -Block update,window  some blocks: update, screens,
-#                                         counting, window, idle
+#   npm run pass -- -Block update,idle    some blocks: update, screens,
+#                                         counting, idle
 #   npm run pass -- -Block covers         two covers from Steam: the only block that
 #                                         uses the Internet, never by default
-#   npm run pass -- -Block inapp          an update from the app itself, alone:
-#                                         it needs npm run update:build first
+#   npm run update:try                    an update from the app itself, with the
+#                                         player who clicks: see pass/try.ps1
 #   npm run pass -- -Check                only says whether it could start, and
 #                                         everything that is against it: it
 #                                         writes nothing
@@ -22,29 +22,28 @@
 # move the mouse. Each pass has its own new folder in .validation/pass, where all it
 # makes stays, except three places: see pass/place.ps1.
 #
-# Killed in the middle of a drag (block window), it leaves the left button down for
-# Windows until the next real click. Nothing else is ever held.
-#
 # The setups of 0.1.0 and 0.2.0 are made from commits 088b122 and c1503af with
 # their test configuration, see validate-update.ps1, and put in .validation/setups.
 # The player's own Playprint must be closed: the pass refuses to start otherwise,
 # and never closes it. It is only looked at from outside, before and after.
 param(
-  [string]$Block = 'update,screens,counting,window,idle',
+  [string]$Block = 'update,screens,counting,idle',
   [string]$Older,
   [string]$Old,
   [string]$New,
   [int]$Port = 9333,
+  [switch]$Try,
   [switch]$Check,
   [switch]$Clean
 )
 $onlyCheck = $Check
 # Seconds, for what is announced.
-$known = [ordered]@{ inapp = 100; covers = 40; update = 190; screens = 120; counting = 80; window = 50; idle = 135 }
+$known = [ordered]@{ covers = 40; update = 190; screens = 120; counting = 80; idle = 135 }
 $blocks = @($known.Keys | Where-Object { $_ -in $Block.Split(',').Trim() })
 $strange = $Block.Split(',').Trim() | Where-Object { $_ -notin $known.Keys }
 if ($strange -or -not $blocks) { throw "Unknown block: $strange. Known: $($known.Keys -join ', ')" }
 
+if ($Try) { $blocks = 'try' }
 if ($Check -and $Clean) { throw '-Check writes nothing and -Clean deletes: ask for one of them.' }
 if (-not $Old) { $Old = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.2.0_x64-setup.exe" }
 if (-not $Older) { $Older = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.1.0_x64-setup.exe" }
@@ -67,16 +66,17 @@ if ($Clean) {
 }
 . "$PSScriptRoot\harness.ps1"
 $seconds = ($blocks | ForEach-Object { $known[$_] } | Measure-Object -Sum).Sum
-# Watched before the first look at the PC, until the foreground is given back. A
-# minute to look, then twice what is announced: more is not a slow PC any more.
+# Watched before the first look at the PC, until the foreground is given back. A minute
+# to look, then twice what is announced: more is not a slow PC any more. Not with the
+# player, who uses the mouse: `Watch-Try` looks instead.
 $desk = New-Object RealDesk
-[Guard]::Start($desk, 60 + [Math]::Min(2 * $seconds, 720))
+if (-not $Try) { [Guard]::Start($desk, 60 + [Math]::Min(2 * $seconds, 720)) }
 . "$PSScriptRoot\setup.ps1"
 . "$PSScriptRoot\pass\page.ps1"
-foreach ($one in $known.Keys) { . "$PSScriptRoot\pass\$one.ps1" }
+foreach ($one in @($known.Keys) + 'try') { . "$PSScriptRoot\pass\$one.ps1" }
 $tools = "$release\examples"
 $testPlaces = Get-TestPlaces
-$folders = @{ inapp = 'mise-a-jour-integree'; covers = 'images-steam'; update = 'mise-a-jour'; screens = 'ecrans'; counting = 'comptage'; window = 'fenetre'; idle = 'repos' }
+$folders = @{ 'try' = 'essai'; covers = 'images-steam'; update = 'mise-a-jour'; screens = 'ecrans'; counting = 'comptage'; idle = 'repos' }
 
 function Write-Line([string]$text) {
   Write-Host $text
@@ -84,7 +84,7 @@ function Write-Line([string]$text) {
 }
 function Check([string]$what, [bool]$ok, [string]$detail = '') {
   if (-not $ok) { $script:failures++ }
-  Write-Line ('{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'FAIL' }), $what, $(if ($detail) { " [$detail]" }))
+  Write-Line ('{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'RATÉ' }), $what, $(if ($detail) { " [$detail]" }))
 }
 function Save-Window([string]$called) { [Win]::Shot($window, "$Out\$($folders[$current])\$called.png") }
 # New each time: nothing in the folder of a pass is emptied nor used again.
@@ -139,16 +139,17 @@ function Reset-Test {
   Use-EmptyStores
   foreach ($one in $testPlaces.Made) { Add-Place $Out $one }
 }
+function Get-Playing { if (Test-Path -LiteralPath "$tools\playing.exe") { "$(& "$tools\playing.exe")" } }
 # Everything that is against a start. It only looks: `-Check` stops right after.
 function Get-Obstacles {
   $setups = @()
-  if ('inapp' -in $blocks) { $setups += $tryOld, $tryNew }
+  if ($Try) { $setups += $tryOld, $tryNew }
   if ('update' -in $blocks) { $setups += $Older, $Old, $New }
   $files = $setups + $game + "$tools\invented.exe" + "$tools\playing.exe"
-  if ($blocks | Where-Object { $_ -notin 'inapp', 'update' }) { $files += $app }
+  if ($blocks | Where-Object { $_ -notin 'try', 'update' }) { $files += $app }
   foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file)) { "Il manque un fichier : $file" } }
   foreach ($setup in $setups) { if (Test-Path -LiteralPath $setup) { try { Assert-TestSetup $setup } catch { "Ce n'est pas une installation de test : $setup" } } }
-  if ('inapp' -in $blocks) { Get-InappObstacles }
+  if ($Try) { Get-TryObstacles }
   Get-WebviewRefusal (Get-WebviewPlaces)
   if (Get-Process playprint-test, playprint-test-window -ErrorAction SilentlyContinue) { 'La version de test est déjà ouverte.' }
   if (Test-Port) { "Le port $Port est déjà pris." }
@@ -156,16 +157,19 @@ function Get-Obstacles {
   $taken = @(Get-Taken $testPlaces)
   $taken | ForEach-Object { "Cette place est déjà prise, et reste telle quelle : $_" }
   if ($taken) { "Si un passage l'a faite, son fichier $markName dit lequel : lance npm run pass -- -Clean dans son dossier." }
-  $playing = if (Test-Path -LiteralPath "$tools\playing.exe") { "$(& "$tools\playing.exe")" }
-  Get-Refusals $playing ([Win]::FullScreen()) (($desk.Now() - [Guard]::Since) / 1000) (Get-PlayerProcesses)
+  $idle = if ($Try) { $quietSeconds } else { ($desk.Now() - [Guard]::Since) / 1000 }
+  Get-Refusals (Get-Playing) ([Win]::FullScreen()) $idle (Get-PlayerProcesses)
   if ([Guard]::Reason) { "Arrêté pendant ces vérifications : $([Guard]::Reason)" }
 }
 
-"Passage : $($blocks -join ', '). Durée prévue : environ $([Math]::Ceiling($seconds / 60)) minutes."
+if ($Try) { 'Essai de la mise à jour, avec toi : moins de cinq minutes. Ctrl+C arrête et range tout.' }
+else { "Passage : $($blocks -join ', '). Durée prévue : environ $([Math]::Ceiling($seconds / 60)) minutes." }
 $obstacles = @(Get-Obstacles)
 if ($obstacles) { 'Ne démarre pas.'; $obstacles | ForEach-Object { "- $_" }; Exit-Pass 2 }
 if ($onlyCheck) { "Rien ne s'y oppose. Rien n'a été ouvert ni écrit."; Exit-Pass 0 }
 
+# Read as a key: a stop then tidies up like the end.
+if ($Try) { [Console]::TreatControlCAsInput = $true }
 [Own]::Begin()
 $total = [Diagnostics.Stopwatch]::StartNew()
 $stopped = $player = $null
@@ -180,13 +184,13 @@ try {
   # What the setups, the app and Windows' own tools put aside goes there.
   $env:TEMP = $env:TMP = New-Own 'temporaire'
   foreach ($current in $blocks) {
-    Write-Line "`r`n--- $current"
+    Write-Line "`r`n--- $($folders[$current])"
     $clock = [Diagnostics.Stopwatch]::StartNew()
     New-Item -ItemType Directory "$Out\$($folders[$current])" | Out-Null
     try { Reset-Test; & "Test-$current" }
     catch {
       if ([Guard]::Reason) { throw }
-      Check "Le bloc $current va à son terme" $false "$_"
+      Check "La partie « $($folders[$current]) » va à son terme" $false "$_"
       # Another program came in front: the next blocks would fight with it.
       if ("$_" -match '^INCONCLUSIVE') { throw }
     }
@@ -199,12 +203,13 @@ try {
 } finally {
   Close-Own
   # Still watched: after a stop it is already done, and the person is using the PC.
-  $given = [bool][Guard]::Reason -or [Own]::GiveBack()
+  $given = $Try -or [bool][Guard]::Reason -or [Own]::GiveBack()
   if ([Guard]::Reason) { $stopped = [Guard]::Reason }
   [Guard]::Stop()
   $settled = Clear-Made $testPlaces $Out
   $left = @(Get-Taken $testPlaces)
   Write-Line "`r`n--- fin"
+  if ($settled) { Write-Line 'Enlevé : les données inventées de Playprint Test, et ses deux traces dans Windows.' }
   Check 'Rien ne reste hors du dossier de ce passage' (-not $left) ($left -join ', ')
   if ($player) {
     $after = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
@@ -218,4 +223,5 @@ if ($stopped) { Write-Line "ARRÊTÉ : $stopped" }
 if (-not $settled) { Write-Line 'Un fichier était encore ouvert. Pour enlever ce qui reste : npm run pass -- -Clean' }
 Write-Line ("{0} échec(s), {1:n0} s. Rapport : $report" -f $failures, $total.Elapsed.TotalSeconds)
 Write-Line 'Tout le reste est dans ce dossier. Une fois regardé, npm run pass -- -Clean l''enlève.'
+if ($Try) { [Console]::TreatControlCAsInput = $false }
 Exit-Pass $(if ($stopped) { 3 } elseif ($failures) { 1 } else { 0 })

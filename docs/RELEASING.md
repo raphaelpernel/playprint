@@ -71,8 +71,8 @@ Playprint 0.3.0 and earlier cannot update themselves. They install the first ver
 
 `docs/lot-4b-verification.md`, in French: two setups of the test identity, a key made for the occasion and a server on the PC.
 
-The same by itself, in the real window, in about two minutes: `npm run update:build` on a clean commit, `npm run pass:tools`, then `npm run pass -- -Block inapp -Check`, which writes nothing and lists what is against it, then the same without `-Check`. It takes the foreground: see the rules of the pass in `AGENTS.md`.
+The owner starts there, in under five minutes: `npm run update:build` on a clean commit, `npm run pass:tools`, then `npm run update:try`. It prepares everything, says what to click and what must be seen, compares by itself, and tidies up at the end or on Ctrl+C. It never clicks. `npm run update:try -- -Check` lists what is against it and writes nothing.
 
 - It asks nothing of the Internet: the test setups never install WebView, and the server is on this PC.
-- `.validation/update-try` holds the setups, `essai.json` (their commit and the SHA-256 of each file) and the scripts Tauri generated for them, `9.0.0.nsi` and `9.1.0.nsi`. The pass refuses them if a byte or the commit is another one.
-- To stop it, move the mouse. `npm run pass -- -Clean` removes what a pass left, killed or not, its captures included.
+- `.validation/update-try` holds the setups, `essai.json` (their commit and the SHA-256 of each file) and the scripts Tauri generated for them, `9.0.0.nsi` and `9.1.0.nsi`. The try refuses them if a byte or the commit is another one.
+- If its terminal was closed in the middle, `npm run pass -- -Clean` removes what is left, captures included.
