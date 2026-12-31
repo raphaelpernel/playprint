@@ -21,12 +21,8 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr w);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
-  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] static extern uint GetDoubleClickTime();
-  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint m, IntPtr a, IntPtr b);
   [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr SetText(IntPtr w, uint m, IntPtr a, string text);
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr a, IntPtr b, uint flags, uint ms, out IntPtr answer);
@@ -63,40 +59,34 @@ public static class Win {
 
   // Windows lets a process take the foreground right after a key press.
   public static bool Focus(IntPtr w) {
-    Guard.Do(() => { keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero); });
+    Guard.Do(() => { Hand.Down(0x12); Hand.Up(0x12); });
     SetForegroundWindow(w); Guard.Rest(150);
     return GetForegroundWindow() == w;
   }
 
   static void MoveTo(int x, int y) {
-    Guard.Do(() => {
-      SetCursorPos(x, y);
-      // A real move as well: windows follow it, and Windows dates it.
-      int l = GetSystemMetrics(76), t = GetSystemMetrics(77), w = GetSystemMetrics(78), h = GetSystemMetrics(79);
-      mouse_event(0xC001, (int)(((x - l) * 65536L + 32768) / w), (int)(((y - t) * 65536L + 32768) / h), 0, UIntPtr.Zero);
-    });
+    Guard.Do(() => Hand.One.Move(x, y));
   }
-  static void Button(uint flags, bool pressed) {
-    Guard.Do(() => { Own.Pressed = pressed; mouse_event(flags, 0, 0, 0, UIntPtr.Zero); });
+  static void Button(int which, bool down) {
+    Guard.Do(() => { if (down) Hand.Down(which); else Hand.Up(which); });
   }
   public static void Click(int x, int y, bool right) {
     MoveTo(x, y); Guard.Rest(250);
-    // Only the left button is held by a drag, and released by a stop.
-    Button(right ? 8u : 2u, !right); Guard.Rest(50);
-    Button(right ? 16u : 4u, false);
+    Button(right ? 2 : 1, true); Guard.Rest(50);
+    Button(right ? 2 : 1, false);
   }
   public static void DoubleClick(int x, int y) {
     // Not taken with the click before.
     MoveTo(x, y); Guard.Rest((int)GetDoubleClickTime() + 100);
-    for (int i = 0; i < 2; i++) { Button(2, true); Guard.Rest(40); Button(4, false); Guard.Rest(60); }
+    for (int i = 0; i < 2; i++) { Button(1, true); Guard.Rest(40); Button(1, false); Guard.Rest(60); }
   }
   public static void PutCursor(int x, int y) { MoveTo(x, y); }
   public static void Drag(int x, int y, int dx, int dy) {
     MoveTo(x, y); Guard.Rest(250);
-    Button(2, true); Guard.Rest(150);
+    Button(1, true); Guard.Rest(150);
     for (int i = 1; i <= 12; i++) { MoveTo(x + dx * i / 12, y + dy * i / 12); Guard.Rest(25); }
     Guard.Rest(150);
-    Button(4, false); Guard.Rest(300);
+    Button(1, false); Guard.Rest(300);
   }
 
   // What is seen of the window, without its invisible borders.

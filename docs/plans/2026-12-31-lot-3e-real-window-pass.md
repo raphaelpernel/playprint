@@ -21,8 +21,8 @@
 | Subject | Decision |
 | --- | --- |
 | Knowing that someone is there | `GetLastInputInfo`: a time, never which key. The pass's own clicks move it too, so they all go through `Guard.Do`, which first checks that nobody else moved it, then notes the new time. Any other change is a person. |
-| What stopping does | On the guard's thread: release the mouse button, hide then end the job's processes, give the foreground back. The script then finds the stop at its next step and tidies up. A silent setup has no window: it is left to finish, then uninstalled, rather than cut in the middle. |
-| Script killed | The job ends its processes. A journal written before anything else says that what remains is ours: the next start, or `-Clean`, removes it. Without a journal, something already there is left alone and the pass refuses to start. |
+| What stopping does | On the guard's thread: release every button and key it holds, hide then end the job's processes, give the foreground back. The script then finds the stop at its next step and tidies up. A silent setup has no window: it is left to finish, then uninstalled, rather than cut in the middle. |
+| Script killed | The job ends its processes. The names of the test identity are enough to say that what remains is ours: `-Clean` removes it, and the pass refuses to start until then. A named lock, freed by Windows with the process, keeps two passes or cleanings apart. |
 | Someone is playing | `examples/playing.rs` compares the open windows with the installed games found by the detection, and says one word: no name leaves it. Full screen windows are looked for on every screen. |
 | The downloaded cover | Invented stores have no network. `PLAYPRINT_TEST_DOWNLOADS=49520,1055540` lets the test identity, with invented stores, ask for the pictures of these games only, ten requests at most. The limit is in Rust, tested. |
 | Data | `examples/invented.rs` writes stores, pictures it draws itself and a database whose dates follow today. The update uses `lot-2b.db`, written by the 0.2.0 code. |
@@ -33,9 +33,9 @@
 
 1. Someone moves the mouse during a click or a drag of the pass: seen, and the button is released.
 2. The stop comes while a setup runs: nothing installed remains.
-3. The script window is closed in the middle: next start cleans, then runs.
+3. The script window is closed in the middle: next start refuses and says to run `-Clean`, which works whatever the step.
 4. Something of the test identity was already there: refused, untouched. Same while the installed Playprint runs: only the player quits it, so that any change of what it owns is a failure.
-5. The player's own Playprint is running and writes its data meanwhile: not reported as touched.
+5. A folder to delete is a link, or its base path is empty: the link alone goes, or nothing.
 
 ## Tasks
 
@@ -52,7 +52,7 @@
 `scripts/guard.cs`: `Guard` (`Start`, `Do`, `Check`, `Stop`), `Own` (job, foreground). `scripts/windows.cs`: `Win`, moved out of `harness.ps1`, every input through `Guard.Do`; `Sight` for full screens and the first paint. `scripts/pass/test.ps1`, part of `npm test`, with simulated inputs and real processes without a window: stop in less than 2 s while the script waits, own inputs do not stop, an input between two own ones does, silent setup spared, every refusal, state comparison, cleaning in invented places, every script parses.
 
 ### 5. The pass
-`scripts/pass.ps1` (`-Block`, `-Check`, `-Clean`), `scripts/pass/place.ps1` (state of the player's installation, journal, cleaning), then one file per block: `update.ps1`, `screens.ps1`, `counting.ps1`, `window.ps1`, `idle.ps1`. The steps inside the page are in `scripts/pass/page.ps1`, so that `scripts/pass/rehearse.ps1` can run them on the preview page in a browser without a window.
+`scripts/pass.ps1` (`-Block`, `-Check`, `-Clean`), `scripts/pass/place.ps1` (state of the player's installation, lock, cleaning), then one file per block: `update.ps1`, `screens.ps1`, `counting.ps1`, `window.ps1`, `idle.ps1`. The steps inside the page are in `scripts/pass/page.ps1`, so that `scripts/pass/rehearse.ps1` can run them on the preview page in a browser without a window.
 
 ### 6. Builds and documents
 `docs/lot-3-verification.md` replaces 3a, 3c and 3d. README, AGENTS.md. Setups: 0.2.0 test, 0.3.0 test, 0.3.0 real, with path, size and SHA-256. `npm run check`.

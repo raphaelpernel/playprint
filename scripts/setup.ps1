@@ -1,9 +1,7 @@
 ﻿# The setups of the test identity, installed and removed. Dot-source it after
 # `harness.ps1`: it writes nowhere but in the places of "Playprint Test".
-. "$PSScriptRoot\pass\place.ps1"
 $name = 'Playprint Test'
-$install = "$env:LOCALAPPDATA\$name"
-$roaming = "$env:APPDATA\fr.playprint.desktop.test"
+$install, $null, $roaming = (Get-TestPlaces).Folders
 $uninstall = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $entry = "HKCU:\$uninstall\$name"
 $memory = "HKCU:\Software\$name"

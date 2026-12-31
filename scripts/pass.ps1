@@ -9,7 +9,10 @@
 #   npm run pass -- -Block update,window  some blocks: update, screens,
 #                                         counting, window, idle
 #   npm run pass -- -Check                only says whether it could start
-#   npm run pass -- -Clean                removes what a killed pass left
+#   npm run pass -- -Clean                removes what a killed pass left, at any
+#                                         time, the installed Playprint open or not
+#
+# One at a time: a second pass, check or cleaning is refused meanwhile.
 #
 # The setups of 0.1.0 and 0.2.0 are made from commits 088b122 and c1503af with
 # their test configuration, see validate-update.ps1, and put in .validation/setups.
@@ -25,7 +28,7 @@ param(
   [switch]$Check,
   [switch]$Clean
 )
-$onlyCheck, $onlyClean = $Check, $Clean
+$onlyCheck = $Check
 # Seconds, for what is announced.
 $known = [ordered]@{ update = 190; screens = 120; counting = 80; window = 50; idle = 135 }
 $blocks = @($known.Keys | Where-Object { $_ -in $Block.Split(',').Trim() })
@@ -36,6 +39,19 @@ if (-not $Out) { $Out = "$PSScriptRoot\..\.validation\pass" }
 if (-not $Old) { $Old = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.2.0_x64-setup.exe" }
 if (-not $Older) { $Older = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.1.0_x64-setup.exe" }
 if (-not $New) { $New = "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_0.3.0_x64-setup.exe" }
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+. "$PSScriptRoot\pass\place.ps1"
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+$lock = Enter-Pass
+if (-not $lock) { 'Ne démarre pas. Un autre passage, ou son nettoyage, est en cours.'; exit 2 }
+# Held until here, or until this process ends, however it ends.
+function Exit-Pass([int]$code) { $lock.Dispose(); exit $code }
+# Before anything else is loaded: it needs neither the builds nor a quiet PC.
+if ($Clean) {
+  $testPlaces = Get-TestPlaces
+  Invoke-Clean $testPlaces $Out
+  Exit-Pass $(if (Get-Left $testPlaces) { 1 } else { 0 })
+}
 . "$PSScriptRoot\harness.ps1"
 . "$PSScriptRoot\setup.ps1"
 . "$PSScriptRoot\pass\page.ps1"
@@ -43,7 +59,6 @@ foreach ($one in $known.Keys) { . "$PSScriptRoot\pass\$one.ps1" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $report = "$Out\rapport.txt"
-$journal = "$Out\en-cours.txt"
 $tools = "$release\examples"
 $testPlaces = Get-TestPlaces
 $folders = @{ update = 'mise-a-jour'; screens = 'ecrans'; counting = 'comptage'; window = 'fenetre'; idle = 'repos' }
@@ -63,7 +78,7 @@ function Use-EmptyStores {
 }
 function Use-InventedData {
   $folder = "$Out\invente"
-  if (Test-Path -LiteralPath $folder) { Remove-Item -Recurse -Force -LiteralPath $folder }
+  if (Test-There $folder) { Remove-Tree $folder }
   New-Item -ItemType Directory $folder, $data | Out-Null
   & "$tools\invented.exe" $folder | Out-Null
   if ($LASTEXITCODE) { throw 'No invented data' }
@@ -103,32 +118,19 @@ function Get-Obstacle {
   if (Get-Process playprint-test, playprint-test-window -ErrorAction SilentlyContinue) { return 'La version de test est déjà ouverte.' }
   if (Test-Port) { return "Le port $Port est déjà pris." }
   $left = Get-Left $testPlaces
-  if ($left) { return "Déjà là, laissé tel quel : $($left -join ', ')" }
+  if ($left) { return "Il reste quelque chose de la version de test : $($left -join ', '). Lance d'abord : npm run pass -- -Clean" }
   Get-Refusal "$(& "$tools\playing.exe")" ([Win]::FullScreen()) (($desk.Now() - $desk.LastInput()) / 1000) (Get-PlayerProcesses)
-}
-
-# A pass that was killed left its journal: what remains is ours.
-if (Test-Path $journal) {
-  $author = [int]((Get-Content $journal)[0])
-  if ((Get-Process -Id $author -ErrorAction SilentlyContinue).ProcessName -eq 'powershell') { throw 'Un autre passage est en cours.' }
-  if (-not $onlyCheck) { Clear-Places $testPlaces; if (-not (Get-Left $testPlaces)) { Remove-Item -LiteralPath $journal } }
-}
-if ($onlyClean) {
-  $left = Get-Left $testPlaces
-  if ($left) { "Il reste, sans être sûr que ce soit à nous : $($left -join ', ')"; exit 1 }
-  'Rien ne reste de la version de test.'; exit 0
 }
 
 $desk = New-Object RealDesk
 $seconds = ($blocks | ForEach-Object { $known[$_] } | Measure-Object -Sum).Sum
 "Passage : $($blocks -join ', '). Durée prévue : environ $([Math]::Ceiling($seconds / 60)) minutes."
 $obstacle = Get-Obstacle
-if ($obstacle) { "Ne démarre pas. $obstacle"; exit 2 }
-if ($onlyCheck) { 'Rien ne s''y oppose. Rien n''a été ouvert.'; exit 0 }
+if ($obstacle) { "Ne démarre pas. $obstacle"; Exit-Pass 2 }
+if ($onlyCheck) { 'Rien ne s''y oppose. Rien n''a été ouvert.'; Exit-Pass 0 }
 
 [IO.File]::WriteAllText($report, '')
 $player = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
-[IO.File]::WriteAllText($journal, "$PID`r`n$(Get-Date -Format s)")
 $total = [Diagnostics.Stopwatch]::StartNew()
 $stopped = $null
 [Own]::Begin()
@@ -139,7 +141,7 @@ try {
     Write-Line "`r`n--- $current"
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $folder = "$Out\$($folders[$current])"
-    if (Test-Path -LiteralPath $folder) { Remove-Item -Recurse -Force -LiteralPath $folder }
+    if (Test-There $folder) { Remove-Tree $folder }
     New-Item -ItemType Directory $folder | Out-Null
     try { & "Test-$current" }
     catch {
@@ -159,9 +161,8 @@ try {
   Clear-Test
   # After a stop it is already done, and the person is using the PC.
   $given = [bool][Guard]::Reason -or [Own]::GiveBack()
-  foreach ($one in 'invente', 'sans-boutique') { if (Test-Path -LiteralPath "$Out\$one") { Remove-Item -Recurse -Force -LiteralPath "$Out\$one" } }
+  Clear-Work $Out
   $left = Get-Left $testPlaces
-  if (-not $left) { Remove-Item -LiteralPath $journal -ErrorAction SilentlyContinue }
   Write-Line "`r`n--- fin"
   Check 'Rien ne reste de la version de test' (-not $left) ($left -join ', ')
   $changed = Compare-PlayerState $player (Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses))
@@ -169,5 +170,6 @@ try {
   if (-not $given) { Write-Line '      Windows n''a pas rendu le premier plan à la fenêtre d''avant.' }
 }
 if ($stopped) { Write-Line "ARRÊTÉ : $stopped" }
+if ($left) { Write-Line 'Pour enlever ce qui reste : npm run pass -- -Clean' }
 Write-Line ("{0} échec(s), {1:n0} s. Rapport : $report" -f $failures, $total.Elapsed.TotalSeconds)
-exit $(if ($stopped) { 3 } elseif ($failures) { 1 } else { 0 })
+Exit-Pass $(if ($stopped) { 3 } elseif ($failures) { 1 } else { 0 })

@@ -1,6 +1,7 @@
 // An invented PC for the tests of the guard: nothing here reads or sends a real
 // input.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 
@@ -37,4 +38,19 @@ public sealed class FakeDesk : IDesk {
   // Someone else's: a date nobody announced.
   public void Person() { Interlocked.Exchange(ref last, Now() + 1); since.Restart(); }
   public void PersonIn(int ms) { new Thread(() => { Thread.Sleep(ms); Person(); }).Start(); }
+}
+
+// Notes what would be pressed. Someone comes `After` ms after press number `At`.
+public sealed class FakeHand : IHand {
+  readonly FakeDesk desk;
+  readonly HashSet<int> down = new HashSet<int>();
+  public int At, After, Presses, Moves;
+  public FakeHand(FakeDesk one) { desk = one; }
+  public int Held { get { lock (down) return down.Count; } }
+  public void Move(int x, int y) { Moves++; desk.Input(); }
+  public void Press(int what, bool press) {
+    lock (down) { if (press) down.Add(what); else down.Remove(what); }
+    desk.Input();
+    if (press && ++Presses == At) desk.PersonIn(After);
+  }
 }

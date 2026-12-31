@@ -74,7 +74,7 @@ try {
   Start-Sleep 1
   if (Test-Path "$install\uninstall.exe") { Uninstall-App '/S', '/DELETEAPPDATA' }
   # Nothing of this was here before: the guard above made sure of it.
-  foreach ($place in $data, $roaming, $stores) { if (Test-Path $place) { Remove-Item -Recurse -Force $place } }
+  foreach ($place in $data, $roaming, $stores) { if (Test-There $place) { Remove-Tree $place } }
 }
 $left = @($places | Where-Object { Test-Path $_ }) + @(Get-Shortcuts | ForEach-Object FullName)
 Check 'Nothing is left on this PC' (-not $left) ($left -join ', ')

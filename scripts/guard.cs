@@ -119,6 +119,51 @@ public static class Guard {
   }
 }
 
+// What moves the mouse and presses, replaced by an invented one in the tests.
+public interface IHand {
+  void Move(int x, int y);
+  // A virtual key code; 1 and 2 are the left and right buttons.
+  void Press(int what, bool down);
+}
+
+public sealed class RealHand : IHand {
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+  public void Move(int x, int y) {
+    SetCursorPos(x, y);
+    // A real move as well: windows follow it, and Windows dates it.
+    int l = GetSystemMetrics(76), t = GetSystemMetrics(77), w = GetSystemMetrics(78), h = GetSystemMetrics(79);
+    mouse_event(0xC001, (int)(((x - l) * 65536L + 32768) / w), (int)(((y - t) * 65536L + 32768) / h), 0, UIntPtr.Zero);
+  }
+  public void Press(int what, bool down) {
+    if (what == 1) mouse_event(down ? 2u : 4u, 0, 0, 0, UIntPtr.Zero);
+    else if (what == 2) mouse_event(down ? 8u : 16u, 0, 0, 0, UIntPtr.Zero);
+    else keybd_event((byte)what, 0, down ? 0u : 2u, UIntPtr.Zero);
+  }
+}
+
+// Everything a validation holds down. A stop releases it, on whichever thread.
+public static class Hand {
+  public static IHand One = new RealHand();
+  static readonly List<int> held = new List<int>();
+
+  public static void Down(int what) {
+    // Noted first: released even if the press only half succeeds.
+    lock (held) { held.Add(what); One.Press(what, true); }
+  }
+  public static void Up(int what) {
+    // Already released by a stop: not a second time.
+    lock (held) { if (held.Remove(what)) One.Press(what, false); }
+  }
+  public static void Release() {
+    lock (held) {
+      for (int i = held.Count - 1; i >= 0; i--) { int what = held[i]; held.RemoveAt(i); One.Press(what, false); }
+    }
+  }
+}
+
 // The processes a validation started, and the window that was in front before.
 // They belong to a Windows job: Windows closes them all if this script dies.
 public static class Own {
@@ -144,14 +189,12 @@ public static class Own {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
-  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, UIntPtr extra);
 
   static IntPtr job;
   static IntPtr front;
   // A setup without a window is left to finish: cut in the middle, it would
   // leave more behind than what it installs.
   public static volatile bool Installing;
-  public static volatile bool Pressed;
 
   public static void Begin() {
     front = GetForegroundWindow();
@@ -186,7 +229,7 @@ public static class Own {
 
   // Returns how many processes are left to finish.
   public static int Close() {
-    if (Pressed) { mouse_event(4, 0, 0, 0, UIntPtr.Zero); Pressed = false; }
+    Hand.Release();
     int spared = 0;
     // Twice: a process may have started another one meanwhile.
     for (int turn = 0; turn < 2; turn++) {

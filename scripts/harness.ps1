@@ -10,7 +10,8 @@ Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\guard.cs", "$
 $release = (Resolve-Path "$PSScriptRoot\..\target\release").Path
 $app = "$release\playprint-test.exe"
 $game = "$release\playprint-test-window.exe"
-$data = "$env:LOCALAPPDATA\fr.playprint.desktop.test"
+. "$PSScriptRoot\pass\place.ps1"
+$data = (Get-TestPlaces).Folders[1]
 # Invented stores, empty unless a script fills them: the real libraries of this
 # PC never enter a validation. Only the test identity reads this variable.
 $stores = $null
@@ -187,10 +188,10 @@ function Initialize-Test {
   New-Item -ItemType Directory -Force $Out | Out-Null
   $script:Out = (Resolve-Path $Out).Path
   $script:stores = "$($script:Out)\magasins"
-  if (Test-Path -LiteralPath $script:stores) { Remove-Item -Recurse -Force -LiteralPath $script:stores }
+  if (Test-There $script:stores) { Remove-Tree $script:stores }
   New-Item -ItemType Directory $script:stores | Out-Null
   Remove-TestData
 }
 function Remove-TestData {
-  if (Test-Path -LiteralPath $data) { Remove-Item -Recurse -Force -LiteralPath $data }
+  if (Test-There $data) { Remove-Tree $data }
 }
