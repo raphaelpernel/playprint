@@ -2,8 +2,13 @@ import type { Update } from "../api";
 import { madeAt } from "../settings/dataText";
 
 const NBSP = "\u00a0";
-/** Of the notes, beside the buttons. Réglages shows them all. */
+/** Of the notes, beside the buttons, each on one line. Réglages shows them all. */
 export const FIRST_NOTES = 2;
+/** What is sure to fit on that line in the smallest window. */
+const SHORT_NOTE = 55;
+
+export const hasMoreNotes = (notes: string[]) =>
+  notes.length > FIRST_NOTES || notes.some((note) => note.length > SHORT_NOTE);
 
 type Phase = Update["phase"];
 

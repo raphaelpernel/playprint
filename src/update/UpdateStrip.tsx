@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   cancelUpdate,
   dismissUpdate,
@@ -9,9 +9,10 @@ import {
   type Update,
 } from "../api";
 import { Icon, type IconName } from "../icons";
+import { useKeptFocus } from "../ui/useKeptFocus";
 import { Notes, Progress } from "./Progress";
 import { rereadUpdate, useUpdate } from "./updates";
-import { FIRST_NOTES, phaseText, stripOf, type Strip } from "./updateText";
+import { FIRST_NOTES, hasMoreNotes, phaseText, stripOf, type Strip } from "./updateText";
 
 /** Quiet, under the screens: it covers nothing and moves nothing already read. */
 export function UpdateStrip(props: {
@@ -25,20 +26,9 @@ export function UpdateStrip(props: {
   const update = useUpdate();
   const strip = stripOf(update, props);
   const [failure, setFailure] = useState("");
-  const region = useRef<HTMLElement>(null);
-
-  /** The button that was pressed may be gone: the focus stays close to it. */
-  const pressed = useRef(false);
-  useEffect(() => {
-    if (!pressed.current || document.activeElement !== document.body) return;
-    pressed.current = false;
-    (region.current ?? document.querySelector<HTMLElement>(".content"))?.focus({
-      preventScroll: true,
-    });
-  }, [update, strip]);
+  useKeptFocus(".update-strip", ".update-strip", ".content");
 
   const act = (action: () => Promise<unknown>) => () => {
-    pressed.current = true;
     setFailure("");
     action().catch((reason: unknown) => setFailure(String(reason)));
   };
@@ -50,7 +40,6 @@ export function UpdateStrip(props: {
       </p>
       {update && strip && (
         <section
-          ref={region}
           className="update-strip"
           aria-label="Mise à jour de Playprint"
           tabIndex={-1}
@@ -197,7 +186,7 @@ function Content(props: {
           {!failure && !update.cancelled && (
             <>
               <Notes notes={notes.slice(0, FIRST_NOTES)} />
-              {notes.length > FIRST_NOTES && (
+              {hasMoreNotes(notes) && (
                 <button type="button" className="link" onClick={props.onDetails}>
                   Voir toutes les nouveautés
                 </button>

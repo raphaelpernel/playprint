@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import {
   cancelUpdate,
   checkUpdate,
@@ -8,6 +7,7 @@ import {
 } from "../api";
 import { Setting, SwitchSetting } from "../ui/Setting";
 import { useChoice } from "../ui/useChoice";
+import { useKeptFocus } from "../ui/useKeptFocus";
 import { Notes, Progress } from "../update/Progress";
 import { rereadUpdate, useUpdate } from "../update/updates";
 import { checkedText, phaseText } from "../update/updateText";
@@ -17,18 +17,8 @@ import { Part } from "./Part";
 export function Updates({ version }: { version: string }) {
   const update = useUpdate();
   const automatic = useChoice(update?.automatic ?? false, setUpdateCheck, rereadUpdate);
-
-  /** "Mettre à jour" becomes "Annuler", which goes in its turn. */
-  const pressed = useRef(false);
-  useEffect(() => {
-    if (!pressed.current || document.activeElement !== document.body) return;
-    pressed.current = false;
-    document.getElementById("part-updates")?.focus({ preventScroll: true });
-  }, [update]);
-  const act = (action: () => Promise<unknown>) => () => {
-    pressed.current = true;
-    void action();
-  };
+  // "Mettre à jour" becomes "Annuler", which goes in its turn.
+  useKeptFocus("[aria-labelledby=part-updates]", "#part-updates");
 
   if (!update) return null;
   const { phase, offer, checking } = update;
@@ -73,13 +63,16 @@ export function Updates({ version }: { version: string }) {
           )}
         </p>
       </Setting>
+      <p className="sr-only" role="status">
+        {offer && !checking && phaseText(update)}
+      </p>
       {offer && (
         <Setting
           title={<span id="update-title">{phaseText({ ...update, checking: false })}</span>}
           error={failure}
           control={
             phase.kind === "downloading" ? (
-              <button type="button" id="update-cancel" className="button" onClick={act(cancelUpdate)}>
+              <button type="button" id="update-cancel" className="button" onClick={() => void cancelUpdate()}>
                 Annuler
               </button>
             ) : (
@@ -88,7 +81,9 @@ export function Updates({ version }: { version: string }) {
                   type="button"
                   id="update-now"
                   className="button primary"
-                  onClick={act(phase.kind === "ready" ? installUpdate : downloadUpdate)}
+                  onClick={() =>
+                    void (phase.kind === "ready" ? installUpdate() : downloadUpdate())
+                  }
                 >
                   {phase.kind === "ready" ? "Installer" : "Mettre à jour"}
                 </button>

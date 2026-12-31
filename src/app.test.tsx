@@ -606,6 +606,12 @@ test("the download is followed, stopped, and keeps the focus close", async () =>
   expect(need("progress").getAttribute("aria-valuetext")).toBe("25\u00a0%");
   expect(document.activeElement).toBe(strip());
 
+  // The end of the download takes "Annuler" away, without any click.
+  need("#update-cancel").focus();
+  await updateTo({ phase: { kind: "installing" } });
+  expect(document.activeElement).toBe(strip());
+  await updateTo({ phase: { kind: "downloading", received: 1, total: 4 } });
+
   await click("#update-cancel");
   await updateTo({ phase: { kind: "available" }, cancelled: true });
   expect(strip()?.textContent).toContain("Téléchargement annulé");
@@ -642,6 +648,8 @@ test("Réglages has the choice, the check and all the notes", async () => {
   expect(privacy()).toContain("Une fois par jour");
 
   await click("#check-update");
+  const heard = [...document.querySelectorAll("[role=status]")].map((one) => one.textContent);
+  expect(heard).toContain("Playprint 9.1.0 est disponible");
   await click("#update-check");
   await updateTo({ automatic: false });
   expect(privacy()).not.toContain("Une fois par jour");

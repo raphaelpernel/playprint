@@ -8,9 +8,11 @@ export function whatLeaves(download: boolean, updates: boolean): string[] {
     download
       ? "Quand l’image d’un jeu manque, Playprint la demande à Steam, avec le numéro Steam ou le titre de ce jeu et rien d’autre. Seulement pour un jeu que tu as gardé au premier lancement, ajouté, précisé ou déjà joué, et seulement quand cette fenêtre est affichée."
       : "Les images des jeux viennent seulement de ce PC.",
-    updates
-      ? "Une fois par jour, Playprint demande à GitHub si une nouvelle version existe. Cette demande ne contient rien sur toi ni sur tes jeux."
-      : "Playprint ne demande à GitHub si une nouvelle version existe que si tu cliques sur « Vérifier maintenant ».",
+    `${
+      updates
+        ? "Une fois par jour, Playprint demande à GitHub si une nouvelle version existe."
+        : "Playprint ne demande à GitHub si une nouvelle version existe que si tu cliques sur « Vérifier maintenant »."
+    } Il ne la télécharge que si tu cliques sur « Mettre à jour ». Ces demandes ne contiennent rien sur toi ni sur tes jeux.`,
     `Rien d’autre ne quitte ce PC. Comme tout site, ${download ? "Steam et GitHub voient" : "GitHub voit"} l’adresse Internet de ta connexion quand Playprint ${download ? "leur" : "lui"} demande quelque chose.`,
   ];
 }
