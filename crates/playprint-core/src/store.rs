@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Change, GameId};
@@ -83,6 +83,36 @@ const COVER_DOWNLOAD: &str = "cover_download";
 const FIRST_LAUNCH: &str = "first_launch";
 const TRACKING: &str = "tracking";
 const NICKNAME: &str = "nickname";
+const COVERS_FOLDER: &str = "covers_folder";
+
+/// What belongs to this PC rather than to the history: a restored backup never
+/// changes them. `COVERS_FOLDER` is written by the restore itself.
+const OF_THIS_PC: [&str; 4] = [TRACKING, FIRST_LAUNCH, PAUSED, COVERS_FOLDER];
+
+/// The version this Playprint writes.
+pub(crate) const VERSION: usize = MIGRATIONS.len();
+
+/// Every table, each one after those that point at it.
+const TABLES: [&str; 7] = [
+    "title_files",
+    "titles",
+    "rules",
+    "segments",
+    "sessions",
+    "preferences",
+    "games",
+];
+
+/// The folder of the pictures, until a restore brings another one.
+pub const FIRST_COVERS: &str = "covers";
+
+/// `covers`, or `covers-` and a number: never anything that leads elsewhere.
+pub fn is_covers_folder(name: &str) -> bool {
+    let numbered = |number: &str| {
+        (1..=9).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    name == FIRST_COVERS || name.strip_prefix("covers-").is_some_and(numbered)
+}
 
 /// Short, so that a locked database cannot delay the observations.
 const WRITE_PATIENCE: Duration = Duration::from_millis(250);
@@ -248,19 +278,89 @@ impl Store {
             transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
             transaction.commit()?;
         }
-        let first = if version == 0 {
-            MIGRATIONS.len()
-        } else {
-            version
-        };
-        for (index, migration) in MIGRATIONS.iter().enumerate().skip(first) {
-            let transaction = connection.transaction()?;
-            transaction.execute_batch(migration)?;
-            transaction.pragma_update(None, "user_version", index as i64 + 1)?;
-            transaction.commit()?;
+        if version > 0 {
+            migrate(&mut connection, version)?;
         }
         connection.execute("UPDATE sessions SET closed = 1 WHERE closed = 0", [])?;
         Ok(Self { connection })
+    }
+
+    /// Reads a database that was already checked and is not the player's own.
+    pub(crate) fn staged(path: &Path) -> Result<Self, StoreError> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Self { connection })
+    }
+
+    /// The folder of the pictures that go with these games.
+    pub fn covers_folder(&self) -> Result<String, StoreError> {
+        let saved = self.preference(COVERS_FOLDER)?;
+        Ok(saved
+            .filter(|name| is_covers_folder(name))
+            .unwrap_or_else(|| FIRST_COVERS.into()))
+    }
+
+    /// Puts everything `staged` holds in place of everything here, or changes
+    /// nothing: it is one transaction. Only what belongs to this PC stays.
+    /// `between` is called in the middle, for the tests to fail there.
+    pub(crate) fn replace_with(
+        &mut self,
+        staged: &Path,
+        covers: &str,
+        between: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        self.connection
+            .execute("ATTACH ?1 AS staged", [staged.to_string_lossy()])?;
+        let replaced = self.replace_rows(covers, between);
+        // Once written, nothing may say that it is not.
+        let _ = self.connection.execute("DETACH staged", []);
+        replaced
+    }
+
+    fn replace_rows(
+        &mut self,
+        covers: &str,
+        between: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        transaction.pragma_update(None, "defer_foreign_keys", true)?;
+        let mut kept = Vec::new();
+        for key in OF_THIS_PC {
+            let value: Option<String> = transaction
+                .query_row(
+                    "SELECT value FROM main.preferences WHERE key = ?1",
+                    [key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            kept.push((key, value));
+        }
+        for table in TABLES {
+            transaction.execute(&format!("DELETE FROM main.{table}"), [])?;
+        }
+        between()?;
+        for table in TABLES {
+            // Both were made by the same migrations: the columns are the same.
+            transaction.execute(
+                &format!("INSERT INTO main.{table} SELECT * FROM staged.{table}"),
+                [],
+            )?;
+        }
+        // So that the number of a deleted game or session is never given again.
+        transaction.execute("DELETE FROM main.sqlite_sequence", [])?;
+        transaction.execute(
+            "INSERT INTO main.sqlite_sequence SELECT * FROM staged.sqlite_sequence",
+            [],
+        )?;
+        for (key, value) in kept {
+            transaction.execute("DELETE FROM main.preferences WHERE key = ?1", [key])?;
+            if let Some(value) = value {
+                save_preference(&transaction, key, &value)?;
+            }
+        }
+        save_preference(&transaction, COVERS_FOLDER, covers)?;
+        between()?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn add_game(
@@ -640,43 +740,82 @@ impl Store {
 
     /// Every session, oldest first.
     pub fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
-        self.read_sessions(None)
+        Ok(read_sessions(&self.connection, None)?)
     }
 
     /// Those of one game, oldest first.
     pub fn sessions_of(&self, game: GameId) -> Result<Vec<SessionRecord>, StoreError> {
-        self.read_sessions(Some(game))
+        Ok(read_sessions(&self.connection, Some(game))?)
     }
+}
 
-    fn read_sessions(&self, game: Option<GameId>) -> Result<Vec<SessionRecord>, StoreError> {
-        let mut statement = self.connection.prepare_cached(
-            "SELECT s.id, s.game_id, s.closed, g.start_utc_ms, g.end_utc_ms, g.duration_ms
-             FROM sessions s JOIN segments g ON g.session_id = s.id
-             WHERE ?1 IS NULL OR s.game_id = ?1
-             ORDER BY s.id, g.id",
-        )?;
-        let mut rows = statement.query([game])?;
-        let mut sessions: Vec<SessionRecord> = Vec::new();
-        while let Some(row) = rows.next()? {
-            let id = row.get(0)?;
-            if sessions.last().is_none_or(|session| session.id != id) {
-                sessions.push(SessionRecord {
-                    id,
-                    game: row.get(1)?,
-                    closed: row.get(2)?,
-                    segments: Vec::new(),
-                });
-            }
-            if let Some(session) = sessions.last_mut() {
-                session.segments.push(Segment {
-                    start_utc_ms: row.get(3)?,
-                    end_utc_ms: row.get(4)?,
-                    duration_ms: row.get::<_, i64>(5)? as u64,
-                });
-            }
+/// Of a database of any version: these columns have always been there.
+pub(crate) fn read_sessions(
+    connection: &Connection,
+    game: Option<GameId>,
+) -> rusqlite::Result<Vec<SessionRecord>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT s.id, s.game_id, s.closed, g.start_utc_ms, g.end_utc_ms, g.duration_ms
+         FROM sessions s JOIN segments g ON g.session_id = s.id
+         WHERE ?1 IS NULL OR s.game_id = ?1
+         ORDER BY s.id, g.id",
+    )?;
+    let mut rows = statement.query([game])?;
+    let mut sessions: Vec<SessionRecord> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        if sessions.last().is_none_or(|session| session.id != id) {
+            sessions.push(SessionRecord {
+                id,
+                game: row.get(1)?,
+                closed: row.get(2)?,
+                segments: Vec::new(),
+            });
         }
-        Ok(sessions)
+        if let Some(session) = sessions.last_mut() {
+            session.segments.push(Segment {
+                start_utc_ms: row.get(3)?,
+                end_utc_ms: row.get(4)?,
+                duration_ms: row.get::<_, i64>(5)? as u64,
+            });
+        }
     }
+    Ok(sessions)
+}
+
+/// Brings a database from version `from` to the current one.
+pub(crate) fn migrate(connection: &mut Connection, from: usize) -> rusqlite::Result<()> {
+    for (index, migration) in MIGRATIONS.iter().enumerate().skip(from) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(migration)?;
+        transaction.pragma_update(None, "user_version", index as i64 + 1)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+/// Everything the schema of a database declares: kind, name, table and text.
+pub(crate) type Schema = Vec<[String; 4]>;
+
+pub(crate) fn schema(connection: &Connection) -> rusqlite::Result<Schema> {
+    connection
+        .prepare(
+            "SELECT type, name, tbl_name, coalesce(sql, '') FROM sqlite_schema
+             ORDER BY type, name",
+        )?
+        .query_map([], |row| {
+            Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+        })?
+        .collect()
+}
+
+/// What our own migrations make, up to `version`.
+pub(crate) fn schema_of(version: usize) -> rusqlite::Result<Schema> {
+    let connection = Connection::open_in_memory()?;
+    for migration in &MIGRATIONS[..version] {
+        connection.execute_batch(migration)?;
+    }
+    schema(&connection)
 }
 
 /// Copies the database as it is, next to it, before its schema changes. An
@@ -915,7 +1054,7 @@ fn add_rules(transaction: &Transaction, game: GameId, keys: &[String]) -> rusqli
     Ok(())
 }
 
-fn version(connection: &Connection) -> Result<usize, StoreError> {
+pub(crate) fn version(connection: &Connection) -> Result<usize, StoreError> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     usize::try_from(version).map_err(|_| StoreError::NewerDatabase)
 }
@@ -996,6 +1135,45 @@ mod tests {
         assert_eq!(sessions[0].duration_ms(), 60_000);
         assert_eq!(store.games().unwrap()[0].name, "A");
         assert_eq!(version(&store.connection).unwrap(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn a_restore_replaces_every_table() {
+        let schema = schema_of(VERSION).unwrap();
+        let mut tables: Vec<_> = schema
+            .iter()
+            .filter(|[kind, name, ..]| kind == "table" && name != "sqlite_sequence")
+            .map(|[_, name, ..]| name.as_str())
+            .collect();
+        let mut known = TABLES.to_vec();
+        tables.sort_unstable();
+        known.sort_unstable();
+        assert_eq!(tables, known, "add the new table to TABLES");
+    }
+
+    #[test]
+    fn the_folder_of_the_pictures_never_leads_elsewhere() {
+        for name in ["covers", "covers-1", "covers-123456789"] {
+            assert!(is_covers_folder(name), "{name}");
+        }
+        for name in [
+            "",
+            "covers-",
+            "covers-1234567890",
+            "covers-1/..",
+            r"covers\..",
+            "..",
+            r"\\pc\x",
+        ] {
+            assert!(!is_covers_folder(name), "{name}");
+        }
+        let folder = TempDir::new().unwrap();
+        let mut store = open(&folder);
+        assert_eq!(store.covers_folder().unwrap(), "covers");
+        store
+            .set_preference(COVERS_FOLDER, r"..\elsewhere")
+            .unwrap();
+        assert_eq!(store.covers_folder().unwrap(), "covers");
     }
 
     #[test]

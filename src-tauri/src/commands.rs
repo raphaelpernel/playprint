@@ -12,12 +12,14 @@ use playprint_core::sources::folder;
 use playprint_core::stats::{Period, PeriodStats};
 use playprint_core::store::{GamesChoice, Step, Theme};
 use playprint_core::tracker::Overview;
+use playprint_core::vault::Summary;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
 
 use crate::clipboard;
 use crate::covers::{self, Gallery, Row};
+use crate::data::{self, Data};
 use crate::detection;
 use crate::startup::{self, Startup};
 use crate::tracking::{self, Tracking};
@@ -365,6 +367,42 @@ pub fn set_cover_download(
         .map_err(|error| error.to_string())?;
     covers::permission_changed(&app);
     Ok(())
+}
+
+/// `path` was chosen in the window Windows opens to save a file.
+#[tauri::command(async)]
+pub fn save_data(app: AppHandle, path: String) -> Result<Summary, String> {
+    data::save(&app, Path::new(&path))
+}
+
+/// Checks a file and says what it holds. Nothing changes yet.
+#[tauri::command(async)]
+pub fn inspect_backup(app: AppHandle, path: String) -> Result<Summary, String> {
+    data::inspect(&app, Path::new(&path))
+}
+
+/// The player saw what the file holds, and does not want it.
+#[tauri::command(async)]
+pub fn cancel_restore(data: State<'_, Data>) {
+    data.forget();
+}
+
+/// Puts what `inspect_backup` checked in place of everything. Returns where the
+/// data it replaces was copied.
+#[tauri::command(async)]
+pub fn restore_data(app: AppHandle) -> Result<String, String> {
+    data::restore(&app)
+}
+
+#[tauri::command(async)]
+pub fn erase_data(app: AppHandle) -> Result<(), String> {
+    data::erase(&app)
+}
+
+/// Where the data replaced by the last restore is.
+#[tauri::command(async)]
+pub fn safety_copy(data: State<'_, Data>) -> Option<String> {
+    data.last_copy()
 }
 
 #[tauri::command(async)]

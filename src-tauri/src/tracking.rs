@@ -10,6 +10,7 @@ use playprint_core::engine::OBSERVE_EVERY_MS;
 use playprint_core::observe::SystemClock;
 use playprint_core::store::Store;
 use playprint_core::tracker::{Status, Tracker};
+use playprint_core::vault::{Held, Vault};
 use playprint_core::windows::WindowsObserver;
 use playprint_core::windows_events;
 use tauri::{AppHandle, Manager};
@@ -21,20 +22,33 @@ use crate::window;
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
 /// The tracker, or why the local data could not be opened.
-pub struct Tracking(Mutex<Result<Tracker, String>>);
+pub struct Tracking(Held);
+
+pub fn open_tracker(database: &Path) -> Result<Tracker, String> {
+    Store::open(database)
+        .and_then(|store| {
+            Tracker::new(
+                store,
+                Box::new(SystemClock::new()),
+                Box::new(WindowsObserver),
+            )
+        })
+        .map_err(|error| error.to_string())
+}
 
 impl Tracking {
-    pub fn open(database: &Path) -> Self {
-        let tracker = Store::open(database)
-            .and_then(|store| {
-                Tracker::new(
-                    store,
-                    Box::new(SystemClock::new()),
-                    Box::new(WindowsObserver),
-                )
-            })
-            .map_err(|error| error.to_string());
+    /// An erasure the player confirmed is finished before anything is opened.
+    pub fn open(vault: &Vault) -> Self {
+        let tracker = vault
+            .finish_erasing()
+            .map_err(|error| error.to_string())
+            .and_then(|()| open_tracker(&vault.database()));
         Self(Mutex::new(tracker))
+    }
+
+    /// For what replaces all the data at once.
+    pub fn held(&self) -> &Held {
+        &self.0
     }
 
     pub fn with<T>(&self, action: impl FnOnce(&mut Tracker) -> T) -> Result<T, String> {

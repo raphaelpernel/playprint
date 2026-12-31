@@ -17,6 +17,7 @@ pub mod sources;
 pub mod stats;
 pub mod store;
 pub mod tracker;
+pub mod vault;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]

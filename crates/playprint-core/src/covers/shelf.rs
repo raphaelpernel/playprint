@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use image::ImageReader;
 use serde::{Deserialize, Serialize};
@@ -91,11 +92,25 @@ pub(super) struct Found {
     pub app: u32,
 }
 
-pub(super) struct Shelf(pub PathBuf);
+pub(super) struct Shelf(RwLock<PathBuf>);
 
 impl Shelf {
+    pub fn new(folder: PathBuf) -> Self {
+        Self(RwLock::new(folder))
+    }
+
+    /// Every picture is read and written there from now on.
+    pub fn move_to(&self, folder: PathBuf) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = folder;
+    }
+
+    pub fn root(&self) -> PathBuf {
+        let folder = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        folder.clone()
+    }
+
     fn folder(&self, game: GameId) -> PathBuf {
-        self.0.join(game.to_string())
+        self.root().join(game.to_string())
     }
 
     /// Fails when nothing could be kept for this game.
@@ -195,7 +210,7 @@ impl Shelf {
 
     /// Removes what Playprint wrote, and nothing else found there.
     pub fn delete_all(&self) -> io::Result<()> {
-        let games = match self.0.read_dir() {
+        let games = match self.root().read_dir() {
             Ok(games) => games,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),

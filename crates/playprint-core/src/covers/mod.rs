@@ -35,6 +35,8 @@ pub use online::{Failed, Reply, Transport};
 #[cfg(windows)]
 pub use winhttp::WinHttp;
 
+pub(crate) use picture::MAX_PLAYER_BYTES as MAX_PICTURE;
+
 use online::{Download, Search};
 use picture::{COVER_BOX, MAX_BYTES, MAX_PLAYER_BYTES, WIDE_BOX};
 use shelf::{Absent, Found, Kept, PLAYER, Retry, Shelf, State};
@@ -157,7 +159,7 @@ impl Covers {
     /// Everything is kept in `folder`, which the caller chooses.
     pub fn new(folder: PathBuf, caches: Caches, network: Box<dyn Transport>) -> Self {
         Self {
-            shelf: Shelf(folder),
+            shelf: Shelf::new(folder),
             caches,
             network,
             fetching: Mutex::new(()),
@@ -253,6 +255,25 @@ impl Covers {
         self.shelf.delete_all()
     }
 
+    /// The pictures of other data are in another folder. Cancel the fetches
+    /// first: this waits for the one that is running.
+    pub fn use_folder(&self, folder: PathBuf) {
+        let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writes = self.writing();
+        self.unsaved().clear();
+        self.shelf.move_to(folder);
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.shelf.root()
+    }
+
+    /// The player's own image, if it is whole.
+    pub(crate) fn player_picture(&self, game: GameId) -> Option<Vec<u8>> {
+        let _one = self.writing();
+        self.shelf.bytes(game, PLAYER).map(|(bytes, _)| bytes)
+    }
+
     fn writing(&self) -> MutexGuard<'_, ()> {
         self.writing.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -304,6 +325,28 @@ impl PlayerImage {
             .map(Self)
             .ok_or(Missing::Refused)
     }
+}
+
+impl PlayerImage {
+    /// From a backup, which can hold anything: checked and written again.
+    pub(crate) fn from_backup(bytes: &[u8]) -> Option<Self> {
+        picture::clean(bytes, MAX_PLAYER_BYTES, COVER_BOX).map(Self)
+    }
+
+    /// Kept in a covers folder that is not used yet, and really on the disk.
+    pub(crate) fn keep_in(&self, folder: &Path, game: GameId) -> io::Result<()> {
+        let shelf = Shelf::new(folder.to_path_buf());
+        let kept = shelf.keep(game, PLAYER, &self.0, Origin::Player)?;
+        File::options().write(true).open(kept.path)?.sync_all()
+    }
+}
+
+/// Deletes a covers folder that is no longer used, or only what is ours in it.
+pub(crate) fn delete_folder(folder: PathBuf) -> io::Result<()> {
+    Shelf::new(folder.clone()).delete_all()?;
+    // Stays if something else is in it.
+    let _ = std::fs::remove_dir(folder);
+    Ok(())
 }
 
 fn steam_app(game: &Game) -> Option<u32> {

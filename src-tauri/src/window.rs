@@ -221,6 +221,14 @@ pub fn tell_covers(app: &AppHandle) {
     let _ = app.emit(COVERS_CHANGED, ());
 }
 
+/// WebView2 may keep pictures it has shown. Best effort: they are not listed
+/// anywhere, and Playprint does not read them back.
+pub fn forget_page(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.clear_all_browsing_data();
+    }
+}
+
 pub fn product_name(app: &AppHandle) -> &str {
     app.config().product_name.as_deref().unwrap_or("Playprint")
 }

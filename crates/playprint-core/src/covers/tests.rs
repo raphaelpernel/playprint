@@ -519,7 +519,7 @@ fn what_exists_is_replaced_each_time() {
     let seen = pc.covers(&online()).kept(1);
     assert_eq!(size(&seen.cover), Some((32, 40, Origin::Player)));
 
-    let shelf = Shelf(pc.folder());
+    let shelf = Shelf::new(pc.folder());
     for app in [1, 2] {
         let found = Some(Found {
             title: "lune".into(),
@@ -531,7 +531,7 @@ fn what_exists_is_replaced_each_time() {
         };
         shelf.save_state(1, &state).unwrap();
     }
-    let read = Shelf(pc.folder()).state(1);
+    let read = Shelf::new(pc.folder()).state(1);
     assert_eq!(read.found.map(|found| found.app), Some(2));
     assert_eq!(files_of(&pc, 1), ["player.jpg", "state.json"]);
 }

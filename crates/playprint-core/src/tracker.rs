@@ -1,7 +1,8 @@
 //! Joins observation, engine and store. Runs without any window.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{NaiveDate, TimeZone};
 use serde::Serialize;
@@ -211,6 +212,16 @@ pub struct Tracker {
     /// Ticks have kept their rhythm since then.
     steady_since: Option<Moment>,
     stopped: bool,
+    /// Nothing is looked at while the data is being replaced.
+    held: bool,
+    /// Changes when the data is no longer the same.
+    generation: u64,
+}
+
+/// Never the same twice while the app runs.
+fn next_generation() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Tracker {
@@ -245,6 +256,8 @@ impl Tracker {
             beat: None,
             steady_since: None,
             stopped: false,
+            held: false,
+            generation: next_generation(),
         };
         tracker.load_games()?;
         Ok(tracker)
@@ -252,7 +265,7 @@ impl Tracker {
 
     /// One observation. Call it every `engine::OBSERVE_EVERY_MS`.
     pub fn tick(&mut self) {
-        if self.stopped {
+        if self.stopped || self.held {
             return;
         }
         if !self.active {
@@ -292,6 +305,52 @@ impl Tracker {
             self.stopped = true;
             self.end_session();
         }
+    }
+
+    /// Ends the session and looks at nothing until `release`. Refused when the
+    /// session cannot be saved: it would be in no copy.
+    pub fn hold(&mut self) -> Result<(), String> {
+        self.end_session();
+        if let Some(error) = &self.save_error {
+            return Err(error.clone());
+        }
+        self.held = true;
+        Ok(())
+    }
+
+    /// The next observations count again, in a new session.
+    pub fn release(&mut self) {
+        self.held = false;
+    }
+
+    /// Everything comes from `staged`, or nothing changes. What it holds is
+    /// read before: once written, nothing can fail any more.
+    pub(crate) fn replace_with(
+        &mut self,
+        staged: &Path,
+        covers: &str,
+        between: &mut dyn FnMut() -> std::io::Result<()>,
+    ) -> Result<(), StoreError> {
+        let next = Store::staged(staged)?;
+        let (rules, names, nickname) = (rules_of(&next)?, names_of(&next)?, next.nickname()?);
+        drop(next);
+        self.store.replace_with(staged, covers, between)?;
+        (self.rules, self.names, self.nickname) = (rules, names, nickname);
+        self.engine = Engine::default();
+        self.sources.clear();
+        self.hints.clear();
+        (self.denied, self.denied_utc_ms) = (false, None);
+        self.generation = next_generation();
+        Ok(())
+    }
+
+    /// What was read about other data than this one must not be applied to it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn covers_folder(&self) -> Result<String, StoreError> {
+        self.store.covers_folder()
     }
 
     pub fn is_active(&self) -> bool {
@@ -468,6 +527,8 @@ impl Tracker {
             .into_iter()
             .find(|known| known.id == game)
             .and_then(|known| known.title)
+            // The folder of a title this PC does not have is only words.
+            .filter(|title| title.installed)
             .ok_or(StoreError::UnknownGame)?;
         let hint = self.hints.get(&(title.source.key(), title.id)).cloned();
         Ok((PathBuf::from(title.folder), hint))
@@ -751,19 +812,23 @@ impl Tracker {
     }
 
     fn load_games(&mut self) -> Result<(), StoreError> {
-        self.rules = Rules::build(&self.store.claims()?);
-        self.names = self
-            .store
-            .games()?
-            .into_iter()
-            .map(|game| (game.id, game.name))
-            .collect();
+        self.rules = rules_of(&self.store)?;
+        self.names = names_of(&self.store)?;
         Ok(())
     }
 
     fn name(&self, game: GameId) -> String {
         self.names.get(&game).cloned().unwrap_or_default()
     }
+}
+
+fn rules_of(store: &Store) -> Result<Rules, StoreError> {
+    Ok(Rules::build(&store.claims()?))
+}
+
+fn names_of(store: &Store) -> Result<HashMap<GameId, String>, StoreError> {
+    let games = store.games()?.into_iter();
+    Ok(games.map(|game| (game.id, game.name)).collect())
 }
 
 /// What one source has, once the rules were applied and its folders resolved.
@@ -860,7 +925,7 @@ fn checked_name(name: &str) -> Result<&str, GameError> {
     Ok(name)
 }
 
-fn checked_nickname(name: &str) -> Result<Option<String>, GameError> {
+pub(crate) fn checked_nickname(name: &str) -> Result<Option<String>, GameError> {
     let shown: String = name.chars().filter(|c| !c.is_control()).collect();
     // Direction marks and joiners alone draw nothing.
     let is_blank = |c: char| {
@@ -1046,6 +1111,36 @@ mod tests {
             Box::new(computer.clone()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn nothing_is_looked_at_while_the_tracking_is_held() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.hold().unwrap();
+        assert_eq!(bench.sessions(), (vec![60], false));
+        let looks = bench.computer.0.lock().unwrap().looks;
+        bench.show(Some(&game), 600);
+        assert_eq!(bench.computer.0.lock().unwrap().looks, looks);
+        assert_eq!(bench.total(), 60);
+        // Nothing of what was not seen is added after.
+        bench.tracker.release();
+        bench.show(Some(&game), 30);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 30], false));
+    }
+
+    #[test]
+    fn a_session_that_cannot_be_saved_refuses_the_hold() {
+        let (mut bench, game) = Bench::playing();
+        let database = bench.folder.path().join("db").join("playprint.db");
+        let lock = rusqlite::Connection::open(database).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(bench.tracker.hold().is_err());
+        lock.execute_batch("ROLLBACK").unwrap();
+        // The tracking goes on, and the end of the session is not lost.
+        bench.show(Some(&game), 30);
+        bench.tracker.stop();
+        assert_eq!(bench.sessions(), (vec![60, 30], false));
     }
 
     #[test]

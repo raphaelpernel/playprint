@@ -19,6 +19,7 @@ use playprint_core::covers::{
 };
 use playprint_core::engine::GameId;
 use playprint_core::tracker::CoverGame;
+use playprint_core::vault::VaultError;
 use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
@@ -169,14 +170,7 @@ pub fn stop(app: &AppHandle) {
 /// behind a game, and a request then would be for nothing.
 fn work(app: &AppHandle, wakes: &Receiver<()>) {
     let gallery = app.state::<Gallery>();
-    if let Some(questions) = questions(app) {
-        // First what is already there, all at once.
-        for question in questions {
-            let id = question.game.id;
-            gallery.show(id, &gallery.engine.kept(id));
-        }
-        window::tell_covers(app);
-    }
+    show_kept(app);
     loop {
         gallery.look(
             || window::is_seen(app),
@@ -197,6 +191,18 @@ fn work(app: &AppHandle, wakes: &Receiver<()>) {
             return;
         }
         gallery.asked().retain(|_, (_, later)| !*later);
+    }
+}
+
+/// What is already there, all at once, before looking for the rest.
+pub fn show_kept(app: &AppHandle) {
+    let gallery = app.state::<Gallery>();
+    if let Some(questions) = questions(app) {
+        for question in questions {
+            let id = question.game.id;
+            gallery.show(id, &gallery.engine.kept(id));
+        }
+        window::tell_covers(app);
     }
 }
 
@@ -249,6 +255,13 @@ impl Gallery {
         {
             let new = {
                 let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+                if cancel.is_cancelled() {
+                    // While waiting, the data may have been replaced: the same
+                    // number would be another game.
+                    self.asked().retain(|_, (_, later)| !*later);
+                    (cancel, list) = read();
+                    continue;
+                }
                 let art = self.fetch(&question, &cancel);
                 let later = matches!(
                     art.missing,
@@ -274,6 +287,27 @@ impl Gallery {
         }
     }
 
+    /// Runs `change`, which replaces all the data and says where its pictures
+    /// are. No question about the earlier games is answered after it.
+    pub fn replace(
+        &self,
+        change: impl FnOnce() -> Result<PathBuf, VaultError>,
+    ) -> Result<(), VaultError> {
+        self.halt();
+        let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        self.engine.use_folder(change()?);
+        // The data is written: whoever reads the questions now reads the new
+        // ones, and whoever read them before is stopped.
+        self.halt();
+        self.asked().clear();
+        self.known().clear();
+        Ok(())
+    }
+
+    pub fn engine(&self) -> &Covers {
+        &self.engine
+    }
+
     /// Deletes every picture, the player's own included. The rows then say what
     /// is really left, even if some file could not be deleted.
     pub fn delete_all(&self) -> Result<(), String> {
@@ -297,10 +331,14 @@ impl Gallery {
     /// The drive is only asked outside of everything, and not for ever.
     pub fn set(&self, checks: &Checks, game: GameId, original: &Path) -> Result<(), String> {
         let original = original.to_path_buf();
+        let folder = self.engine.folder();
         let read = checks.within(PATIENCE, move || PlayerImage::read(&original));
         let image = read
             .ok_or("Le disque de cette image ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.")?
             .map_err(|_| "Cette image ne peut pas être utilisée. Choisis un fichier JPG, PNG ou WebP entier, de 20 Mo au maximum.")?;
+        if self.engine.folder() != folder {
+            return Err("Tes données viennent de changer. Choisis à nouveau l'image.".into());
+        }
         self.engine
             .keep_player_image(game, &image)
             .map_err(|_| "L'image n'a pas pu être enregistrée dans le dossier de Playprint.")?;
@@ -618,6 +656,56 @@ mod tests {
             (gallery.rows().len(), asked.lock().unwrap().len()),
             (5, after)
         );
+    }
+
+    #[test]
+    fn replacing_the_data_forgets_every_question_about_the_earlier_games() {
+        let folder = tempfile::tempdir().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (waiting, started) = mpsc::sync_channel(1);
+        let network = Slow {
+            asked: asked.clone(),
+            waiting,
+        };
+        let gallery = with_network(folder.path(), network);
+        // The same numbers, other games: only the new ones have a Steam number
+        // above 100.
+        let replaced = AtomicBool::new(false);
+        let questions = || {
+            let more = if replaced.load(Ordering::SeqCst) {
+                100
+            } else {
+                0
+            };
+            let games = (1..=3).map(|id| {
+                let mut one = question(id, "Jeu", true);
+                one.game.source = Some((SourceId::Steam, (id + more).to_string()));
+                one
+            });
+            Some(games.collect())
+        };
+        let next = folder.path().join("covers-1");
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| gallery.look(|| true, questions, || false, || ()));
+            started.recv().unwrap();
+            gallery
+                .replace(|| {
+                    replaced.store(true, Ordering::SeqCst);
+                    Ok(next.clone())
+                })
+                .unwrap();
+            worker.join().unwrap();
+        });
+        let asked = asked.lock().unwrap();
+        // The first one was already on its way when the data changed.
+        assert!(asked.len() > 1 && asked[0].contains("/apps/1/"));
+        assert!(asked[1..].iter().all(|url| url.contains("/apps/10")));
+        assert_eq!(gallery.rows().len(), 3);
+        assert_eq!(next.read_dir().unwrap().count(), 3);
+        for game in 1..=3 {
+            let before = folder.path().join("covers").join(game.to_string());
+            assert!(!before.join("cover.jpg").exists());
+        }
     }
 
     #[test]
