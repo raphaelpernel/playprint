@@ -51,7 +51,12 @@ function Hold([IntPtr]$target, [double]$seconds) {
 function Invoke-Page([string]$expression) {
   [Guard]::Check()
   $answer = & node "$PSScriptRoot\page.mjs" $Port eval ($expression -replace '"', '\"')
-  if ($LASTEXITCODE) { throw "Page: $expression" }
+  if ($LASTEXITCODE -eq 3) {
+    # Whether Windows still gets an answer from the window tells a stuck app from a stuck page.
+    $alive = @(Get-Process playprint-test -ErrorAction SilentlyContinue | ForEach-Object { "window answers: $($_.Responding), threads: $($_.Threads.Count), processor: $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" })
+    throw "Page: $expression [$answer] [$($alive -join ' / ')]"
+  }
+  if ($LASTEXITCODE) { throw "Page: $expression [$answer]" }
   $answer | ConvertFrom-Json
 }
 function Get-Overview { Invoke-Page "window.__TAURI_INTERNALS__.invoke('overview')" }

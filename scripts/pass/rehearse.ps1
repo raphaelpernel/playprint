@@ -58,6 +58,11 @@ try {
   foreach ($what in '.window-bar .drag', '.window-bar .close', '.window-bar button:nth-of-type(2)') {
     Check "The window bar has $what" (Invoke-Page "document.querySelector('$what') !== null")
   }
+
+  # A command of the app that never ends: said at once, with what still answers.
+  $env:PLAYPRINT_PAGE_PATIENCE_MS = '500'
+  $said = try { Invoke-Page 'new Promise(() => {})' } catch { "$_" } finally { $env:PLAYPRINT_PAGE_PATIENCE_MS = $null }
+  Check 'A page that never answers is reported' ($said -match 'port: 200, page: complete visible') $said
 } finally {
   [void][Own]::Close()
   Start-Sleep -Milliseconds 500
