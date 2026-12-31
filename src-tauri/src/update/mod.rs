@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Waker};
 use std::time::{Duration, Instant};
 
+use playprint_core::store::Installing;
 use serde::Serialize;
 
 #[cfg(test)]
@@ -55,6 +56,8 @@ pub enum Problem {
     NoSource,
     /// The setup ended before it changed anything, or was never ready.
     Stopped,
+    /// The setup was refused, and Windows could not end it.
+    Lingers,
     /// The setup says that this folder is another program's.
     Elsewhere,
     Game(String),
@@ -83,6 +86,9 @@ impl fmt::Display for Problem {
             Self::NoSource => "Cette version de développement ne se met pas à jour.",
             Self::Stopped => {
                 "L'installation s'est arrêtée avant de commencer. Rien n'a changé, réessaie dans un instant."
+            }
+            Self::Lingers => {
+                "L'installateur n'a pas pu être arrêté. Rien n'a changé : ferme-le avant de réessayer."
             }
             Self::Elsewhere => {
                 "Le dossier de Playprint contient aussi un autre programme. La mise à jour n'a rien changé."
@@ -145,13 +151,28 @@ pub trait Release: Send + Sync {
     /// Whether this file, kept since its download, is the one of this version.
     fn is_of(&self, setup: &[u8]) -> bool;
     /// Verifies the setup again, starts it and waits until it is ready, which may
-    /// take a minute: nothing is held meanwhile. What is returned authorizes it and
-    /// ends this Playprint: it only comes back if the setup writes nothing. Dropped,
-    /// it ends the setup.
-    fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem>;
+    /// take a minute: nothing is held meanwhile.
+    fn prepare(&self, setup: &[u8]) -> Result<Box<dyn Setup + '_>, Problem>;
 }
 
-pub type Launch<'a> = Box<dyn FnMut() -> Problem + 'a>;
+/// A setup that is ready, and changes nothing before it is authorized.
+pub trait Setup {
+    /// Authorizes it and ends this Playprint: it only comes back if the setup
+    /// changes nothing. Nothing is observed since `held`: refused if that lasted.
+    fn authorize(&mut self, held: Instant) -> Problem;
+    /// Ends it, with all that it started.
+    fn end(&mut self) -> Result<(), Problem>;
+}
+
+#[cfg(test)]
+impl<F: FnMut() -> Problem> Setup for F {
+    fn authorize(&mut self, _: Instant) -> Problem {
+        self()
+    }
+    fn end(&mut self) -> Result<(), Problem> {
+        Ok(())
+    }
+}
 
 /// The rest of the app.
 pub trait Host: Send + Sync {
@@ -166,15 +187,10 @@ pub trait Host: Send + Sync {
     /// GitHub answered. False, and nothing is written, if `data` is no longer
     /// the player's.
     fn checked(&self, data: Option<u64>) -> bool;
-    /// Copies the data, looks at everything again, then calls `launch`. Refused if
+    /// Copies the data, looks at everything again, then authorizes `setup`. Refused if
     /// `data` is no longer the player's. Only comes back if this Playprint stays, with
     /// everything as it was.
-    fn replace(
-        &self,
-        data: Option<u64>,
-        version: &str,
-        launch: &mut dyn FnMut() -> Problem,
-    ) -> Problem;
+    fn replace(&self, data: Option<u64>, version: &str, setup: &mut dyn Setup) -> Problem;
     /// The page has something else to show.
     fn changed(&self);
 }
@@ -203,16 +219,14 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// `installing` is the version the setup was for.
-    fn of(installing: String, current: &str) -> Self {
-        if installing == current {
-            Self::Updated {
-                version: installing,
-            }
+    /// `has_failed` is what the setup says, once authorized. Without a word of it
+    /// and without the new version, the player never saw it begin.
+    pub fn of(installing: &Installing, current: &str, has_failed: bool) -> Option<Self> {
+        let version = installing.version.clone();
+        if version == current {
+            Some(Self::Updated { version })
         } else {
-            Self::NotInstalled {
-                version: installing,
-            }
+            has_failed.then_some(Self::NotInstalled { version })
         }
     }
 }
@@ -514,7 +528,10 @@ impl Updates {
         };
         let ready = self.no_game().and_then(|()| release.prepare(&setup));
         let problem = match ready {
-            Ok(mut launch) => self.host.replace(data, release.version(), &mut *launch),
+            Ok(mut ready) => {
+                let refused = self.host.replace(data, release.version(), &mut *ready);
+                ready.end().err().unwrap_or(refused)
+            }
             Err(problem) => problem,
         };
         self.change(|state| {

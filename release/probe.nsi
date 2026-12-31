@@ -1,5 +1,6 @@
 ; The steps of installer/hooks.nsh, run by Windows on invented folders: see
-; installer.test.mjs, and update/held/tests.rs for those shared with Playprint. It installs nothing and shows nothing.
+; installer.test.mjs, and update/held/tests.rs for those shared with Playprint.
+; It installs nothing and shows nothing.
 Unicode true
 SilentInstall silent
 RequestExecutionLevel user
@@ -14,6 +15,20 @@ InstallDir "$TEMP\playprint-probe"
 
 Var InstallerArgs
 Var UpdateMode
+
+; "/CHILD=": what the setup starts first, with all the handles that pass on. The
+; window of the real setup calls this function before anything else.
+Var Child
+Section "-Child"
+  Call RefuseFolderOfOthers
+  ${GetOptions} $InstallerArgs "/CHILD=" $Child
+  ${If} $Child != ""
+    nsExec::Exec '$Child'
+    Pop $Child
+    SetErrorLevel 42
+    Quit
+  ${EndIf}
+SectionEnd
 
 !insertmacro NSIS_HOOK_PREFINISHPAGE
 

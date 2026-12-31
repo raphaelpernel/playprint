@@ -254,6 +254,16 @@ pub struct Added {
     pub detected: bool,
 }
 
+/// What a setup is about to replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installing {
+    pub version: String,
+    /// The version there before.
+    pub from: String,
+    /// The name of the copy made for it.
+    pub copy: String,
+}
+
 pub struct Store {
     connection: Connection,
 }
@@ -652,10 +662,18 @@ impl Store {
         self.set_preference(UPDATE_CHECKED, &utc_ms.to_string())
     }
 
-    /// The version whose setup is about to replace this Playprint.
-    pub fn set_update_installing(&mut self, version: Option<&str>) -> Result<(), StoreError> {
-        match version {
-            Some(version) => self.set_preference(UPDATE_INSTALLING, version),
+    /// The setup that is about to replace this Playprint. Being there proves
+    /// nothing: it may not have been removed after a refusal.
+    pub fn set_update_installing(
+        &mut self,
+        installing: Option<&Installing>,
+    ) -> Result<(), StoreError> {
+        match installing {
+            Some(Installing {
+                version,
+                from,
+                copy,
+            }) => self.set_preference(UPDATE_INSTALLING, &format!("{version}\n{from}\n{copy}")),
             None => {
                 self.connection.execute(
                     "DELETE FROM preferences WHERE key = ?1",
@@ -666,8 +684,17 @@ impl Store {
         }
     }
 
-    pub fn update_installing(&self) -> Result<Option<String>, StoreError> {
-        self.preference(UPDATE_INSTALLING)
+    pub fn update_installing(&self) -> Result<Option<Installing>, StoreError> {
+        let saved = self.preference(UPDATE_INSTALLING)?;
+        Ok(saved.map(|saved| {
+            let mut lines = saved.lines().map(str::to_owned);
+            let mut next = || lines.next().unwrap_or_default();
+            Installing {
+                version: next(),
+                from: next(),
+                copy: next(),
+            }
+        }))
     }
 
     pub fn nickname(&self) -> Result<Option<String>, StoreError> {

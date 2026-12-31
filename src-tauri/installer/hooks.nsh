@@ -43,11 +43,13 @@ Var Replacing
 ;
 ; Until it is authorized, a refusal is a code, which Playprint says in its own words
 ; (github.rs), and the setup leaves no window. After, Playprint is gone: a failure
-; opens it again.
+; opens it again, and says so with NOT_INSTALLED: only then does Playprint speak of it
+; (src/update/shell.rs).
 Var WaitedBy
 Var Decision
 Var Ending
 Var IsAuthorized
+Var IsSealed
 Var Answer
 Var Program
 Var Needed
@@ -57,6 +59,7 @@ Var Room
 !define NOBODY_WAITS 5
 !define NO_PROGRAM 6
 !define NOT_CLOSED 7
+!define NOT_INSTALLED "--not-installed"
 ; Playprint copies the player's data meanwhile, which may take long. If it dies, its
 ; end is seen at once.
 !ifndef AUTHORIZATION_MS
@@ -76,10 +79,25 @@ Var IsOfOthers
 Var Uninstaller
 !define MUI_CUSTOMFUNCTION_GUIINIT RefuseFolderOfOthers
 
+; What Playprint gave is for this setup alone, not for a program that it starts.
+!macro SEAL HANDLE
+  System::Call 'kernel32::SetHandleInformation(p ${HANDLE}, i 1, i 0) i .s'
+  Pop $Answer
+  ${If} $Answer = 0
+    StrCpy $IsSealed 0
+  ${EndIf}
+!macroend
+
 !macro REFUSE_FOLDER_OF_OTHERS
   ${GetOptions} $InstallerArgs "/WAITED=" $WaitedBy
   ${GetOptions} $InstallerArgs "/DECISION=" $Decision
   ${GetOptions} $InstallerArgs "/ENDING=" $Ending
+  ${If} $WaitedBy != ""
+    StrCpy $IsSealed 1
+    !insertmacro SEAL $WaitedBy
+    !insertmacro SEAL $Decision
+    !insertmacro SEAL $Ending
+  ${EndIf}
   StrCpy $IsOfOthers 0
   ${If} ${FileExists} "$INSTDIR\${OTHER_PROGRAM}"
     StrCpy $IsOfOthers 1
@@ -119,8 +137,13 @@ Var Uninstaller
     !insertmacro REFUSE_FOLDER_OF_OTHERS
   FunctionEnd
 
+  ; Tauri's own sections come after: the first one that writes is not reached before
+  ; Playprint authorized this setup and ended.
   Section "-OwnFolder"
     !insertmacro REFUSE_FOLDER_OF_OTHERS
+    ${If} $WaitedBy != ""
+      !insertmacro ASK_PLAYPRINT
+    ${EndIf}
   SectionEnd
 
   Function .onInstFailed
@@ -140,7 +163,7 @@ Var Uninstaller
           Return
         ${EndIf}
       ${EndIf}
-      nsis_tauri_utils::RunAsUser "${PROGRAM}" ""
+      nsis_tauri_utils::RunAsUser "${PROGRAM}" "${NOT_INSTALLED}"
     ${EndIf}
   FunctionEnd
 !macroend
@@ -168,8 +191,11 @@ Var Uninstaller
       Quit
     ${EndIf}
   ${EndIf}
-  System::Call 'kernel32::SetEvent(p $WaitedBy) i .s'
-  Pop $Answer
+  StrCpy $Answer 0
+  ${If} $IsSealed = 1
+    System::Call 'kernel32::SetEvent(p $WaitedBy) i .s'
+    Pop $Answer
+  ${EndIf}
   ${If} $Answer = 0
     SetErrorLevel ${NOBODY_WAITS}
     Quit
@@ -188,8 +214,11 @@ Var Uninstaller
   StrCpy $IsAuthorized 1
   System::Call 'kernel32::WaitForSingleObject(p $Ending, i ${CLOSING_MS}) i .s'
   Pop $Answer
+  System::Call 'kernel32::CloseHandle(p $WaitedBy)'
+  System::Call 'kernel32::CloseHandle(p $Decision)'
+  System::Call 'kernel32::CloseHandle(p $Ending)'
   ${If} $Answer <> 0
-    nsis_tauri_utils::RunAsUser "${PROGRAM}" ""
+    nsis_tauri_utils::RunAsUser "${PROGRAM}" "${NOT_INSTALLED}"
     SetErrorLevel ${NOT_CLOSED}
     Quit
   ${EndIf}
@@ -198,9 +227,6 @@ Var Uninstaller
 !macro NSIS_HOOK_PREINSTALL
   ; "Ignore" would end on a program that is half the old one.
   AllowSkipFiles off
-  ${If} $WaitedBy != ""
-    !insertmacro ASK_PLAYPRINT
-  ${EndIf}
   ${If} $UpdateMode = 1
     ${If} ${FileExists} "${PROGRAM}"
       Delete "${PROGRAM}.old.part"
@@ -214,7 +240,7 @@ Var Uninstaller
         Delete "${PROGRAM}.old.part"
         ${If} $WaitedBy != ""
           ; Nothing was replaced: Playprint opens again without waiting for a click.
-          nsis_tauri_utils::RunAsUser "${PROGRAM}" ""
+          nsis_tauri_utils::RunAsUser "${PROGRAM}" "${NOT_INSTALLED}"
           SetErrorLevel ${NO_ROOM}
           Quit
         ${EndIf}

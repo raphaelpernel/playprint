@@ -43,6 +43,8 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# A database that refuses to write, for the tests.
+rusqlite = { version = "0.44", features = ["bundled"] }
 tauri = { version = "2", features = ["test"] }
 
 [target.'cfg(windows)'.dev-dependencies]

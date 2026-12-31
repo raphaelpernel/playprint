@@ -38,13 +38,18 @@ use windows::Win32::System::Threading::{
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetCurrentProcessId, GetExitCodeProcess, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOEXW, STARTUPINFOW,
+    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOEXW, STARTUPINFOW, SetEvent,
     TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 /// For what was ended by force to be gone.
 const END_PATIENCE: Duration = Duration::from_secs(10);
+/// How long nothing may have been observed when the setup is authorized.
+const HELD_LIMIT: Duration = Duration::from_secs(2);
+/// From the authorization to the end of this Playprint. Far less than CLOSING_MS in
+/// `installer/hooks.nsh`, after which the setup gives up.
+const END_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct Held {
     // Closed before its folder is deleted.
@@ -80,6 +85,8 @@ pub enum Stop {
     Ended(u32),
     /// It did not answer in time, or gave up.
     Silent,
+    /// Playprint itself was too slow.
+    Late,
 }
 
 impl Held {
@@ -132,8 +139,8 @@ impl Held {
         let (process, thread) = suspended(&self.path, &line, &given)?;
         // SAFETY: both handles are open.
         if let Err(error) = unsafe { AssignProcessToJobObject(handle(&job), handle(&process)) } {
-            // SAFETY: the same. It did not run yet.
-            let _ = unsafe { TerminateProcess(handle(&process), 1) };
+            // SAFETY: the same. It did not run yet, and never will.
+            unsafe { TerminateProcess(handle(&process), 1)? };
             return Err(error.into());
         }
         let running = Running {
@@ -166,22 +173,34 @@ impl Running {
         }
     }
 
-    /// The only point of decision: once this is `Ok`, this Playprint has to end,
-    /// and the setup goes on. Else the setup writes nothing, ever.
-    pub fn authorize(&mut self) -> Result<(), Stop> {
-        self.authorize_after(|| ())
-    }
-
-    /// `taken` is called right after the decision, for the tests.
-    fn authorize_after(&mut self, taken: impl FnOnce()) -> Result<(), Stop> {
+    /// The only point of decision: once this is `Ok`, this Playprint has to end at
+    /// once, and the setup goes on. Else the setup changes nothing.
+    ///
+    /// Nothing is observed since `held`: too long ago, a game may have been missed,
+    /// and nothing is authorized. `last` is done once the decision is taken. If this
+    /// Playprint wakes up too late after that, the setup may be about to give up or
+    /// may have done so: it stays open, and the caller ends the setup.
+    pub fn authorize(&mut self, held: Instant, last: impl FnOnce()) -> Result<(), Stop> {
+        if held.elapsed() > HELD_LIMIT {
+            return Err(Stop::Late);
+        }
+        // Before the decision: the setup waits for our end from there at least.
+        let since = Instant::now();
         let is_taken = take(&self.decision);
-        taken();
+        last();
         // Dead, it wrote nothing: it was still waiting for our end.
         if let Some(code) = self.ended() {
             return Err(Stop::Ended(code));
         }
         if !is_taken {
             return Err(Stop::Silent);
+        }
+        if since.elapsed() > END_LIMIT {
+            // Given back at once, for the player may close Playprint before `end`,
+            // which does it again and says if it fails.
+            // SAFETY: the event is open.
+            let _ = unsafe { SetEvent(handle(&self.decision)) };
+            return Err(Stop::Late);
         }
         self.is_authorized = true;
         Ok(())
@@ -200,42 +219,54 @@ impl Running {
         }
     }
 
-    /// Ends it and all that it started, in a bounded time.
-    fn end(&self) {
-        let limit = Instant::now() + END_PATIENCE;
+    /// Ends it and all that it started, in a bounded time, or says that Windows
+    /// could not.
+    pub fn end(&mut self) -> io::Result<()> {
+        // Given back if it was taken: a setup that would survive this must not go
+        // on once this Playprint is closed.
         // SAFETY: both handles are open.
-        unsafe {
-            let _ = TerminateJobObject(handle(&self.job), 1);
-            WaitForSingleObject(handle(&self.process), millis(END_PATIENCE));
-        }
-        while count_of(&self.job) > 0 && Instant::now() < limit {
+        let ended = unsafe {
+            SetEvent(handle(&self.decision)).and_then(|()| TerminateJobObject(handle(&self.job), 1))
+        };
+        let limit = Instant::now() + END_PATIENCE;
+        while count_of(&self.job)? > 0 {
+            if Instant::now() > limit {
+                ended?;
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             thread::sleep(Duration::from_millis(10));
         }
+        // Its file is only free once Windows is done with it.
+        // SAFETY: the process is open.
+        unsafe { WaitForSingleObject(handle(&self.process), millis(END_PATIENCE)) };
+        Ok(())
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if !self.is_authorized {
-            self.end();
+        if !self.is_authorized
+            && let Err(error) = self.end()
+        {
+            eprintln!("The setup could not be ended ({error})");
         }
     }
 }
 
 /// How many of its programs still run.
-fn count_of(job: &OwnedHandle) -> u32 {
+fn count_of(job: &OwnedHandle) -> io::Result<u32> {
     let mut all = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     // SAFETY: `all` is what this question fills, with its size.
-    let read = unsafe {
+    unsafe {
         QueryInformationJobObject(
             Some(handle(job)),
             JobObjectBasicAccountingInformation,
             (&raw mut all).cast(),
             size_of_val(&all) as u32,
             None,
-        )
-    };
-    read.map_or(0, |()| all.ActiveProcesses)
+        )?;
+    }
+    Ok(all.ActiveProcesses)
 }
 
 /// This Playprint, for the setup to see it end.
@@ -334,14 +365,19 @@ fn suspended(path: &Path, line: &str, given: &[HANDLE]) -> io::Result<(OwnedHand
                 &raw mut made,
             )
         });
-        // No other program that Playprint starts meanwhile needs them.
-        let _ = inherit(HANDLE_FLAGS(0));
+        // No other program that Playprint starts from now on may have them.
+        let kept = inherit(HANDLE_FLAGS(0));
         DeleteProcThreadAttributeList(list);
         started?;
-        Ok((
+        let made = (
             OwnedHandle::from_raw_handle(made.hProcess.0),
             OwnedHandle::from_raw_handle(made.hThread.0),
-        ))
+        );
+        if let Err(error) = kept {
+            TerminateProcess(handle(&made.0), 1)?;
+            return Err(error.into());
+        }
+        Ok(made)
     }
 }
 

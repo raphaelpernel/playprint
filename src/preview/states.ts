@@ -687,6 +687,11 @@ export const STATES: Record<string, State> = {
     phase: { kind: "ready" },
     failure: "Windows n'a pas lancé l'installation. Réessaie dans un instant.",
   }),
+  updateLingers: updateState("installateur encore là", {
+    ...available,
+    phase: { kind: "ready" },
+    failure: "L'installateur n'a pas pu être arrêté. Rien n'a changé : ferme-le avant de réessayer.",
+  }),
   updateStopped: updateState("installation arrêtée", {
     ...available,
     phase: { kind: "ready" },

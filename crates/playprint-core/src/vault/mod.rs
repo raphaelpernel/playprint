@@ -421,8 +421,9 @@ impl Vault {
         Ok(copy)
     }
 
-    /// Copies everything before another Playprint takes the place of this one.
-    /// The tracker must be held, so that the last session is in it.
+    /// Copies everything before another Playprint takes the place of this one. The
+    /// tracking goes on, as during a backup: what is counted meanwhile stays in the
+    /// live data, which an update does not replace.
     pub fn copy_before_update(
         &self,
         covers: &Covers,
@@ -435,6 +436,17 @@ impl Vault {
             .and_then(|()| self.write(covers, &copy, now_utc_ms))
             .map_err(no_copy)?;
         Ok(copy)
+    }
+
+    /// Removes the copy of this name, made before an update that did not take
+    /// place. Whether it is gone.
+    pub fn forget_copy(&self, name: &str) -> bool {
+        let Ok(all) = listed(&self.root.join(COPIES)) else {
+            return false;
+        };
+        let is_own = |copy: &&DirEntry| name.starts_with(BEFORE_UPDATE) && copy.file_name() == name;
+        let own = all.iter().find(is_own);
+        own.is_none_or(|copy| gone(fs::remove_file(copy.path())).is_ok())
     }
 
     /// Only once the new version has started: until then, each copy may be the

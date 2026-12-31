@@ -16,15 +16,15 @@ const between = (start, end) => {
     .filter((line) => line && !/^(;|AllowSkipFiles)/.test(line));
 };
 const steps = (name) =>
-  name.startsWith(".") ? between(`Function ${name}`, "FunctionEnd") : between(`!macro ${name}`, "!macroend");
+  name.startsWith("-") ? between(`Section "${name}"`, "SectionEnd") : name.startsWith(".") ? between(`Function ${name}`, "FunctionEnd") : between(`!macro ${name}`, "!macroend");
 
 /** `fails` says which steps do: "Rename playprint.exe.old". `by` is the Playprint
  *  that started the setup, `keys` what Windows says of each product, `free` the room
  *  on the disk in MB. The program weighs 20 MB. */
 function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = {}, free = 1000, only } = {}) {
-  const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables, signs: 0 };
+  const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables, signs: 0, sealed: [], closed: [] };
   const stack = [];
-  const names = { NO_ROOM: "3", NOT_OURS: "4", NOBODY_WAITS: "5", NO_PROGRAM: "6", NOT_CLOSED: "7", PRODUCTNAME: "Playprint" };
+  const names = { NO_ROOM: "3", NOT_OURS: "4", NOBODY_WAITS: "5", NO_PROGRAM: "6", NOT_CLOSED: "7", NOT_INSTALLED: "--not-installed", PRODUCTNAME: "Playprint" };
   Object.assign(names, { OTHER_PRODUCT: "Playprint Test", OTHER_PROGRAM: "playprint-test.exe" });
   const words = (line) =>
     [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(([, quoted, single, word]) =>
@@ -86,6 +86,7 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
           break;
         case "nsis_tauri_utils::RunAsUser":
           pc.ran.push(pc.disk[files[0]]);
+          expect(rest[1]).toBe("--not-installed");
           break;
         case "MessageBox":
           pc.said.push(files[1]);
@@ -111,7 +112,10 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
           break;
         }
         case "!insertmacro":
-          run(rest[0]);
+          if (rest[0] === "SEAL") {
+            pc.sealed.push(rest[1]);
+            if (by.keeps === rest[1]) variables.$IsSealed = "0";
+          } else run(rest[0]);
           break;
         case "ReadRegStr": {
           const of = rest[2].split("\\").pop();
@@ -125,6 +129,8 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
             stack.push(by.isGone ? "0" : "1");
           } else if (rest[0].includes("WaitForSingleObject(p $Ending")) {
             stack.push(by.stays ? "258" : "0");
+          } else if (rest[0].includes("CloseHandle")) {
+            pc.closed.push(rest[0].match(/\$\w+/)[0]);
           } else {
             expect(rest[0]).toContain("WaitForSingleObject(p $Decision, i 0)");
             // Given to whoever asks first.
@@ -156,7 +162,9 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
   }
   // As in Tauri's template: our section, the hook, the file, the other hook.
   try {
-    run("REFUSE_FOLDER_OF_OTHERS");
+    run("-OwnFolder");
+    // From here on, Tauri's sections write.
+    pc.signsBefore = pc.signs;
     if (run("NSIS_HOOK_PREINSTALL")) {
       pc.disk[PROGRAM] = fails.includes("File") ? "half" : "new";
       if (!fails.includes("File")) return run("NSIS_HOOK_POSTINSTALL"), pc;
@@ -212,6 +220,7 @@ const failed = (variables) => setup({ [PROGRAM]: "old" }, [], variables, { only:
 
 test("the setup writes nothing until Playprint authorizes it and ends", () => {
   const pc = update({ [PROGRAM]: "old", [OLD]: "older" }, [], yes);
+  expect([pc.signsBefore, pc.sealed.length, pc.closed]).toEqual([1, 3, pc.sealed]);
   expect([pc.signs, pc.diskThen, pc.code]).toEqual([1, { [PROGRAM]: "old", [OLD]: "older" }, undefined]);
   expect(pc.disk).toEqual({ [PROGRAM]: "new", [OLD]: "old" });
 });
@@ -221,6 +230,7 @@ test("without an authorization the setup touches nothing and opens nothing", () 
   for (const [name, code, signs, fails, by, more] of [
     ["not authorized", "5", 1, [], {}],
     ["nobody there", "5", 1, [], { isGone: true, authorizes: true }],
+    ["handles that pass on", "5", 0, [], { ...yes, keeps: "$Decision" }],
     ["unreadable program", "6", 0, [`FileOpen ${PROGRAM}`], yes],
     ["no room", "3", 0, [], yes, { free: 55 }],
   ]) {

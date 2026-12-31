@@ -2660,6 +2660,7 @@ dependencies = [
  "image",
  "playprint-core",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

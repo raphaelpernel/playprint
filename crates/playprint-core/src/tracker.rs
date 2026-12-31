@@ -17,7 +17,9 @@ use crate::report::{SessionRecord, local_day, report};
 use crate::rules::{Decision, Rules, decide};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
 use crate::stats::{Period, PeriodStats, period_stats};
-use crate::store::{Added, FoundTitle, Game, GamesChoice, Step, Store, StoreError, Theme};
+use crate::store::{
+    Added, FoundTitle, Game, GamesChoice, Installing, Step, Store, StoreError, Theme,
+};
 
 const RECENT_SESSIONS: usize = 10;
 const MAX_NAME_CHARS: usize = 80;
@@ -820,17 +822,15 @@ impl Tracker {
         self.store.set_update_checked(utc_ms)
     }
 
-    pub fn set_update_installing(&mut self, version: Option<&str>) -> Result<(), StoreError> {
-        self.store.set_update_installing(version)
+    pub fn set_update_installing(
+        &mut self,
+        installing: Option<&Installing>,
+    ) -> Result<(), StoreError> {
+        self.store.set_update_installing(installing)
     }
 
-    /// The version whose setup was started by an earlier run. Said once.
-    pub fn take_update_installing(&mut self) -> Result<Option<String>, StoreError> {
-        let version = self.store.update_installing()?;
-        if version.is_some() {
-            self.store.set_update_installing(None)?;
-        }
-        Ok(version)
+    pub fn update_installing(&self) -> Result<Option<Installing>, StoreError> {
+        self.store.update_installing()
     }
 
     /// The figures of one period, from the same calculation as `overview`.
@@ -2845,13 +2845,19 @@ mod tests {
     }
 
     #[test]
-    fn the_version_being_installed_is_said_once() {
+    fn the_setup_about_to_run_is_known_at_the_next_start() {
         let mut bench = Bench::new();
-        assert_eq!(bench.tracker.take_update_installing().unwrap(), None);
-        bench.tracker.set_update_installing(Some("9.9.0")).unwrap();
+        assert_eq!(bench.tracker.update_installing().unwrap(), None);
+        let installing = Installing {
+            version: "9.9.0".into(),
+            from: "9.8.0".into(),
+            copy: "Avant mise à jour 1.playprint".into(),
+        };
+        let set = bench.tracker.set_update_installing(Some(&installing));
+        set.unwrap();
         bench.tracker = start(&bench.folder, &bench.computer);
-        let installing = bench.tracker.take_update_installing().unwrap();
-        assert_eq!(installing.as_deref(), Some("9.9.0"));
-        assert_eq!(bench.tracker.take_update_installing().unwrap(), None);
+        assert_eq!(bench.tracker.update_installing().unwrap(), Some(installing));
+        bench.tracker.set_update_installing(None).unwrap();
+        assert_eq!(bench.tracker.update_installing().unwrap(), None);
     }
 }

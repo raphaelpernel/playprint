@@ -112,10 +112,13 @@ fn a_setup_that_is_never_ready_ends_with_all_that_it_started() {
     let patience = Duration::from_secs(1);
     assert_eq!(running.wait_until_ready(patience), Err(Stop::Silent));
     assert!(since.elapsed() >= patience);
-    assert!(count_of(&running.job) >= 2, "it started another program");
+    assert!(
+        count_of(&running.job).unwrap() >= 2,
+        "it started another program"
+    );
     let job = running.job.try_clone().unwrap();
     drop(running);
-    assert_eq!(count_of(&job), 0);
+    assert_eq!(count_of(&job).unwrap(), 0);
     assert!(since.elapsed() < LONG && !folder.exists());
 }
 
@@ -132,7 +135,7 @@ fn a_setup_ready_in_time_is_authorized_and_one_ready_late_is_not() {
     assert_eq!(early, Err(Stop::Silent));
     // The same one, with more patience.
     assert_eq!(running.wait_until_ready(LONG), Ok(()));
-    assert_eq!(running.authorize(), Ok(()));
+    assert_eq!(running.authorize(Instant::now(), || ()), Ok(()));
     // The decision is taken once.
     assert!(!take(&running.decision));
     running.is_authorized = false;
@@ -143,17 +146,17 @@ fn a_setup_that_died_is_never_authorized() {
     // Before it was ready, right after, and once it was seen ready.
     let mut before = shell(|_| "exit 3".into());
     assert_eq!(before.wait_until_ready(LONG), Err(Stop::Ended(3)));
-    assert_eq!(before.authorize(), Err(Stop::Ended(3)));
+    assert_eq!(before.authorize(Instant::now(), || ()), Err(Stop::Ended(3)));
 
     let mut after = shell(|signals| script(&format!("{};exit 9", set(signals.ready))));
     assert_eq!(wait_for_end(&after), 9);
     assert_eq!(after.wait_until_ready(LONG), Err(Stop::Ended(9)));
-    assert_eq!(after.authorize(), Err(Stop::Ended(9)));
+    assert_eq!(after.authorize(Instant::now(), || ()), Err(Stop::Ended(9)));
 
     let mut seen = shell(|signals| script(&format!("{};Start-Sleep 30", set(signals.ready))));
     assert_eq!(seen.wait_until_ready(LONG), Ok(()));
-    seen.end();
-    assert_eq!(seen.authorize(), Err(Stop::Ended(1)));
+    seen.end().unwrap();
+    assert_eq!(seen.authorize(Instant::now(), || ()), Err(Stop::Ended(1)));
 }
 
 #[test]
@@ -165,7 +168,7 @@ fn a_setup_that_dies_as_it_is_authorized_keeps_playprint_open() {
         running.process.try_clone().unwrap(),
     );
     // SAFETY: both handles are open.
-    let decided = running.authorize_after(|| unsafe {
+    let decided = running.authorize(Instant::now(), || unsafe {
         TerminateJobObject(handle(&job), 1).unwrap();
         WaitForSingleObject(handle(&process), millis(LONG));
     });
@@ -312,17 +315,60 @@ fn openings(place: &Path) -> u64 {
 }
 
 #[test]
+fn a_program_that_the_setup_starts_cannot_give_the_sign() {
+    let Some(probe) = Probe::new(20_000, 20_000) else {
+        return;
+    };
+    let playprint = Playprint::open();
+    let place = probe.folder.path().join("child");
+    fs::create_dir(&place).unwrap();
+    let held = Held::write("essai.exe", &probe.program).unwrap();
+    let tell = |signals: &Signals| {
+        let child = script(&set(signals.ready)).replace('"', "");
+        let own = arguments(signals);
+        format!("{own} /CHILD={child} /D={}", place.display())
+    };
+    let running = held.start(&playprint.handle(), tell).unwrap();
+    assert_eq!(wait_for_end(&running), 42);
+    // SAFETY: the event is open.
+    let sign = unsafe { WaitForSingleObject(handle(&running.ready), 0) };
+    assert_ne!(sign, WAIT_OBJECT_0);
+}
+
+/// Ready, and authorized with `last`. On a busy PC the setup may reach its own limit
+/// before this is even awake: that refusal is right, and another one is started.
+fn authorized(
+    probe: &Probe,
+    playprint: &Playprint,
+    name: &str,
+    last: impl Fn(&Path),
+) -> (Running, PathBuf) {
+    for number in 0..10 {
+        let (mut running, place) = probe.start(playprint, &format!("{name} {number}"));
+        let ready = running.wait_until_ready(LONG);
+        match ready.and_then(|()| running.authorize(Instant::now(), || last(&place))) {
+            Ok(()) => return (running, place),
+            Err(stop) => {
+                assert!(matches!(stop, Stop::Ended(5) | Stop::Silent), "{stop:?}");
+                assert_eq!(files(&place), UNTOUCHED);
+            }
+        }
+    }
+    panic!("never in time");
+}
+
+#[test]
 fn the_setup_writes_nothing_before_playprint_has_ended() {
     let Some(probe) = Probe::new(1_000, 20_000) else {
         return;
     };
     let mut playprint = Playprint::open();
-    let (mut running, place) = probe.start(&playprint, "one");
-    assert_eq!(running.wait_until_ready(LONG), Ok(()));
-    assert_eq!(files(&place), UNTOUCHED);
     // Suspended there until the setup is past its own limit, and sees it taken.
-    let late = running.authorize_after(|| thread::sleep(Duration::from_secs(2)));
-    assert_eq!(late, Ok(()));
+    let last = |place: &Path| {
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(files(place), UNTOUCHED);
+    };
+    let (running, place) = authorized(&probe, &playprint, "one", last);
     assert_eq!(files(&place), UNTOUCHED);
     playprint.end();
     assert_eq!(wait_for_end(&running), 0);
@@ -338,44 +384,131 @@ fn a_setup_that_gave_up_cannot_be_authorized() {
     for is_dead in [false, true] {
         let mut playprint = Playprint::open();
         let (mut running, place) = probe.start(&playprint, &format!("{is_dead}"));
-        assert_eq!(running.wait_until_ready(LONG), Ok(()));
+        // Seen ready or already gone.
+        let ready = running.wait_until_ready(LONG);
+        assert!(matches!(ready, Ok(()) | Err(Stop::Ended(5))), "{ready:?}");
         if is_dead {
             playprint.end();
         }
         assert_eq!(wait_for_end(&running), 5);
-        assert_eq!(running.authorize(), Err(Stop::Ended(5)));
+        let refused = running.authorize(Instant::now(), || ());
+        assert_eq!(refused, Err(Stop::Ended(5)));
         assert_eq!(files(&place), UNTOUCHED);
     }
 }
 
 #[test]
 fn at_the_limit_the_two_sides_always_decide_the_same() {
-    const LIMIT: u32 = 400;
-    let Some(probe) = Probe::new(LIMIT, 20_000) else {
+    let Some(probe) = Probe::new(400, 20_000) else {
         return;
     };
-    let one = |number: u64| {
-        let mut playprint = Playprint::open();
-        let (mut running, place) = probe.start(&playprint, &format!("{number}"));
-        assert_eq!(running.wait_until_ready(LONG), Ok(()));
-        // From a little before the setup gives up to a little after.
-        thread::sleep(Duration::from_millis(u64::from(LIMIT) - 24 + number * 2));
-        let decided = running.authorize();
-        if decided.is_ok() {
-            playprint.end();
-            assert_eq!(wait_for_end(&running), 0, "{number}");
-            assert_eq!(files(&place), REPLACED, "{number}");
-        } else {
-            // It ends by itself, before `running` would end it.
-            assert_eq!(wait_for_end(&running), 5, "{number}");
-            assert_eq!(files(&place), UNTOUCHED, "{number}");
+    // Each lane looks for the moment when the other side wins, whatever the speed
+    // of this PC: a little later after an authorization, else a little sooner.
+    let lane = |lane: u32| {
+        let mut counts = [0; 3];
+        let (mut delay, mut step) = (Duration::from_millis(400), Duration::from_millis(64));
+        for number in 0..10 {
+            let mut playprint = Playprint::open();
+            let (mut running, place) = probe.start(&playprint, &format!("{lane} {number}"));
+            let which = match running.wait_until_ready(LONG) {
+                // Gone before this thread was awake: a right refusal, not a race.
+                Err(Stop::Ended(5)) => 2,
+                Err(stop) => panic!("{stop:?}"),
+                Ok(()) => {
+                    thread::sleep(delay);
+                    usize::from(running.authorize(Instant::now(), || ()).is_err())
+                }
+            };
+            if which == 0 {
+                playprint.end();
+                assert_eq!(wait_for_end(&running), 0, "{lane} {number}");
+                assert_eq!(files(&place), REPLACED, "{lane} {number}");
+                delay += step;
+            } else {
+                // It ends by itself, before `running` would end it.
+                assert_eq!(wait_for_end(&running), 5, "{lane} {number}");
+                assert_eq!(files(&place), UNTOUCHED, "{lane} {number}");
+                delay = delay.saturating_sub(step);
+            }
+            step = (step / 2).max(Duration::from_millis(1));
+            counts[which] += 1;
         }
+        counts
     };
-    thread::scope(|scope| {
-        for lane in 0..4 {
-            scope.spawn(move || (lane..32).step_by(4).for_each(one));
-        }
+    let all = thread::scope(|scope| {
+        let lanes = [0, 1, 2, 3].map(|number| scope.spawn(move || lane(number)));
+        lanes.map(|lane| lane.join().unwrap())
     });
+    let sum = |which: usize| all.iter().map(|counts| counts[which]).sum::<u32>();
+    let [authorized, refused, gone] = [0, 1, 2].map(sum);
+    println!("{authorized} authorized, {refused} refused at the limit, {gone} gone before");
+}
+
+#[test]
+fn too_long_without_observing_nothing_is_authorized() {
+    let mut running = shell(|signals| script(&format!("{};Start-Sleep 30", set(signals.ready))));
+    assert_eq!(running.wait_until_ready(LONG), Ok(()));
+    let held = Instant::now().checked_sub(HELD_LIMIT).unwrap();
+    let refused = running.authorize(held, || unreachable!());
+    assert_eq!(refused, Err(Stop::Late));
+    assert!(take(&running.decision), "nothing was decided");
+}
+
+/// Playprint is suspended after its decision. It still holds the only instance: the
+/// one that the setup opens ends at once, and says it to a Playprint that must stay.
+#[test]
+fn a_playprint_that_wakes_up_too_late_stays_open() {
+    let Some(probe) = Probe::new(300, 300) else {
+        return;
+    };
+    let mut playprint = Playprint::open();
+    let (mut running, place) = loop {
+        let (running, place) = probe.start(&playprint, "late");
+        if running.wait_until_ready(LONG).is_ok() {
+            break (running, place);
+        }
+        drop(running);
+        fs::remove_dir_all(place).unwrap();
+    };
+    let process = running.process.try_clone().unwrap();
+    // SAFETY: the process is open.
+    let gave_up = || unsafe {
+        WaitForSingleObject(handle(&process), millis(LONG));
+    };
+    let refused = running.authorize(Instant::now(), gave_up);
+    let Err(Stop::Ended(code)) = refused else {
+        panic!("{refused:?}");
+    };
+    // Rather than its decision, the setup may have seen its own.
+    assert!([5, 7].contains(&code));
+    if code == 7 {
+        assert_eq!(openings(&place), 1);
+    }
+    assert!(playprint.0.try_wait().unwrap().is_none(), "it is there");
+    assert!(place.join("playprint.exe").exists() && !place.join("written.txt").exists());
+
+    // The setup still waits, but not for long.
+    let mut running = shell(|signals| script(&format!("{};Start-Sleep 60", set(signals.ready))));
+    assert_eq!(running.wait_until_ready(LONG), Ok(()));
+    let late = running.authorize(Instant::now(), || thread::sleep(END_LIMIT));
+    assert_eq!(late, Err(Stop::Late));
+    // Closed by the player before the setup is ended, it must not go on.
+    assert!(take(&running.decision));
+    running.end().unwrap();
+    assert_eq!(count_of(&running.job).unwrap(), 0);
+    // A setup that would survive it finds the decision again, and gives up.
+    assert!(take(&running.decision));
+}
+
+#[test]
+fn playprint_gives_up_long_before_the_setup() {
+    let hooks = include_str!("../../../installer/hooks.nsh");
+    let define = "!define CLOSING_MS ";
+    let closing = hooks
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(define));
+    let closing = Duration::from_millis(closing.unwrap().parse().unwrap());
+    assert!(HELD_LIMIT < END_LIMIT && END_LIMIT * 5 <= closing);
 }
 
 #[test]
@@ -387,11 +520,11 @@ fn a_failure_before_the_first_write_opens_playprint_again() {
     };
     // The copy of the old program cannot take its name.
     let mut playprint = Playprint::open();
-    let (mut running, place) = probe.start(&playprint, "copy");
-    fs::create_dir(place.join("playprint.exe.old")).unwrap();
-    fs::write(place.join("playprint.exe.old").join("other.txt"), "").unwrap();
-    assert_eq!(running.wait_until_ready(LONG), Ok(()));
-    assert_eq!(running.authorize(), Ok(()));
+    let blocks = |place: &Path| {
+        fs::create_dir(place.join("playprint.exe.old")).unwrap();
+        fs::write(place.join("playprint.exe.old").join("other.txt"), "").unwrap();
+    };
+    let (running, place) = authorized(&probe, &playprint, "copy", blocks);
     playprint.end();
     assert_eq!(wait_for_end(&running), 3);
     assert_eq!(openings(&place), 1);
@@ -402,9 +535,7 @@ fn a_failure_before_the_first_write_opens_playprint_again() {
 
     // Authorized, but Playprint does not end.
     let playprint = Playprint::open();
-    let (mut running, place) = probe.start(&playprint, "open");
-    assert_eq!(running.wait_until_ready(LONG), Ok(()));
-    assert_eq!(running.authorize(), Ok(()));
+    let (running, place) = authorized(&probe, &playprint, "open", |_| ());
     assert_eq!(wait_for_end(&running), 7);
     assert_eq!(openings(&place), 1);
     assert_eq!(files(&place), ["opened.txt", "playprint.exe"]);

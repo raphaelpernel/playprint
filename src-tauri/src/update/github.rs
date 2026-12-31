@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::Poll;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::header::ACCEPT;
 use reqwest::redirect::Policy;
@@ -22,8 +22,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Runtime, Url, async_runtime};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-use super::held::{self, Held, Signals, Stop};
-use super::{Cancel, Launch, Problem, Release, Source};
+use super::held::{self, Held, Running, Signals, Stop};
+use super::{Cancel, Problem, Release, Setup, Source};
 use crate::tray;
 
 const HOST: &str = "github.com";
@@ -240,7 +240,7 @@ impl<R: Runtime> Release for Found<R> {
         self.update.verify(setup).is_ok()
     }
 
-    fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem> {
+    fn prepare(&self, setup: &[u8]) -> Result<Box<dyn Setup + '_>, Problem> {
         let name = format!("Playprint-{}-setup.exe", self.version());
         let held = Held::write(&name, setup).map_err(|error| of_disk(&error))?;
         // Verified where it is, now that nobody can change it.
@@ -251,14 +251,34 @@ impl<R: Runtime> Release for Found<R> {
             return Err(Problem::Forged);
         }
         let started = held::own_process().and_then(|own| held.start(&own, arguments));
-        let mut setup = started.map_err(|error| of_disk(&error))?;
-        let ready = setup.wait_until_ready(READY_PATIENCE);
-        ready.map_err(|stop| of_stop(&stop))?;
-        // Dropped without having been authorized, the setup ends.
-        Ok(Box::new(move || match setup.authorize() {
-            Ok(()) => close(&self.app),
-            Err(stop) => of_stop(&stop),
-        }))
+        let mut setup = Started {
+            running: started.map_err(|error| of_disk(&error))?,
+            app: &self.app,
+        };
+        match setup.running.wait_until_ready(READY_PATIENCE) {
+            Ok(()) => Ok(Box::new(setup)),
+            Err(stop) => Err(setup.end().err().unwrap_or_else(|| of_stop(&stop))),
+        }
+    }
+}
+
+struct Started<'a, R: Runtime> {
+    running: Running,
+    app: &'a AppHandle<R>,
+}
+
+impl<R: Runtime> Setup for Started<'_, R> {
+    fn authorize(&mut self, held: Instant) -> Problem {
+        let decided = self.running.authorize(held, || hide_icon(self.app));
+        let Err(stop) = decided else { held::end_now() };
+        // Without waiting: it is asked after the icon was, of the same thread.
+        let app = self.app.clone();
+        thread::spawn(move || tray::set_visible(&app, true));
+        of_stop(&stop)
+    }
+
+    fn end(&mut self) -> Result<(), Problem> {
+        self.running.end().map_err(|_| Problem::Lingers)
     }
 }
 
@@ -296,18 +316,16 @@ pub(super) fn arguments(signals: &Signals) -> String {
     format!("{ARGUMENTS} {READY}{ready} {DECISION}{decision} {ENDING}{ending}")
 }
 
-/// The setup is authorized, and waits for our end: nothing may hold it back.
-fn close<R: Runtime>(app: &AppHandle<R>) -> ! {
+/// Else it stays near the clock until the mouse goes over it, once Playprint ended.
+fn hide_icon<R: Runtime>(app: &AppHandle<R>) {
     let (hidden, is_hidden) = mpsc::channel();
     let app = app.clone();
-    // Else it stays near the clock until the mouse goes over it. Asked of the
-    // thread of the window, which may be waiting for the end of this.
+    // Asked of the thread of the window, which may be waiting for the end of this.
     thread::spawn(move || {
         tray::set_visible(&app, false);
         let _ = hidden.send(());
     });
     let _ = is_hidden.recv_timeout(ICON_PATIENCE);
-    held::end_now()
 }
 
 /// Why this Playprint stays.

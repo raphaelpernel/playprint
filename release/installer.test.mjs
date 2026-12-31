@@ -108,6 +108,12 @@ describe.skipIf(!makensis || !plugin)("on this Windows", () => {
     }
   }, 60_000);
 
+  test("a refused update does not even create the folder", () => {
+    const place = join(folder, "nulle part");
+    expect(start(TEST, place, "/UPDATE", "/WAITED=1 /DECISION=2 /ENDING=3")).toBe(6);
+    expect(existsSync(place)).toBe(false);
+  });
+
   // With a Playprint that waits: src-tauri/src/update/held/tests.rs.
   test("an update that no Playprint waits for touches nothing", () => {
     for (const signals of ["/WAITED=playprint-personne", "/WAITED=1 /DECISION=2 /ENDING=3"]) {

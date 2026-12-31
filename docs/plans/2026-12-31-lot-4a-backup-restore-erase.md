@@ -62,9 +62,9 @@ Every write to the database, the pictures or Windows' startup list, and how it r
 | Migrations, end of an interrupted erasure or recovery, `tidy` | start | before any other thread and before the page |
 | Choice about updates | command | `Tracking::change` |
 | Date of the last check | updates thread, after GitHub | `with_same`: only in the data that was there when GitHub was asked. It counts as the player's own check |
-| Copies made before earlier updates, and the program kept beside | `update::prepare` | at start, before the threads, once the new version runs |
-| Copy before an update | `Whole::replace_app` | alone, gate open and tracking on, like a backup; deleted if the setup is not authorized |
-| Last hours before an update, and the mark of the version being installed | `Whole::hand_over` | alone and with the closed gate, after `Tracker::hold`; the mark is undone if the setup is not authorized |
+| Copies made before earlier updates, the program kept beside, and the mark | `data::settle_update` | at start, before the threads |
+| Copy before an update, and the mark of the version being installed | `Whole::replace_app` | alone, gate open and tracking on, like a backup; removed if the setup is not authorized, else at the next start (`settle_update`) |
+| Last hours before an update | `Whole::hand_over` | alone and with the closed gate, by `Tracker::hold` |
 | Backup | command | reads only, writes its own files |
 
 `Tracking::with` only gives a tracker that cannot be changed: a new write has to choose one of the ways above.

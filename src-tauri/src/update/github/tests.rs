@@ -404,7 +404,9 @@ fn a_setup_that_stops_says_why() {
     for code in [0, 1, 5, 0xC000_0005] {
         assert_eq!(of(code), Problem::Stopped);
     }
-    assert_eq!(of_stop(&Stop::Silent), Problem::Stopped);
+    for stop in [Stop::Silent, Stop::Late] {
+        assert_eq!(of_stop(&stop), Problem::Stopped);
+    }
     // The two codes are those of the setup.
     let hooks = include_str!("../../../installer/hooks.nsh");
     assert!(hooks.contains(&format!("!define NO_ROOM {NO_ROOM}")));

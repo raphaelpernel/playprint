@@ -81,7 +81,7 @@ impl Release for FakeRelease {
     fn is_of(&self, setup: &[u8]) -> bool {
         setup == [1] && !self.0.is_stale.load(Ordering::Relaxed)
     }
-    fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem> {
+    fn prepare(&self, setup: &[u8]) -> Result<Box<dyn Setup + '_>, Problem> {
         assert_eq!(setup, [1]);
         Ok(Box::new(|| {
             self.0.installs.fetch_add(1, Ordering::Relaxed);
@@ -114,11 +114,11 @@ impl Host for FakeHost {
         }
         is_same
     }
-    fn replace(&self, data: Option<u64>, _: &str, launch: &mut dyn FnMut() -> Problem) -> Problem {
+    fn replace(&self, data: Option<u64>, _: &str, setup: &mut dyn Setup) -> Problem {
         if data != self.data() {
             return Problem::Data("d'autres données".into());
         }
-        launch()
+        setup.authorize(Instant::now())
     }
     fn changed(&self) {
         if self.0.refuses_late.load(Ordering::Relaxed) {
@@ -422,13 +422,6 @@ fn a_no_said_just_before_the_request_stops_it() {
     world.refused.store(false, Ordering::Relaxed);
     updates.tick(Instant::now());
     assert_eq!(world.count(), [1, 0, 0]);
-}
-
-#[test]
-fn what_became_of_the_setup_is_known_at_the_next_start() {
-    let of = |installing: &str| Outcome::of(installing.into(), "9.1.0");
-    assert!(matches!(of("9.1.0"), Outcome::Updated { .. }));
-    assert!(matches!(of("9.2.0"), Outcome::NotInstalled { .. }));
 }
 
 #[test]

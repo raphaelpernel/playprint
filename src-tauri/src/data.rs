@@ -5,11 +5,11 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use playprint_core::chosen::{Checks, PATIENCE};
-use playprint_core::store::{FIRST_COVERS, Theme};
+use playprint_core::store::{FIRST_COVERS, Installing, Theme};
 use playprint_core::tracker::Tracker;
 use playprint_core::vault::{Staged, Summary, Vault, VaultError};
 use serde::Serialize;
@@ -20,7 +20,7 @@ use crate::detection;
 use crate::gate::Closed;
 use crate::startup::Startup;
 use crate::tracking::{self, BUSY, CHANGED, Tracking, open_tracker};
-use crate::update::{self, Problem, Updates};
+use crate::update::{self, Outcome, Problem, Setup, Updates};
 use crate::window;
 
 const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
@@ -158,14 +158,14 @@ impl<'a> Whole<'a> {
         replaced
     }
 
-    /// Copies everything, then hands over to the setup that `launch` authorizes.
-    /// Coming back means that it was not: all is as before.
+    /// Copies everything, then hands over to the setup. Coming back means that it
+    /// was not authorized: all is as before.
     fn replace_app(
         &self,
         data: Option<u64>,
-        version: &str,
+        [from, version]: [&str; 2],
         now: (i64, &str),
-        launch: &mut dyn FnMut() -> Problem,
+        setup: &mut dyn Setup,
     ) -> Problem {
         if let Err(problem) = self.is_for(data) {
             return problem;
@@ -175,43 +175,49 @@ impl<'a> Whole<'a> {
             Ok(copy) => copy,
             Err(error) => return Problem::Data(said(error)),
         };
-        let closed = self.close();
-        let problem = self.hand_over(&closed, data, version, launch);
-        drop(closed);
-        let _ = std::fs::remove_file(copy);
+        let name = copy.file_name().unwrap_or_default().to_string_lossy();
+        let installing = Installing {
+            version: version.into(),
+            from: from.into(),
+            copy: name.into_owned(),
+        };
+        let problem = match self.mark(Some(&installing)) {
+            Ok(()) => self.hand_over(&self.close(), data, setup),
+            Err(error) => Problem::Data(error),
+        };
+        // What cannot be removed now is at the next start (`settle_update`): the
+        // mark goes last, since it names the copy.
+        if self.vault.forget_copy(&installing.copy) {
+            let _ = self.mark(None);
+        }
         problem
     }
 
-    /// The last look, the last hours, then `launch`, which alone decides. Short:
-    /// nothing is observed between `hold` and `release`.
-    fn hand_over(
-        &self,
-        _: &Closed<'_>,
-        data: Option<u64>,
-        version: &str,
-        launch: &mut dyn FnMut() -> Problem,
-    ) -> Problem {
+    fn mark(&self, installing: Option<&Installing>) -> Result<(), String> {
+        let marked = self
+            .tracking
+            .change(|tracker| tracker.set_update_installing(installing))?;
+        marked.map_err(|error| error.to_string())
+    }
+
+    /// The last hours, the last look, then the authorization, which alone decides.
+    /// Nothing is observed between `hold` and `release`: whatever may take long is
+    /// done outside, and the setup is not authorized once this lasted too long.
+    fn hand_over(&self, _: &Closed<'_>, data: Option<u64>, setup: &mut dyn Setup) -> Problem {
         // First without holding anything: the session of a game that runs would
         // be cut in two, and its first part may be too short to count.
         if let Err(problem) = self.is_for(data).and_then(|()| self.no_game()) {
             return problem;
         }
+        let since = Instant::now();
         let held = self.tracking.follow(Tracker::hold);
         if let Err(error) = held.and_then(|held| held.map_err(|e| said(VaultError::Session(e)))) {
             return Problem::Data(error);
         }
-        let mark = |version: Option<&str>| {
-            self.tracking
-                .follow(|tracker| tracker.set_update_installing(version))
-                .and_then(|marked| marked.map_err(|error| error.to_string()))
-        };
-        let ready = mark(Some(version)).map_err(Problem::Data);
-        // Writing may have waited for the disk.
-        let problem = match ready.and_then(|()| self.no_game()) {
-            Ok(()) => launch(),
+        let problem = match self.no_game() {
+            Ok(()) => setup.authorize(since),
             Err(problem) => problem,
         };
-        let _ = mark(None);
         // Whatever happened, the tracking goes on.
         let _ = self.tracking.follow(Tracker::release);
         problem
@@ -372,14 +378,14 @@ pub fn erase(app: &AppHandle) -> Result<(), String> {
     erased.map_err(said)
 }
 
-/// Ends this Playprint for the setup that `launch` authorizes, or says why not.
+/// Ends this Playprint for the setup, which it then authorizes, or says why not.
 /// Never in the middle of a backup, a restore or an erasure.
 /// `asked_for` is the data that was there when the player said yes.
 pub fn replace_app(
     app: &AppHandle,
     asked_for: Option<u64>,
     version: &str,
-    launch: &mut dyn FnMut() -> Problem,
+    setup: &mut dyn Setup,
 ) -> Problem {
     let data = app.state::<Data>();
     let _alone = match data.alone() {
@@ -389,17 +395,47 @@ pub fn replace_app(
     let now_said = Local::now().format("%Y-%m-%d %Hh%Mm%S").to_string();
     let whole = Whole::of(app, &data);
     let now = (now_utc_ms(), &*now_said);
-    let problem = whole.replace_app(asked_for, version, now, launch);
+    let versions = [&*app.package_info().version.to_string(), version];
+    let problem = whole.replace_app(asked_for, versions, now, setup);
     covers::wake(app);
     tracking::refresh(app);
     problem
 }
 
-/// This Playprint is the new version, and it started: what the one before kept
-/// in case it would not can go.
-pub fn forget_old_versions(app: &AppHandle) {
-    app.state::<Data>().vault.forget_old_copies();
-    // Kept by `installer/hooks.nsh`.
+/// At start: what became of the setup of the run before. `has_failed` is what the
+/// setup itself says, so once it was authorized. A mark alone says nothing: with
+/// the same version still there, it is what a refusal could not remove.
+pub fn settle_update(app: &AppHandle, has_failed: bool) -> Option<Outcome> {
+    let current = app.package_info().version.to_string();
+    let vault = &app.state::<Data>().vault;
+    let outcome = settle(vault, &app.state::<Tracking>(), &current, has_failed);
+    if matches!(outcome, Some(Outcome::Updated { .. })) {
+        forget_old_program();
+    }
+    outcome
+}
+
+fn settle(vault: &Vault, tracking: &Tracking, current: &str, has_failed: bool) -> Option<Outcome> {
+    let installing = tracking.with(Tracker::update_installing).ok()?.ok()??;
+    let outcome = Outcome::of(&installing, current, has_failed);
+    let is_settled = match outcome {
+        Some(Outcome::Updated { .. }) => {
+            vault.forget_old_copies();
+            true
+        }
+        None if installing.from == current => vault.forget_copy(&installing.copy),
+        _ => true,
+    };
+    // Else it is tried again at the next start.
+    if is_settled {
+        let _ = tracking.follow(|tracker| tracker.set_update_installing(None));
+    }
+    outcome
+}
+
+/// This Playprint is the new version, and it started: the one before, kept by
+/// `installer/hooks.nsh`, can go.
+fn forget_old_program() {
     if let Ok(program) = std::env::current_exe() {
         let old = program.with_added_extension("old");
         let _ = std::fs::remove_file(old.with_added_extension("part"));
@@ -419,6 +455,8 @@ fn follow_new_data(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
     use std::sync::{OnceLock, Weak};
@@ -430,7 +468,7 @@ mod tests {
     use playprint_core::store::Store;
 
     use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0};
-    use windows::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, FILE_SHARE_READ};
     use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
     use windows::Win32::System::Ioctl::FSCTL_REQUEST_BATCH_OPLOCK;
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
@@ -438,9 +476,11 @@ mod tests {
     use super::*;
     use crate::covers::tests::{question, with_network};
     use crate::covers::{Question, questions_of};
-    use crate::update::{Host, Launch, Release, Source};
+    use crate::update::{Host, Release, Source};
 
     const SAID: &str = "2027-01-15 09h00m00";
+    /// The version there before the update to 9.1.0.
+    const NOW: &str = "9.0.0";
 
     /// The real order of a replacement, on invented data.
     struct Pc {
@@ -523,7 +563,7 @@ mod tests {
         fn is_of(&self, _: &[u8]) -> bool {
             true
         }
-        fn prepare(&self, _: &[u8]) -> Result<Launch<'_>, Problem> {
+        fn prepare(&self, _: &[u8]) -> Result<Box<dyn Setup + '_>, Problem> {
             if self.0.is_slow.load(Ordering::SeqCst) {
                 self.0.answer();
             }
@@ -563,14 +603,10 @@ mod tests {
         fn checked(&self, data: Option<u64>) -> bool {
             update::note_check(&self.pc().tracking, data)
         }
-        fn replace(
-            &self,
-            data: Option<u64>,
-            version: &str,
-            launch: &mut dyn FnMut() -> Problem,
-        ) -> Problem {
+        fn replace(&self, data: Option<u64>, version: &str, setup: &mut dyn Setup) -> Problem {
             let pc = self.pc();
-            pc.whole().replace_app(data, version, (1, SAID), launch)
+            pc.whole()
+                .replace_app(data, [NOW, version], (1, SAID), setup)
         }
         fn changed(&self) {}
     }
@@ -1367,10 +1403,10 @@ mod tests {
     }
 
     /// Starts the setup of an update, on invented data.
-    fn update(pc: &Pc, launch: &mut dyn FnMut() -> Problem) -> Problem {
+    fn update(pc: &Pc, setup: &mut dyn Setup) -> Problem {
         let data = pc.tracking.with(Tracker::generation).ok();
-        pc.whole()
-            .replace_app(data, "9.1.0", (1_800_000_000_000, SAID), launch)
+        let now = (1_800_000_000_000, SAID);
+        pc.whole().replace_app(data, [NOW, "9.1.0"], now, setup)
     }
 
     /// A game that starts right after the copy was written: never observed.
@@ -1441,7 +1477,7 @@ mod tests {
             // Nothing was recorded, and all goes on.
             let left = pc.tracking.follow(|tracker| {
                 let sessions = tracker.overview(&Local).unwrap().recent.len();
-                (sessions, tracker.take_update_installing().unwrap())
+                (sessions, tracker.update_installing().unwrap())
             });
             assert_eq!(left.unwrap(), (0, None));
             assert!(copies(&pc).is_empty() && pc.tracking.enter().is_ok());
@@ -1482,15 +1518,18 @@ mod tests {
     impl Evening {
         fn on(pc: &Pc) -> Self {
             let evening = Self::default();
+            evening.watch(pc, evening.clone());
+            evening
+        }
+
+        fn watch(&self, pc: &Pc, observer: impl Observer + 'static) {
             let mut held = pc.tracking.held().lock().unwrap();
             *held = Err(String::new());
             let store = Store::open(&pc.vault.database()).unwrap();
-            let (clock, observer) = (Box::new(evening.clone()), Box::new(evening.clone()));
+            let (clock, observer) = (Box::new(self.clone()), Box::new(observer));
             let mut tracker = Tracker::new(store, clock, observer).unwrap();
             tracker.activate().unwrap();
             *held = Ok(tracker);
-            drop(held);
-            evening
         }
 
         fn play(&self, pc: &Pc, is_open: bool) {
@@ -1580,7 +1619,7 @@ mod tests {
             updating.join().unwrap();
             assert_eq!(pc.github.launches.load(Ordering::SeqCst), 0);
             assert_eq!((pc.updates.view(), pc.names()), (before, names));
-            let mark = pc.tracking.follow(Tracker::take_update_installing);
+            let mark = pc.tracking.with(Tracker::update_installing);
             assert_eq!(mark.unwrap().unwrap(), None);
         }
     }
@@ -1610,9 +1649,10 @@ mod tests {
                 let of = |path: &Path| PathBuf::from(format!("{}{more}", path.display()));
                 let _ = std::fs::copy(of(&live), of(&left));
             }
-            let mut next = open_tracker(&left).unwrap();
-            let installing = next.take_update_installing().unwrap();
-            assert_eq!(installing.as_deref(), Some("9.1.0"));
+            let next = open_tracker(&left).unwrap();
+            let installing = next.update_installing().unwrap().unwrap();
+            assert_eq!((&*installing.version, &*installing.from), ("9.1.0", NOW));
+            assert!(copy.ends_with(installing.copy));
             assert!(next.is_paused() && next.is_active());
             Problem::Refused
         });
@@ -1621,12 +1661,157 @@ mod tests {
         assert!(copies(&pc).is_empty());
         assert!(pc.tracking.enter().is_ok());
         let left = pc.tracking.follow(|tracker| {
-            let installing = tracker.take_update_installing().unwrap();
+            let installing = tracker.update_installing().unwrap();
             (installing, tracker.is_paused(), tracker.is_active())
         });
         assert_eq!(left.unwrap(), (None, true, true));
         assert_eq!(pc.names(), ["Lune Rousse"]);
         assert!(pc.has_picture());
+    }
+
+    /// What is left of an update that was refused.
+    fn left(pc: &Pc) -> (usize, Option<Installing>) {
+        let mark = pc.tracking.with(Tracker::update_installing);
+        (copies(pc).len(), mark.unwrap().unwrap())
+    }
+
+    #[test]
+    fn what_a_refusal_cannot_remove_is_put_away_at_the_next_start() {
+        // The mark stays, then the copy, then both.
+        for (keeps_mark, keeps_copy) in [(true, false), (false, true), (true, true)] {
+            let pc = Pc::new();
+            let which = (keeps_mark, keeps_copy);
+            // An update that did take place left this one.
+            let engine = pc.gallery.engine();
+            let own = pc.vault.copy_before_update(engine, (1, "2027-01-01"));
+            let database = rusqlite::Connection::open(pc.vault.database()).unwrap();
+            let mut held = None;
+            let problem = update(&pc, &mut || {
+                let copy = copies(&pc).into_iter().find(|copy| {
+                    let name = copy.file_name().unwrap().to_string_lossy();
+                    name.contains(SAID)
+                });
+                if keeps_mark {
+                    let refuses = "CREATE TRIGGER kept BEFORE DELETE ON preferences
+                        BEGIN SELECT RAISE(ABORT, 'no'); END";
+                    database.execute_batch(refuses).unwrap();
+                }
+                // Another program reads it, and does not let it be deleted.
+                held = keeps_copy.then(|| {
+                    let mut read = OpenOptions::new();
+                    read.read(true)
+                        .share_mode(FILE_SHARE_READ.0)
+                        .open(copy.unwrap())
+                        .unwrap()
+                });
+                Problem::Stopped
+            });
+            assert_eq!(problem, Problem::Stopped);
+            let (count, mark) = left(&pc);
+            assert_eq!(count, if keeps_copy { 2 } else { 1 }, "{which:?}");
+            assert!(mark.is_some(), "{which:?}");
+            assert!(pc.tracking.enter().is_ok());
+
+            // The same version, twice while nothing can be removed, then after.
+            let start = |current| settle(&pc.vault, &pc.tracking, current, false);
+            assert_eq!([start(NOW), start(NOW)], [None, None], "{which:?}");
+            drop(held);
+            if keeps_mark {
+                database.execute_batch("DROP TRIGGER kept").unwrap();
+            }
+            assert_eq!(start(NOW), None, "{which:?}");
+            assert_eq!(left(&pc), (1, None), "{which:?}");
+            assert!(own.unwrap().exists());
+            assert_eq!(pc.names(), ["Lune Rousse"]);
+        }
+    }
+
+    #[test]
+    fn a_failure_is_only_said_by_the_setup_that_was_authorized() {
+        for (current, has_failed) in [
+            ("9.1.0", false),
+            (NOW, true),
+            (NOW, false),
+            ("9.2.0", false),
+        ] {
+            let pc = Pc::new();
+            let engine = pc.gallery.engine();
+            let copy = pc.vault.copy_before_update(engine, (1, SAID)).unwrap();
+            let installing = Installing {
+                version: "9.1.0".into(),
+                from: NOW.into(),
+                copy: copy.file_name().unwrap().to_str().unwrap().into(),
+            };
+            pc.whole().mark(Some(&installing)).unwrap();
+            let outcome = settle(&pc.vault, &pc.tracking, current, has_failed);
+            let version = "9.1.0".to_owned();
+            let expected = match (current, has_failed) {
+                ("9.1.0", _) => Some(Outcome::Updated { version }),
+                (_, true) => Some(Outcome::NotInstalled { version }),
+                _ => None,
+            };
+            assert_eq!(outcome, expected);
+            // Another version may have changed the data: its copy stays.
+            let is_kept = current != NOW || has_failed;
+            assert_eq!(left(&pc), (usize::from(is_kept), None));
+            // Said once.
+            assert_eq!(settle(&pc.vault, &pc.tracking, current, has_failed), None);
+        }
+    }
+
+    /// Windows takes its time to say which programs run, once nothing is observed.
+    struct SlowLook {
+        evening: Evening,
+        looks: u32,
+    }
+
+    impl Observer for SlowLook {
+        fn foreground(&mut self) -> Foreground {
+            self.evening.foreground()
+        }
+        fn is_running(&mut self, id: ProcessId) -> bool {
+            self.evening.is_running(id)
+        }
+        fn session_locked(&mut self) -> Option<bool> {
+            Some(false)
+        }
+        fn programs(&mut self) -> Option<Vec<String>> {
+            self.looks += 1;
+            if self.looks == 2 {
+                thread::sleep(Duration::from_millis(300));
+            }
+            Some(Vec::new())
+        }
+    }
+
+    #[test]
+    fn the_authorization_knows_since_when_nothing_is_observed() {
+        let pc = Pc::new();
+        let evening = Evening::default();
+        let observer = SlowLook {
+            evening: evening.clone(),
+            looks: 0,
+        };
+        evening.watch(&pc, observer);
+        struct Late(Duration);
+        impl Setup for Late {
+            fn authorize(&mut self, held: Instant) -> Problem {
+                self.0 = held.elapsed();
+                Problem::Stopped
+            }
+            fn end(&mut self) -> Result<(), Problem> {
+                Ok(())
+            }
+        }
+        let mut late = Late(Duration::ZERO);
+        assert_eq!(update(&pc, &mut late), Problem::Stopped);
+        assert!(late.0 >= Duration::from_millis(300), "{:?}", late.0);
+        // The tracking goes on.
+        evening.play(&pc, true);
+        evening.pass(&pc, 40);
+        evening.play(&pc, false);
+        evening.pass(&pc, 1);
+        assert_eq!(played(&pc).len(), 1);
     }
 
     #[test]
@@ -1765,9 +1950,10 @@ mod tests {
         replacements()[0](&pc, &|| ());
         let changed = Problem::Data(CHANGED.into());
         let never = &mut || unreachable!();
-        assert_eq!(whole.replace_app(old, "9.1.0", (1, SAID), never), changed);
+        let refused = whole.replace_app(old, [NOW, "9.1.0"], (1, SAID), never);
+        assert_eq!(refused, changed);
         // Also once the gate is closed: that look is the one that counts.
-        let late = whole.hand_over(&whole.close(), old, "9.1.0", never);
+        let late = whole.hand_over(&whole.close(), old, never);
         assert_eq!(late, changed);
     }
 
