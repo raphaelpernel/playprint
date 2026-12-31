@@ -45,7 +45,8 @@ export function Sequence(props: {
   );
   const [asked, setAsked] = useState<View>(back === undefined ? "year" : "print");
   const [chosen, setChosen] = useState<number>();
-  /** Under the mouse, since it last moved: what is chosen afterwards takes its place. */
+  /** Under the mouse, since it last moved over it: only while its row stays there. What
+   *  is chosen, or whatever changes the rows, lets it go. */
   const [pointed, setPointed] = useState<number>();
   const [open, setOpen] = useState(false);
   const still = useStill();
@@ -54,6 +55,26 @@ export function Sequence(props: {
   // Another year may have no anecdote.
   const view = views.includes(asked) ? asked : "podium";
   const at = views.indexOf(view);
+
+  // A row that leaves the page says nothing: the hover ends with what showed it.
+  const rows = `${view} ${year} ${open}`;
+  const [shownRows, setShownRows] = useState(rows);
+  if (shownRows !== rows) {
+    setShownRows(rows);
+    setPointed(undefined);
+  }
+  useEffect(() => {
+    // Nor does one that moved with the size of the window, or that nobody sees.
+    const letGo = () => setPointed(undefined);
+    addEventListener("resize", letGo);
+    addEventListener("blur", letGo);
+    document.addEventListener("visibilitychange", letGo);
+    return () => {
+      removeEventListener("resize", letGo);
+      removeEventListener("blur", letGo);
+      document.removeEventListener("visibilitychange", letGo);
+    };
+  }, []);
 
   const stage = useRef<HTMLDivElement>(null);
   const drawing = useRef<Growing>(null);
@@ -69,7 +90,6 @@ export function Sequence(props: {
     // On its way out of sight, the drawing stops by itself: see `Scene.leave`.
     if (last || next !== "print") finish();
     setAsked(next);
-    setPointed(undefined);
   };
   /** A key or a click beside the buttons: a drawing in progress ends first. */
   const advance = () => {
@@ -172,7 +192,6 @@ export function Sequence(props: {
               onChange={(event) => {
                 setYear(Number(event.target.value));
                 setChosen(undefined);
-                setPointed(undefined);
                 setOpen(false);
               }}
             >

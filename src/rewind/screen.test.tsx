@@ -430,6 +430,63 @@ test("in the open list too, scrolling under a still mouse lights nothing", async
   expect(lit()).toBe(8);
 });
 
+const ROW = "#rewind-tail li:nth-child(6) button";
+/** All that can take a row from under a mouse that does not move. */
+const WAYS: [string, () => Promise<unknown>][] = [
+  ["Échap closes the list", () => key("Escape")],
+  ["the button closes the list", () => click("#rewind-others")],
+  ["the list closes and opens again", async () => {
+    await click("#rewind-others");
+    await click("#rewind-others");
+  }],
+  ["another view, and back", async () => {
+    await key("ArrowRight");
+    await key("ArrowLeft");
+  }],
+  ["the last view, and back", async () => {
+    await click("#rewind-card");
+    await click("#rewind-step-podium");
+  }],
+  ["another year", () => chooseYear("0")],
+  ["another year, and back", async () => {
+    await chooseYear("0");
+    await chooseYear("1");
+  }],
+  ["another size of the window", () => act(async () => void dispatchEvent(new Event("resize")))],
+  ["another window in front", () => act(async () => void dispatchEvent(new Event("blur")))],
+  ["a window out of sight", () => act(async () => void document.dispatchEvent(new Event("visibilitychange")))],
+  ["the Rewind closed, and back", async () => {
+    await click("#rewind-close");
+    await click("#nav-rewind");
+    await click("#rewind-step-podium");
+  }],
+  ["the card shared, and back", async () => {
+    await click("#rewind-card");
+    await click("#rewind-next");
+    await click("#back");
+    await click("#rewind-step-podium");
+  }],
+];
+test.each(WAYS.flatMap(([way, act]) => [
+  { way, act, chosen: "a game of the list", first: "#rewind-tail li:nth-child(2) button" },
+  { way, act, chosen: "a game of the podium", first: "#rewind-game-1" },
+  { way, act, chosen: "none", first: undefined },
+]))("the drawing follows the sentence: $way, chosen before: $chosen", async ({ act: go, first }) => {
+  const lit = watchLight();
+  await open();
+  await click("#rewind-step-podium");
+  await click("#rewind-others");
+  if (first) await click(first);
+  await mouse("move", ROW);
+  expect(lit()).toBe(8);
+  await go();
+  expect(view()).toBe("podium");
+  const list = find<HTMLSelectElement>("#rewind-year");
+  const { games } = yearsOf()[Number(list?.value)] as ShareFigures;
+  const game = games[lit() ?? -1];
+  expect(text(".podium-said")).toMatch(game ? `${game.name} : tu y as joué ` : "Choisis un jeu pour voir");
+});
+
 test("the hidden drawing does nothing on the last view, and is right after it", async () => {
   still = false;
   const painted: unknown[] = [];
