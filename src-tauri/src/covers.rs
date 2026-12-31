@@ -113,7 +113,7 @@ impl<T: Transport> Transport for Few<T> {
         }
         let take = |left: usize| left.checked_sub(1);
         self.left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, take)
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, take)
             .map_err(|_| Failed)?;
         self.network.get(url, limit, cancel)
     }

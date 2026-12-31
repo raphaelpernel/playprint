@@ -11,7 +11,7 @@ L'installateur est `Playprint_0.3.0_x64-setup.exe`, dans le dossier `target\rele
    **Attendu :** l'icône disparaît.
 3. Double-clique sur l'installateur. Si Windows affiche un écran bleu : « Informations complémentaires », puis « Exécuter quand même ».
    **Attendu :** un assistant en français s'ouvre.
-4. Clique sur « Suivant ». L'assistant dit que Playprint est déjà installé. Il conseille de désinstaller l'ancienne version, et cette réponse est cochée au départ : **ne la garde pas**. Choisis **« Ne pas désinstaller »**, puis « Suivant », encore « Suivant » pour le dossier si on te le demande, « Installer », et « Fermer » à la fin.
+4. Clique sur « Suivant ». L'assistant dit que Playprint est déjà installé. Il conseille de désinstaller l'ancienne version, et cette réponse est cochée au départ : **ne la garde pas**. Choisis **« Ne pas désinstaller »**, puis « Suivant », encore « Suivant » pour le dossier si on te le demande, « Installer », « Suivant », et « Fermer » à la fin.
    **Attendu :** aucune question sur tes données. Si tu vois un jour la case « Supprimer les données de l'application », laisse-la **décochée** : c'est la seule qui efface tes heures.
 5. Playprint s'ouvre à la fin de l'assistant. Sinon, ouvre-le par le menu Démarrer.
    **Attendu :** il s'ouvre sur l'Aperçu, sans présentation de bienvenue. Dans « Jeux », tes deux jeux ont le temps et les sessions notés à l'étape 1, et les jeux que tu ignorais le sont toujours. Si un nombre a changé, arrête-toi là et dis-le-moi.
