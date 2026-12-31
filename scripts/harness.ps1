@@ -57,7 +57,7 @@ function Invoke-Page([string]$expression) {
   if ($LASTEXITCODE -eq 3) {
     # Whether Windows still gets an answer from the window tells a stuck app from a stuck page.
     $alive = @(Get-Process playprint-test -ErrorAction SilentlyContinue | ForEach-Object { "window answers: $($_.Responding), threads: $($_.Threads.Count), processor: $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" })
-    if ($Out) { try { Save-Evidence "$Out\blocage" $data "$expression [$answer]" } catch { } }
+    if ($Out) { try { Save-Evidence "$Out\blocage-$((Get-Date).ToString('HHmmss'))" $data "$expression [$answer]" } catch { } }
     throw "Page: $expression [$answer] [$($alive -join ' / ')]"
   }
   if ($LASTEXITCODE) { throw "Page: $expression [$answer]" }

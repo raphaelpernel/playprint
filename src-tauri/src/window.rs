@@ -10,6 +10,7 @@ use tauri::{
     WebviewWindowBuilder, Window,
 };
 
+use crate::alt;
 use crate::covers;
 use crate::snap::MaximizeZone;
 use crate::tracking::Tracking;
@@ -57,6 +58,10 @@ pub fn prepare(app: &AppHandle, stays_hidden: bool) -> tauri::Result<()> {
         ),
     };
     fit_on_screen(&window, wanted)?;
+    // Without it Playprint still works, only Alt can hold the page.
+    if let Err(error) = alt::ignore_alone(window.hwnd()?.0) {
+        eprintln!("Alt alone is not ignored ({:#010x})", error.code().0);
+    }
 
     let page = app.clone();
     match MaximizeZone::create(window.hwnd()?.0, move |hovered| {

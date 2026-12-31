@@ -2,7 +2,7 @@
 
 Ton Playprint est en **0.1.0**. Tu passes directement à la **0.3.0** : tu reçois donc aussi tout le lot 2, que ton PC n'a jamais vu (tes jeux trouvés tout seuls, la pause, le verrouillage, la veille).
 
-Environ 20 minutes, en une fois, pour les étapes 1 à 14. La dernière partie se vérifie plus tard, en jouant normalement. Le reste a été vérifié avant toi, avec des données inventées : ici, il ne reste que ce que seuls ton PC, tes heures et tes vrais jeux peuvent montrer.
+Environ 20 minutes, en une fois, pour les étapes 1 à 15. La dernière partie se vérifie plus tard, en jouant normalement. Avant toi, un essai dans la vraie fenêtre, avec des données inventées, a vérifié les écrans dans les deux thèmes, l'image téléchargée et le repos. Il n'est pas allé au bout : la mise à jour avec des heures, le comptage et les gestes de la fenêtre n'ont été vérifiés que par des tests automatiques. Les étapes 3 à 5 et 9 à 15 comptent donc double.
 
 Il te faut un jeu que tu n'as **jamais** ajouté à Playprint, et Discord. L'installateur est `Playprint_0.3.0_x64-setup.exe`, dans le dossier `target\release\bundle\nsis` du projet.
 
@@ -47,7 +47,9 @@ Prends le jeu que tu n'as jamais ajouté. Garde-le ouvert de l'étape 9 à l'ét
 
 13. Laisse la souris une seconde sur le bouton Agrandir, sans cliquer.
     **Attendu :** Windows propose ses dispositions. Choisis-en une : la fenêtre s'y place, et rien n'est coupé.
-14. Clique sur la croix, puis regarde l'icône près de l'horloge. Un clic dessus rouvre la fenêtre. Mets le suivi en pause avec le bouton de la carte en bas à gauche, puis reprends.
+14. Clique une fois sur la barre du haut de la fenêtre, dans une zone vide. Appuie une fois sur la touche Alt, seule, et relâche. Clique ensuite sur « Jeux », puis sur « Aperçu ».
+    **Attendu :** la page répond tout de suite. Avant sa correction, la 0.3.0 pouvait rester figée après cette touche. Si la page ne répond pas, appuie sur Échap et dis-le-moi.
+15. Clique sur la croix, puis regarde l'icône près de l'horloge. Un clic dessus rouvre la fenêtre. Mets le suivi en pause avec le bouton de la carte en bas à gauche, puis reprends.
     **Attendu :** l'icône est nette. Elle change pendant la pause, et revient comme avant.
 
 ## Plus tard, en jouant normalement
