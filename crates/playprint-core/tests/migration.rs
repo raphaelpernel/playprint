@@ -19,6 +19,12 @@ const LOT_2A: &[u8] = include_bytes!("data/lot-2a.db");
 /// Written by the code of commit b7c3ae7, also with fictional games: two found by
 /// Steam, one of them played, one added and played, one ignored.
 const LOT_3C: &[u8] = include_bytes!("data/lot-3c.db");
+/// Written by the code of commit c1503af (0.2.0), also with fictional games: one
+/// found by Steam and played, one whose file and name the player gave, one never
+/// played, one added by hand, one ignored after a session.
+const LOT_2B: &[u8] = include_bytes!("data/lot-2b.db");
+/// The same code, opened once and quit: neither a game nor a session.
+const LOT_2B_EMPTY: &[u8] = include_bytes!("data/lot-2b-empty.db");
 const CURRENT: i64 = 4;
 
 fn lot_1() -> (TempDir, PathBuf) {
@@ -214,6 +220,56 @@ fn without_a_copy_lot_3c_data_stays_as_it_was() {
     assert_eq!((version(&path), rows(&path)), (3, before));
 }
 
+#[test]
+fn version_0_2_0_data_opens_with_the_same_games_names_and_hours() {
+    let (folder, path) = saved(LOT_2B);
+    assert_eq!(version(&path), 3);
+    let before = rows(&path);
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.first_launch().unwrap(), None);
+    assert!(store.is_active().unwrap());
+    assert!(!store.paused().unwrap());
+    let games = store.games().unwrap();
+    let named = |name: &str| games.iter().find(|game| game.name == name).unwrap();
+    assert_eq!(games.len(), 5);
+    assert!(named("Vieux Donjon").ignored);
+    assert_eq!(games.iter().filter(|game| game.ignored).count(), 1);
+    // The name the player gave, not the one of the store.
+    let comet = named("Ma comète");
+    assert_eq!(comet.title.as_ref().unwrap().id, "900002");
+
+    let report = report(&store.sessions().unwrap(), &Utc);
+    assert_eq!((report.total_ms, report.sessions), (15_300_821, 5));
+    assert_eq!(
+        report.by_game[&named("Lune Rousse").id].duration_ms,
+        9_000_321
+    );
+    assert_eq!(report.by_game[&comet.id].duration_ms, 4_200_000);
+    drop(store);
+    let copy = folder.path().join("playprint.v3.bak");
+    assert_eq!((rows(&path), rows(&copy)), (before.clone(), before));
+}
+
+#[test]
+fn version_0_2_0_without_any_session_is_not_a_new_player() {
+    let (_folder, path) = saved(LOT_2B_EMPTY);
+    assert_eq!((version(&path), rows(&path).len()), (3, 0));
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.first_launch().unwrap(), None);
+    assert!(store.is_active().unwrap());
+    assert!(!store.paused().unwrap());
+    let key = r"d:\jeux\potager\potager.exe".to_owned();
+    store
+        .add_game("Potager", r"D:\Jeux\Potager\potager.exe", &[key], 0)
+        .unwrap();
+    drop(store);
+    let game = r"D:\Jeux\Potager\potager.exe";
+    let (before, after, status) = play_a_minute(&path, game, false);
+    assert_eq!((before, after), (0, 60_000));
+    assert!(matches!(status, Status::InGame { .. }));
+}
+
 /// A PC where one program stays in front, two seconds later at each look.
 struct Playing {
     now: std::sync::atomic::AtomicU64,
@@ -280,6 +336,7 @@ fn play_a_minute(path: &Path, game: &'static str, resume: bool) -> (u64, u64, St
 fn whoever_already_played_is_asked_nothing_and_keeps_counting() {
     for (database, game) in [
         (LOT_1, r"E:\Hollow Quest\hollow.exe"),
+        (LOT_2B, r"D:\Jeux\Lune Rousse\lune.exe"),
         (LOT_3C, r"D:\Jeux\Potager\potager.exe"),
     ] {
         let (_folder, path) = saved(database);
