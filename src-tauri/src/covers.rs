@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -84,10 +84,53 @@ impl Transport for NoNetwork {
     }
 }
 
+/// For a validation of the test identity: the pictures of these games only, a
+/// few times. The title search stays closed.
+struct Few<T> {
+    network: T,
+    apps: Vec<u32>,
+    left: AtomicUsize,
+}
+
+const FEW: usize = 10;
+
+impl<T: Transport> Few<T> {
+    /// `apps` as in `49520,1055540`.
+    fn new(network: T, apps: &str) -> Self {
+        Self {
+            network,
+            apps: apps.split(',').filter_map(|app| app.parse().ok()).collect(),
+            left: AtomicUsize::new(FEW),
+        }
+    }
+}
+
+impl<T: Transport> Transport for Few<T> {
+    fn get(&self, url: &str, limit: usize, cancel: &Cancel) -> Result<Reply, Failed> {
+        let named = |app: &u32| url.contains(&format!("/apps/{app}/"));
+        if !self.apps.iter().any(named) {
+            return Err(Failed);
+        }
+        let take = |left: usize| left.checked_sub(1);
+        self.left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, take)
+            .map_err(|_| Failed)?;
+        self.network.get(url, limit, cancel)
+    }
+}
+
+/// Invented games are never asked of Steam, except those a validation names.
+fn network_of_a_validation() -> Box<dyn Transport> {
+    match std::env::var("PLAYPRINT_TEST_DOWNLOADS") {
+        Ok(apps) => Box::new(Few::new(WinHttp, &apps)),
+        Err(_) => Box::new(NoNetwork),
+    }
+}
+
 pub fn prepare(app: &AppHandle, folder: PathBuf) {
-    // Invented games are never asked of Steam.
+    // Only the test identity can have invented stores.
     let engine = match detection::invented_stores(app) {
-        Some(stores) => Covers::new(folder, Caches::under(&stores), Box::new(NoNetwork)),
+        Some(stores) => Covers::new(folder, Caches::under(&stores), network_of_a_validation()),
         None => Covers::new(folder, Caches::of_this_pc(), Box::new(WinHttp)),
     };
     let (wake, wakes) = mpsc::sync_channel(1);
@@ -596,5 +639,34 @@ mod tests {
         assert_eq!(gallery.engine.bytes(7, false), None);
         assert_eq!(folder.path().join("covers").read_dir().unwrap().count(), 0);
         assert!(original.exists(), "the player's file is not Playprint's");
+    }
+
+    #[test]
+    fn a_validation_only_downloads_the_pictures_it_names() {
+        struct Counted(Arc<AtomicUsize>);
+        impl Transport for Counted {
+            fn get(&self, _: &str, _: usize, _: &Cancel) -> Result<Reply, Failed> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(Reply::NotFound)
+            }
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let few = Few::new(Counted(asked.clone()), "49520,1055540");
+        let get = |url: &str| few.get(url, 1, &Cancel::default()).is_ok();
+        let image = |app: u32| {
+            format!("https://shared.steamstatic.com/store_item_assets/steam/apps/{app}/a.jpg")
+        };
+        assert!(!get(&image(4952)));
+        assert!(!get(&image(149_520)));
+        assert!(!get(
+            "https://store.steampowered.com/api/storesearch/?term=Lune"
+        ));
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        for turn in 0..12 {
+            assert_eq!(get(&image(49_520)), turn < FEW);
+        }
+        assert!(!get(&image(1_055_540)));
+        assert_eq!(asked.load(Ordering::Relaxed), FEW);
+        assert!(Few::new(NoNetwork, "").apps.is_empty());
     }
 }
