@@ -357,7 +357,7 @@ mod tests {
             std::fs::write(&exe, "").unwrap();
             let file = Checks::default().game_file(&exe).unwrap();
             let added = self.tracking.change(|tracker| {
-                tracker.finish_first_launch(false, None).unwrap();
+                tracker.finish_first_launch(false, None, None).unwrap();
                 tracker.add_game(name, &file).unwrap()
             });
             added.unwrap();

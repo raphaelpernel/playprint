@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
 
     let mut store = Store::open(&database)?;
-    store.finish_first_launch(true, None)?;
+    store.finish_first_launch(true, None, None)?;
     store.apply_titles(SourceId::Steam, &found, true, now - 40 * DAY)?;
     let ids = GAMES.map(|(_, name, ..)| id_of(&store, name));
     let [comet, island, moon, winter, star, _] = ids.map(Option::unwrap_or_default);

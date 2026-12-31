@@ -47,8 +47,12 @@ pub type Held = Mutex<Result<Tracker, String>>;
 
 pub const EXTENSION: &str = "playprint";
 const DATABASE: &str = "playprint.db";
-/// Copies made before each restore.
+/// Copies made before each restore and each update.
 const COPIES: &str = "copies";
+const BEFORE_RESTORE: &str = "Avant restauration ";
+const BEFORE_UPDATE: &str = "Avant mise à jour ";
+/// Of those made before an update. The others are never deleted by themselves.
+const UPDATES_KEPT: usize = 2;
 /// Files that could not be read, one folder for each time.
 const UNREADABLE: &str = "unreadable";
 /// There, the database that takes the place of the unreadable one.
@@ -384,7 +388,7 @@ impl Vault {
         switch: impl FnOnce(&mut dyn FnMut() -> Result<PathBuf, VaultError>) -> Result<(), VaultError>,
     ) -> Result<PathBuf, VaultError> {
         let no_copy = |error: VaultError| VaultError::NoCopy(Box::new(error));
-        let copy = self.new_copy(now_said).map_err(no_copy)?;
+        let copy = self.new_copy(BEFORE_RESTORE, now_said).map_err(no_copy)?;
         self.at(Step::Copy)
             .map_err(VaultError::from)
             .and_then(|()| self.write(covers, &copy, now_utc_ms))
@@ -415,6 +419,52 @@ impl Vault {
             self.tidy(&name);
         }
         Ok(copy)
+    }
+
+    /// Copies everything before another Playprint takes the place of this one.
+    /// The tracker must be held, so that the last session is in it.
+    pub fn copy_before_update(
+        &self,
+        covers: &Covers,
+        (now_utc_ms, now_said): (i64, &str),
+    ) -> Result<PathBuf, VaultError> {
+        let no_copy = |error: VaultError| VaultError::NoCopy(Box::new(error));
+        let copy = self.new_copy(BEFORE_UPDATE, now_said).map_err(no_copy)?;
+        self.at(Step::Copy)
+            .map_err(VaultError::from)
+            .and_then(|()| self.write(covers, &copy, now_utc_ms))
+            .map_err(no_copy)?;
+        let mut earlier = self.copies(BEFORE_UPDATE);
+        // The one just written stays, whatever the clock of Windows says.
+        earlier.retain(|path| *path != copy);
+        for path in earlier.iter().rev().skip(UPDATES_KEPT - 1) {
+            let _ = fs::remove_file(path);
+        }
+        Ok(copy)
+    }
+
+    /// The copies made for this reason, the last one at the end.
+    fn copies(&self, why: &str) -> Vec<PathBuf> {
+        let entries = listed(&self.root.join(COPIES)).unwrap_or_default();
+        let is_ours = |entry: &DirEntry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            entry.file_type().is_ok_and(|kind| kind.is_file())
+                && name.starts_with(why)
+                && Path::new(&*name)
+                    .extension()
+                    .is_some_and(|own| own == EXTENSION)
+        };
+        let mut copies: Vec<_> = entries
+            .iter()
+            .filter(|entry| is_ours(entry))
+            .map(DirEntry::path)
+            .collect();
+        copies.sort_by_key(|path| {
+            let modified = path.metadata().and_then(|about| about.modified());
+            (modified.ok(), path.clone())
+        });
+        copies
     }
 
     /// Finishes what the player confirmed before the last stop, then opens the
@@ -596,7 +646,7 @@ impl Vault {
     /// passed without activating the tracking.
     fn prepare(&self, staged: &Staged, next: &Path, covers: &str) -> Result<(), VaultError> {
         let mut store = Store::open(next)?;
-        store.finish_first_launch(false, None)?;
+        store.finish_first_launch(false, None, None)?;
         store.replace_with(&staged.database(), covers, &mut || self.at(Step::Rows))?;
         store.close_whole()?;
         File::options().write(true).open(next)?.sync_all()?;
@@ -697,10 +747,9 @@ impl Vault {
     }
 
     /// A place that no other copy has.
-    fn new_copy(&self, now_said: &str) -> Result<PathBuf, VaultError> {
+    fn new_copy(&self, why: &str, now_said: &str) -> Result<PathBuf, VaultError> {
         let folder = self.own_folder(COPIES)?;
-        let named =
-            |more: &str| folder.join(format!("Avant restauration {now_said}{more}.{EXTENSION}"));
+        let named = |more: &str| folder.join(format!("{why}{now_said}{more}.{EXTENSION}"));
         let mut path = named("");
         let mut number = 2;
         while is_taken(&path) {
@@ -727,17 +776,7 @@ impl Vault {
 
     /// The copy made before the last restore.
     pub fn last_copy(&self) -> Option<PathBuf> {
-        let copies = listed(&self.root.join(COPIES)).ok()?;
-        copies
-            .iter()
-            .map(DirEntry::path)
-            .filter(|path| path.extension().is_some_and(|own| own == EXTENSION))
-            .max_by_key(|path| {
-                (
-                    path.metadata().and_then(|about| about.modified()).ok(),
-                    path.clone(),
-                )
-            })
+        self.copies(BEFORE_RESTORE).pop()
     }
 
     /// Removes what a crash left, and the pictures of replaced data.
@@ -918,7 +957,9 @@ fn delete_copies(folder: &Path) -> io::Result<()> {
         }
         let path = copy.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let is_ours = name.starts_with("Avant restauration ")
+        let is_ours = [BEFORE_RESTORE, BEFORE_UPDATE]
+            .iter()
+            .any(|why| name.starts_with(why))
             && (name.ends_with(".playprint") || name.ends_with(".tmp"));
         if is_ours {
             gone(fs::remove_file(&path))?;

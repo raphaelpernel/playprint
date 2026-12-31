@@ -109,7 +109,7 @@ impl Bench {
     /// Two games, one with the player's picture, and three sessions.
     fn player() -> Self {
         let bench = Self::new();
-        bench.with(|tracker| tracker.finish_first_launch(true, None).unwrap());
+        bench.with(|tracker| tracker.finish_first_launch(true, None, None).unwrap());
         let (one, two) = (bench.add("Lune Rousse"), bench.add("Vieux Donjon"));
         bench.play(Some("Lune Rousse"), 600);
         bench.play(None, 200);
@@ -334,7 +334,7 @@ fn a_backup_brings_everything_to_another_pc() {
     );
 
     let new = Bench::new();
-    new.with(|tracker| tracker.finish_first_launch(true, None).unwrap());
+    new.with(|tracker| tracker.finish_first_launch(true, None, None).unwrap());
     let copy = new.restore(&file).unwrap();
     assert_eq!(new.state(), old.state());
     assert_eq!(new.total_seconds(), 660);
@@ -792,7 +792,7 @@ const RESTORING_STEPS: [Step; 8] = [
 /// Other data than `Bench::player`, with the same numbers for other games.
 fn other() -> Bench {
     let bench = Bench::new();
-    bench.with(|tracker| tracker.finish_first_launch(true, None).unwrap());
+    bench.with(|tracker| tracker.finish_first_launch(true, None, None).unwrap());
     for (name, width) in [
         ("Fort Cendré", 11),
         ("Marée Haute", 12),
@@ -905,7 +905,7 @@ fn what_belongs_to_this_pc_stays() {
     let active = Bench::player().save_elsewhere();
     // Installed, explored, never activated: a restore does not activate it.
     let bench = Bench::new();
-    bench.with(|tracker| tracker.finish_first_launch(false, None).unwrap());
+    bench.with(|tracker| tracker.finish_first_launch(false, None, None).unwrap());
     bench.restore(active.path().join("file").as_path()).unwrap();
     let (is_active, step) = bench.with(|tracker| (tracker.is_active(), tracker.first_launch()));
     assert_eq!((is_active, step), (false, None));
@@ -1006,7 +1006,7 @@ fn an_erasure_that_stops_anywhere_is_finished_at_the_next_start() {
         }
     }
     // Once over, the next starts erase nothing.
-    bench.with(|tracker| tracker.finish_first_launch(true, None).unwrap());
+    bench.with(|tracker| tracker.finish_first_launch(true, None, None).unwrap());
     bench.add("Lune Rousse");
     bench.play(Some("Lune Rousse"), 60);
     bench.with(Tracker::stop);
@@ -1738,4 +1738,77 @@ fn a_detection_asked_before_an_erasure_never_starts_after_it() {
     assert_ne!(current(), Some(asked_for));
     // Nobody has read yet what Playprint looks at: no detection at all.
     assert_eq!(bench.with(|tracker| tracker.may_look_for_games()), None);
+}
+
+#[test]
+fn a_copy_before_an_update_can_be_restored_and_two_are_kept() {
+    let bench = Bench::new();
+    let game = bench.add("Lune Rousse");
+    bench.draw(game, 30);
+    bench.play(Some("Lune Rousse"), 600);
+    bench.with(|tracker| tracker.hold().unwrap());
+    let total = bench.total_seconds();
+    let copy = |said| {
+        let copied = bench.vault.copy_before_update(&bench.covers, (NOW, said));
+        copied.unwrap()
+    };
+    let first = copy("2027-01-01");
+    // It is not the copy of a restore.
+    assert_eq!(bench.vault.last_copy(), None);
+    let staged = bench.vault.inspect(&first).unwrap();
+    assert_eq!(staged.summary.total_ms / 1000, total);
+    drop(staged);
+    let second = copy("2027-01-02");
+    let third = copy("2027-01-03");
+    assert_eq!(
+        [&first, &second, &third].map(|path| path.exists()),
+        [false, true, true]
+    );
+
+    bench.with(Tracker::release);
+    let restored = bench.restore(&second).unwrap();
+    assert_eq!(bench.vault.last_copy(), Some(restored));
+    assert_eq!(
+        (bench.total_seconds(), bench.picture_width(game)),
+        (total, Some(30))
+    );
+    bench.erase().unwrap();
+    assert!(!third.exists());
+}
+
+#[test]
+fn a_copy_before_an_update_that_fails_leaves_nothing() {
+    for failing in [Step::Copy, Step::Snapshot, Step::Write, Step::Place] {
+        let mut bench = Bench::new();
+        bench.vault.probe = Box::new(move |step| {
+            if step == failing {
+                return Err(ErrorKind::StorageFull.into());
+            }
+            Ok(())
+        });
+        let refused = bench.vault.copy_before_update(&bench.covers, (NOW, SAID));
+        let said = refused.unwrap_err().to_string();
+        assert!(said.contains("assez de place"), "{failing:?}: {said}");
+        let copies = listed(&bench.data().join(COPIES)).unwrap_or_default();
+        assert!(copies.is_empty(), "{failing:?}");
+    }
+}
+
+#[test]
+fn what_was_said_about_updates_belongs_to_this_pc() {
+    let bench = Bench::new();
+    bench.with(|tracker| {
+        tracker.set_update_check(true).unwrap();
+        tracker.set_update_checked(5).unwrap();
+    });
+    let saved = bench.save("mine.playprint");
+    bench.with(|tracker| {
+        tracker.set_update_check(false).unwrap();
+        tracker.set_update_checked(9).unwrap();
+    });
+    bench.restore(&saved).unwrap();
+    bench.with(|tracker| {
+        assert_eq!(tracker.update_check().unwrap(), Some(false));
+        assert_eq!(tracker.update_checked().unwrap(), Some(9));
+    });
 }
