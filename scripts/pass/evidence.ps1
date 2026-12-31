@@ -15,7 +15,7 @@ function Save-Evidence([string]$folder, [string]$from, [string]$why) {
   $lines = @((Get-Date).ToString('HH:mm:ss.fff'), $why)
   # One that fails does not lose the others.
   try { Get-ChildItem -LiteralPath $from -File | Copy-Item -Destination $folder } catch { $lines += "data: $_" }
-  foreach ($one in Get-Process playprint-test -ErrorAction SilentlyContinue) {
+  foreach ($one in Get-TestApps) {
     try {
       $lines += "process $($one.Id), window answers: $($one.Responding), started $($one.StartTime.ToString('HH:mm:ss.fff'))"
       $lines += $one.Threads | ForEach-Object { "  thread $($_.Id) $($_.ThreadState) $(if ($_.ThreadState -eq 'Wait') { $_.WaitReason }) $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" }

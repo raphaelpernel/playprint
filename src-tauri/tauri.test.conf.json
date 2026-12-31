@@ -3,7 +3,13 @@
   "mainBinaryName": "playprint-test",
   "identifier": "fr.playprint.desktop.test",
   "bundle": {
-    "publisher": "Playprint Test"
+    "publisher": "Playprint Test",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "skip",
+        "silent": null
+      }
+    }
   },
   "plugins": {
     "updater": {

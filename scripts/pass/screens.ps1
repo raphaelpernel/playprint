@@ -69,7 +69,7 @@ function Test-Screens {
   } finally { $env:PLAYPRINT_TEST_DOWNLOADS = $null }
 
   # The first launch, with the same invented stores and no permission to ask.
-  Remove-TestData
+  Reset-Test
   $process = Open-App $app
   foreach ($theme in 'dark', 'light') {
     Invoke-App 'set_theme' @{ theme = $theme } | Out-Null

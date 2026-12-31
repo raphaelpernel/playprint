@@ -72,7 +72,7 @@ function Test-Window {
   [void](Start-Build $app)
   $shown = Wait-For { [Win]::IsWindowVisible($window) }
   [Guard]::Rest(1200)
-  $running = @(Get-Process playprint-test -ErrorAction SilentlyContinue)
+  $running = @(Get-TestApps)
   Check 'Un second lancement la ramène, sans second programme' ($shown -and $running.Count -eq 1 -and $running[0].Id -eq $process.Id)
 
   Invoke-TrayMenu $process.Id 'Quitter' "$Out\fenetre\3-menu.png"

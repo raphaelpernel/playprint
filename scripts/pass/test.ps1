@@ -172,9 +172,9 @@ try {
   Check 'A killed script leaves no process behind' ($orphan.WaitForExit(3000))
 
   # When it must not start.
-  Check 'Nobody there: it may start' (-not (Get-Refusal 'nobody' $false 120))
+  Check 'Nobody there: it may start' (-not (Get-Refusals 'nobody' $false 120))
   $cases = @(('game', $false, 900), ('launcher', $false, 900), ('unknown', $false, 900), ('', $false, 900), ('Nobody', $false, 900), ('nobody', $true, 900), ('nobody', $false, 119.9), ('nobody', $false, 0))
-  Check 'A game, a launcher, a full screen, a recent input or no answer: refused' (-not ($cases | Where-Object { -not (Get-Refusal $_[0] $_[1] $_[2]) }))
+  Check 'A game, a launcher, a full screen, a recent input or no answer: refused' (-not ($cases | Where-Object { -not (Get-Refusals $_[0] $_[1] $_[2]) }))
 
   # The installed Playprint, here a windowless program of the same name.
   Copy-Item $ping "$work\playprint.exe"
@@ -182,122 +182,12 @@ try {
   $named = & $start "$work\playprint.exe"
   $seen = Get-PlayerProcesses
   Check 'The installed Playprint is seen when it runs' ($named.Id -in $seen -and $named.Id -notin $already)
-  $said = Get-Refusal 'nobody' $false 900 $seen
-  Check 'The pass is then refused, in plain words, before any other reason' ($said -match 'Playprint est ouvert.*Quitter' -and (Get-Refusal 'game' $true 0 $seen) -ceq $said)
+  $said = Get-Refusals 'nobody' $false 900 $seen
+  Check 'The pass is then refused, in plain words' ($said -match 'Playprint est ouvert.*Quitter')
+  $all = @(Get-Refusals 'game' $true 0 $seen)
+  Check 'Every reason is said, that one first' ($all.Count -eq 4 -and $all[0] -ceq $said)
   $named | Stop-Process -Force
   [void]$named.WaitForExit(2000)
-  # The real command, `-Check` included, asks with these processes.
-  Check 'The pass asks before it starts' ((Get-Content "$PSScriptRoot\..\pass.ps1" -Raw) -match '(?s)Get-Refusal [^\r\n]*\(Get-PlayerProcesses\).*\$obstacle = Get-Obstacle\s+if \(\$obstacle\)[^\r\n]*Exit-Pass 2 \}\s+if \(\$onlyCheck\)')
-
-  # Tidying up, in invented places.
-  $roots = @{ Local = "$work\local"; Roaming = "$work\roaming"; Programs = "$work\menu"; Desktop = "$work\bureau"; Registry = $registry }
-  $invented = Get-TestPlaces $roots
-  $uninstalls = Split-Path $invented.Keys[0]
-  # Names that only look alike are somebody else's.
-  $kept = "$work\local\Playprint", "$work\local\fr.playprint.desktop", "$work\menu", "$work\menu\Dossier", "$work\bureau", "$work\local\Playprint Testing", "$work\local\fr.playprint.desktop.testing"
-  $shell = New-Object -ComObject WScript.Shell
-  function Set-Link([string]$file, [string]$target) { $link = $shell.CreateShortcut($file); $link.TargetPath = $target; $link.Save() }
-  New-Item -ItemType Directory -Force ($invented.Folders + $kept) | Out-Null
-  foreach ($folder in $invented.Folders + $kept) { Set-Content "$folder\fichier.txt" 'x' }
-  New-Item -Force ($invented.Keys + "$uninstalls\Playprint" + "$uninstalls\Playprint Testing" + $invented.Lists) | Out-Null
-  foreach ($value in 'Playprint', 'Playprint Test', 'Playprint Testing') {
-    foreach ($list in $invented.Lists) { New-ItemProperty $list $value -Value 'x' | Out-Null }
-  }
-  $links = "$work\menu\Playprint.lnk", "$work\menu\Playprint Testing.lnk", "$work\menu\Playprint Test 2.lnk", "$work\menu\Dossier\Playprint Test.lnk"
-  # Even when they start the test program.
-  foreach ($link in $links + $invented.Links[0]) { Set-Link $link $invented.Target }
-  # The exact name, for another program.
-  Set-Link $invented.Links[1] "$work\local\Playprint Testing\playprint-test.exe"
-  Check 'It sees everything that is left' (@(Get-Left $invented).Count -eq 9)
-  Clear-Places $invented 2
-  Check 'A shortcut of that name which starts something else stays, and is reported' ((Test-Path $invented.Links[1]) -and "$(Get-Left $invented)" -ceq $invented.Links[1])
-  Set-Content $invented.Links[1] 'x'
-  Clear-Places $invented 2
-  Check 'So does one that cannot be read' (Test-Path $invented.Links[1])
-  Set-Link $invented.Links[1] $invented.Target
-  Clear-Places $invented
-  Check 'It leaves nothing of the test identity' (-not (Get-Left $invented))
-  Check 'It leaves the rest alone' (-not ($kept | Where-Object { -not (Test-Path "$_\fichier.txt") }) -and (Test-Path "$uninstalls\Playprint") -and (Test-Entry $invented.Lists[0] 'Playprint') -and (Test-Entry $invented.Lists[1] 'Playprint') -and -not ($links | Where-Object { -not (Test-Path $_) }))
-  Check 'Similar names stay, in the folders, the keys, the startup lists and the shortcuts' ((Test-Path "$uninstalls\Playprint Testing") -and -not ($invented.Lists | Where-Object { -not (Test-Entry $_ 'Playprint Testing') }) -and (Test-Path "$work\menu\Playprint Testing.lnk") -and (Test-Path "$work\local\Playprint Testing\fichier.txt"))
-  # One place changed among the right ones: refused, and nothing is deleted.
-  function Test-Refused([string]$kind, $value) {
-    $wrong = Get-TestPlaces $roots
-    $wrong[$kind] = $value
-    New-Item -ItemType Directory -Force $invented.Folders[0] | Out-Null
-    $refused = try { Clear-Places $wrong 1; $false } catch { $true }
-    $refused -and (Test-Path $invented.Folders[0])
-  }
-  Check 'A place of the installed Playprint is refused' ((Test-Refused 'Folders' @("$work\local\Playprint")) -and (Test-Path "$work\local\Playprint\fichier.txt"))
-  Check 'So is its shortcut' ((Test-Refused 'Links' @($links[0])) -and (Test-Path $links[0]))
-  Check 'So is the right last name in another folder' (Test-Refused 'Folders' @("$work\ailleurs\Playprint Test", $invented.Folders[1], $invented.Folders[2]))
-  Clear-Places $invented
-
-  # Where everything starts from.
-  $kept = $env:LOCALAPPDATA
-  try {
-    $bad = foreach ($base in '', 'relatif', '\racine', 'C:', 'C:\', 'C:relatif', '\\serveur\partage', "$work\local\..\local", "$work/local") {
-      $env:LOCALAPPDATA = $base
-      if (-not $(try { [void](Get-TestPlaces); $false } catch { $true })) { "environment '$base'" }
-      $other = $roots.Clone(); $other.Local = $base
-      if (-not $(try { [void](Get-TestPlaces $other); $false } catch { $true })) { "root '$base'" }
-      if (-not $(try { Remove-Tree $base; $false } catch { $true })) { "deletion '$base'" }
-    }
-  } finally { $env:LOCALAPPDATA = $kept }
-  Check 'An empty, relative or incomplete base is refused' (-not $bad) ($bad -join ', ')
-
-  # Links towards a folder named like the real one, which must survive.
-  $real = "$work\ailleurs\Playprint"
-  New-Item -ItemType Directory "$real\sous" -Force | Out-Null
-  Set-Content "$real\heures.txt" 'x'; Set-Content "$real\sous\heures.txt" 'x'
-  $safe = { (Test-Path "$real\heures.txt") -and (Test-Path "$real\sous\heures.txt") }
-  New-Item -ItemType Junction $invented.Folders[0] -Value $real | Out-Null
-  New-Item -ItemType Directory "$($invented.Folders[1])\a" | Out-Null
-  New-Item -ItemType Junction "$($invented.Folders[1])\a\lien" -Value $real | Out-Null
-  New-Item -ItemType Junction $invented.Folders[2] -Value "$work\nulle-part" -ErrorAction SilentlyContinue | Out-Null
-  Clear-Places $invented
-  Check 'A junction is removed, at the folder or inside it, and what it points to survives' ((& $safe) -and -not (Get-Left $invented))
-  # Windows may refuse symbolic links to an ordinary account.
-  $linked = try { New-Item -ItemType Directory $invented.Folders[1] | Out-Null; New-Item -ItemType SymbolicLink "$($invented.Folders[1])\dossier" -Value $real -ErrorAction Stop | Out-Null; New-Item -ItemType SymbolicLink "$($invented.Folders[1])\fichier" -Value "$real\heures.txt" -ErrorAction Stop | Out-Null; $true } catch { $false }
-  Clear-Places $invented
-  Check 'So is a symbolic link' ((& $safe) -and -not (Get-Left $invented)) $(if (-not $linked) { 'not tried: Windows refuses to make one here' })
-  # Read only, and deeper than the usual limit of Windows.
-  $deep = "\\?\$($invented.Folders[1])" + ("\$('d' * 100)" * 4)
-  [void][IO.Directory]::CreateDirectory($deep)
-  [IO.File]::WriteAllText("$deep\fichier.txt", 'x')
-  [IO.File]::SetAttributes("$deep\fichier.txt", 'ReadOnly')
-  Clear-Places $invented
-  Check 'A deep folder and a read only file go too' (-not (Get-Left $invented))
-
-  # What a pass killed at any step may leave, then `-Clean` twice. The number of a
-  # dead script, once written in a journal, no longer decides anything.
-  $out = "$work\passage"
-  $steps = [ordered]@{
-    'nothing' = { }
-    'a setup half done' = { New-Item -ItemType Directory $invented.Folders[0] | Out-Null; Set-Content "$($invented.Folders[0])\playprint-test.exe" 'x' }
-    'folders without the uninstall entry' = { New-Item -ItemType Directory $invented.Folders | Out-Null; Set-Link $invented.Links[0] $invented.Target }
-    'a shortcut half written' = { [IO.File]::WriteAllText($invented.Links[1], '') }
-    'the entry without the folder' = { New-Item -Force $invented.Keys | Out-Null }
-    'the startup line alone' = { New-ItemProperty $invented.Lists[0] 'Playprint Test' -Value 'x' | Out-Null }
-    'invented data' = { New-Item -ItemType Directory "$out\invente\magasins", "$out\sans-boutique" | Out-Null }
-    'the setup that the app started' = { New-Item -ItemType Directory "$out\temporaire\playprint-abc" | Out-Null; Set-Content "$out\temporaire\playprint-abc\Playprint-9.1.0-setup.exe" 'x' }
-    'an old journal' = { New-Item -ItemType Directory $out -Force | Out-Null; Set-Content "$out\en-cours.txt" "$PID"; New-Item -ItemType Directory $invented.Folders[1] | Out-Null }
-  }
-  # Closed, then while a program named like the installed Playprint runs.
-  $bad = foreach ($open in $false, $true) {
-    if ($open) { $named = & $start "$work\playprint.exe" }
-    foreach ($step in $steps.Keys) {
-      & $steps[$step]
-      $dirty = [bool](Get-Left $invented)
-      $first = "$(Invoke-Clean $invented $out)"
-      $clean = -not (Get-Left $invented) -and -not (Test-Path "$out\invente") -and -not (Test-Path "$out\sans-boutique") -and -not (Test-Path "$out\temporaire")
-      $second = "$(Invoke-Clean $invented $out)"
-      if (-not $clean -or $dirty -ne ($first -match '^Nettoyé') -or $second -cne 'Rien ne reste de la version de test.') { "$step, open $open" }
-    }
-    if ($open) { if ($named.HasExited) { 'it was closed' }; $named | Stop-Process -Force }
-  }
-  Check 'The cleaning removes what a killed pass left, at every step, then finds nothing' (-not $bad) ($bad -join ' / ')
-  $source = Get-Content "$PSScriptRoot\..\pass.ps1" -Raw
-  Check 'The pass says to clean when it finds leftovers' ($source -match 'Get-Left \$testPlaces\s+if \(\$left\) \{ return "[^\r\n]*npm run pass -- -Clean')
 
   # One pass at a time. Two scripts start together, then the winner is killed.
   $lockName = "Global\playprint-pass-$PID"
@@ -315,49 +205,13 @@ try {
   $lock = Enter-Pass $lockName
   Check 'Killed, it leaves the way free' ([bool]$lock)
   if ($lock) { $lock.Dispose() }
-  $order = 'Enter-Pass', 'if ($Clean)', '$obstacle = Get-Obstacle', '$player = Get-PlayerState', '[Own]::Begin()' | ForEach-Object { $source.IndexOf($_) }
-  Check 'The pass and its cleaning take it before anything else' (($order -join ' ') -ceq (($order | Sort-Object) -join ' ') -and $order[0] -gt 0) ($order -join ' ')
-  New-Item -ItemType Directory -Force $invented.Folders | Out-Null
-  Assert-TestPlaces (Get-TestPlaces)
-  $real = Get-TestPlaces
-  $player = Get-PlayerPlaces
-  Check 'The real places are those of the test identity only' (-not ($real.Folders + $real.Keys | Where-Object { $_ -in $player.App, $player.Entry, $player.Data -or $player.App.StartsWith("$_\") -or $player.Data.StartsWith("$_\") }))
 
-  # Where the test version may be installed by the update from the app.
-  Clear-Places $invented
-  New-Item -Force "$uninstalls\Playprint" | Out-Null
-  $own = @{ App = "$work\local\Playprint\playprint.exe"; Entry = "$uninstalls\Playprint" }
-  $say = { param($where) New-ItemProperty $own.Entry UninstallString -Value "`"$where\uninstall.exe`"" -Force | Out-Null }
-  & $say "$work\local\Playprint"
-  Check 'The free place of the test version is accepted' (-not (Get-SpotRefusal $invented $own))
-  $bad = foreach ($step in 'a setup half done', 'the entry without the folder', 'the startup line alone', 'a shortcut half written') {
-    & $steps[$step]
-    if (-not (Get-SpotRefusal $invented $own)) { $step }
-    Clear-Places $invented
-  }
-  Check 'It is refused when anything of it is already there' (-not $bad) ($bad -join ', ')
-  $bad = foreach ($where in $invented.Folders[0], $invented.Folders[0].ToUpper(), "$($invented.Folders[0])\dedans", "$work\local") {
-    & $say $where
-    if (-not (Get-SpotRefusal $invented $own)) { $where }
-  }
-  & $say "$work\local\Playprint"
-  if (-not (Get-SpotRefusal $invented @{ App = "$($invented.Folders[0])\playprint.exe"; Entry = $own.Entry })) { $bad += 'its program' }
-  Check 'And when the installed Playprint is there, inside or above' (-not $bad) ($bad -join ', ')
-  $wrong = Get-TestPlaces $roots; $wrong.Folders = @("$work\local\Playprint", $wrong.Folders[1], $wrong.Folders[2])
-  Check 'Another folder than its own is refused' ([bool](Get-SpotRefusal $wrong $own))
-  New-Item -ItemType Junction "$work\lien" -Value "$work\local" | Out-Null
-  $through = $roots.Clone(); $through.Local = "$work\lien"
-  Check 'So is one behind a link' ((Get-SpotRefusal (Get-TestPlaces $through) $own) -match 'mène ailleurs')
-  [IO.Directory]::Delete("$work\lien")
-  New-Item -Force $invented.Keys[0] | Out-Null
-  $is = { param($where) New-ItemProperty $invented.Keys[0] UninstallString -Value "`"$where\uninstall.exe`"" -Force | Out-Null; Test-Spot $invented }
-  $without = & $is $invented.Folders[0]
-  New-Item -ItemType Directory $invented.Folders[0] | Out-Null; Set-Content $invented.Target 'x'
-  Check 'What was installed must be there, and nowhere else' ((& $is $invented.Folders[0]) -and -not $without -and -not (& $is "$work\local\Playprint"))
-  Clear-Places $invented
-  $commit = 'a' * 40
-  $bad = @(($commit, "$commit modified"), ("$commit modified", "$commit modified"), ($commit, ('b' * 40)), ('', '')) | Where-Object { -not (Get-SourceRefusal $_[0] $_[1]) }
-  Check 'Setups made from other sources are refused' (-not $bad -and -not (Get-SourceRefusal $commit $commit))
+  # The order of the real command, read and not run.
+  $source = Get-Content "$PSScriptRoot\..\pass.ps1" -Raw
+  function Test-Order([string[]]$steps) { $at = $steps | ForEach-Object { $source.IndexOf($_) }; $at[0] -gt 0 -and ($at -join ' ') -ceq (($at | Sort-Object) -join ' ') }
+  Check 'The pass and its cleaning are alone before anything else' (Test-Order '$lock = Enter-Pass', 'if ($Clean) {', '. "$PSScriptRoot\harness.ps1"')
+  Check 'The last input is read before the first look at the PC' (Test-Order '$since = $desk.LastInput()', 'function Get-Obstacles', '$obstacles = @(Get-Obstacles)')
+  Check 'It asks, then watches from that input, then writes' (Test-Order '$obstacles = @(Get-Obstacles)', 'if ($obstacles) {', 'if ($onlyCheck) {', '[Own]::Begin()', '[Guard]::Start($desk, [Math]::Min(2 * $seconds, 720), $since)', 'New-Item -ItemType Directory $Out', '$pass = New-Pass', 'Add-Place $pass $work', 'Clear-TestEnvironment', '$env:TEMP = $env:TMP = "$work', 'Reset-Test; & "Test-$current"')
 
   # The app closes and opens again, as it would be seen.
   $desk = New-Object FakeDesk
@@ -374,30 +228,6 @@ try {
   Check 'Someone who comes meanwhile stops it' (Test-Stopped { Watch-Replacement 1 { @{ Apps = @(1); Setup = $false } } 20 })
   [Guard]::Stop()
 
-  # The installed Playprint, before and after.
-  $player = @{ App = "$work\local\Playprint\fichier.txt"; Entry = "$uninstalls\Playprint"; Memory = "$registry\Memory"; Lists = $invented.Lists; Links = @("$work\menu"); Data = "$work\local\fr.playprint.desktop\fichier.txt" }
-  $before = Get-PlayerState $player @()
-  Check 'Nothing moved' (-not (Compare-PlayerState $before (Get-PlayerState $player @())))
-  Check 'What the report says of it holds no path' ((Write-PlayerState $before) -match 'données : présentes, ouvert : non' -and (Write-PlayerState $before) -notmatch '\\')
-  Set-Content $player.Data 'xx'
-  Check 'Its data written is reported' ((Compare-PlayerState $before (Get-PlayerState $player @())) -eq 'data written')
-  $before = Get-PlayerState $player @()
-  Set-Content "$($player.Data)-wal" 'x'
-  Check 'So is the file beside it' ((Compare-PlayerState $before (Get-PlayerState $player @())) -eq 'data written')
-  $before = Get-PlayerState $player @()
-  Check 'Started during the pass, it is reported' ((Compare-PlayerState $before (Get-PlayerState $player @(7))) -eq 'running')
-  $open = Get-PlayerState $player @(7)
-  Set-Content $player.Data 'xxx'
-  $moved = @(Compare-PlayerState $open (Get-PlayerState $player @(7)))
-  Check 'Running from the start excuses nothing' ($moved -contains 'data written' -and $moved -contains 'running')
-  $before = Get-PlayerState $player @()
-  Set-Content $player.App 'xx'
-  Remove-ItemProperty $invented.Lists[0] 'Playprint'
-  Remove-Item "$work\menu\Playprint.lnk"
-  New-Item -Force "$($player.Memory)\Playprint Test" | Out-Null
-  $moved = @(Compare-PlayerState $before (Get-PlayerState $player @()))
-  Check 'Program, startup entry, setup memory and shortcut are reported' (-not (Compare-Object $moved 'program', 'startup entry', 'setup memory', 'shortcuts')) ($moved -join ', ')
-
   # Every script can be read, and none asks for what is forbidden.
   $scripts = Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.ps1'
   $wrong = foreach ($one in $scripts) {
@@ -407,11 +237,11 @@ try {
   }
   Check 'Every script can be read' (-not $wrong) ($wrong -join ' / ')
   # `validate-setup.ps1` stands alone, and refuses to run where Playprint is.
-  $loose = $scripts | Where-Object Name -notin 'test.ps1', 'validate-setup.ps1' | Select-String 'Remove-Item|Stop-Process' | Where-Object Line -match '\*|-c?(like|match) '
+  $loose = $scripts | Where-Object Name -notin 'test.ps1', 'test-places.ps1', 'validate-setup.ps1' | Select-String 'Remove-Item|Stop-Process' | Where-Object Line -match '\*|-c?(like|match) '
   Check 'Nothing is deleted or stopped by a part of its name' (-not $loose) ($loose -join ' / ')
   # What only runs during the pass is at least there: commands, and what the
   # scripts ask of the three classes.
-  $pass = @($scripts | Where-Object { $_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or ($_.Directory.Name -eq 'pass' -and $_.Name -ne 'test.ps1') })
+  $pass = @($scripts | Where-Object { $_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or ($_.Directory.Name -eq 'pass' -and $_.Name -notlike 'test*.ps1') })
   $trees = $pass | ForEach-Object { [Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$null) }
   $functions = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) } | ForEach-Object Name
   $commands = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) } | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique
@@ -428,10 +258,47 @@ try {
   $picture.Dispose()
   Check 'It can tell whether a program is full screen' ([Win]::FullScreen() -is [bool])
 
-  $inputs = @($scripts | Where-Object Name -ne 'test.ps1') + @(Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.cs' | Where-Object Name -ne 'guard.cs') | Select-String 'mouse_event|keybd_event|SendInput|SendKeys|\.Press\('
+  # Everything the command can reach before `-Check` stops it: nothing there may
+  # write, delete, start or stop.
+  $entry = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScriptRoot\..\pass.ps1"), [ref]$null, [ref]$null)
+  $bodies = @{}
+  foreach ($tree in $trees) { foreach ($one in $tree.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $bodies[$one.Name] = $one } }
+  $statements = $entry.EndBlock.Statements
+  $last = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match '^if \(\$onlyCheck\)' }
+  $clean = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match '^if \(\$Clean\)' }
+  # Functions are only followed when they are called. The other scripts are loaded:
+  # their own first level counts too.
+  $flat = { param($list) $list | Where-Object { $_ -isnot [Management.Automation.Language.FunctionDefinitionAst] } }
+  $todo = New-Object Collections.Queue
+  & $flat ($statements[0..$last] | Where-Object { $_ -ne $statements[$clean] }) | ForEach-Object { $todo.Enqueue($_) }
+  foreach ($tree in $trees | Where-Object { $_.Extent.File -notmatch '\\(pass|rehearse|test[^\\]*)\.ps1$' }) { & $flat $tree.EndBlock.Statements | ForEach-Object { $todo.Enqueue($_) } }
+  $reached = New-Object Collections.Generic.HashSet[string]
+  $writes = @()
+  while ($todo.Count) {
+    $tree = $todo.Dequeue()
+    foreach ($one in $tree.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true)) {
+      $command = $one.GetCommandName()
+      if ($command -and $bodies.ContainsKey($command)) { if ($reached.Add($command)) { $todo.Enqueue($bodies[$command].Body) } }
+      elseif ($command -match '^(New-Item|Set-|Remove-|Copy-|Move-|Rename-|Clear-|Add-Content|Out-File|Start-|Stop-|Invoke-)') { $writes += "$one" }
+    }
+    foreach ($one in $tree.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] }, $true)) {
+      if ("$($one.Member)" -match '^(Write|Append|Create|Delete|Move|SetValue|SetAttributes|Kill|Begin|Click|Focus|Drag|Do|RegRename)') { $writes += "$one" }
+    }
+    foreach ($one in $tree.FindAll({ $args[0] -is [Management.Automation.Language.FileRedirectionAst] }, $true)) { $writes += "$one" }
+  }
+  Check '-Check cannot reach anything that writes, starts or stops' ($reached.Contains('Get-SpotRefusal') -and $reached.Contains('Get-InappObstacles') -and $reached.Contains('Get-Refusals') -and -not $writes) ($writes -join ' / ')
+  # The startup list of Windows is read, and nothing asks the app to write it. The
+  # rehearsal only knows the preview page.
+  $startup = $scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and $_.Name -ne 'rehearse.ps1' -and ($_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') } | Select-String "#startup|set_startup|openWithWindows: true|New-ItemProperty|Set-ItemProperty"
+  Check 'No block writes a startup entry' (-not $startup) ($startup -join ' / ')
+  # A program is looked for by its name only to be refused, or through the job.
+  $byName = $scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and ($_.Name -in 'pass.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') } | Select-String 'Get-Process' | Where-Object Line -notmatch 'Get-Process -Id|est déjà ouverte|est ouverte\. Ferme-la|function Get-PlayerProcesses'
+  Check 'No program is chosen by its name alone' (-not $byName) ($byName -join ' / ')
+
+  $inputs = @($scripts | Where-Object Name -notlike 'test*.ps1') + @(Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.cs' | Where-Object Name -ne 'guard.cs') | Select-String 'mouse_event|keybd_event|SendInput|SendKeys|\.Press\('
   Check 'Every press goes through the hand that a stop releases' (-not $inputs) ($inputs -join ' / ')
   $forbidden = 'Clipboard|LockWorkStation|SetSuspendState|ChangeDisplaySettings|AppsUseLightTheme|SystemUsesLightTheme|Stop-Computer|Restart-Computer'
-  $sources = @($scripts | Where-Object { $_.Name -ne 'test.ps1' -and ($_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') }) + @(Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.cs')
+  $sources = @($scripts | Where-Object { $_.Name -notlike 'test*.ps1' -and ($_.Name -in 'pass.ps1', 'harness.ps1', 'setup.ps1' -or $_.Directory.Name -eq 'pass') }) + @(Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.cs')
   Check 'No clipboard, lock, sleep, screen or Windows theme' (-not ($sources | Select-String $forbidden))
 } finally {
   [Guard]::Stop()

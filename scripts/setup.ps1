@@ -26,7 +26,8 @@ function Invoke-Quietly([string]$file, [string[]]$options) {
   $run.ExitCode
 }
 function Install-Setup([string]$setup) {
-  $code = Invoke-Quietly $setup '/S'
+  # No shortcut: nothing could prove later that one is ours.
+  $code = Invoke-Quietly $setup @('/S', '/NS')
   if ($code) { throw "Setup: exit code $code" }
 }
 # The pages a player sees, answered through messages to their own buttons.
@@ -42,7 +43,7 @@ function Push-Control([IntPtr]$dialog, [string]$text) {
 }
 function Install-WithPages([string]$setup) {
   [Own]::Installing = $false
-  $run = Start-Process $setup -PassThru
+  $run = Start-Process $setup '/NS' -PassThru
   $dialog = Wait-For { [Win]::Find($run.Id, '#32770', $true) } 15
   Push-Control $dialog 'Suivant*'
   $default = Wait-For { Find-Control $dialog 'Désinstaller avant*' }
@@ -72,7 +73,8 @@ function Install-WithPages([string]$setup) {
 function Uninstall-App([string[]]$options) {
   [void](Invoke-Quietly "$install\uninstall.exe" $options)
   # The uninstaller goes on from a copy of itself.
-  [void](Wait-For { -not (Test-Path $install) -and -not (Test-Path $entry) } 15)
+  # Its folder may stay, with the mark of a pass.
+  [void](Wait-For { -not (Test-Path "$install\uninstall.exe") -and -not (Test-Path $entry) } 15)
 }
 function Get-Kept($overview) {
   $games = $overview.games | Sort-Object id | ForEach-Object { "$($_.id)|$($_.name)|$($_.path)|$($_.totalMs)|$($_.sessions)" }

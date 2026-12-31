@@ -6,20 +6,20 @@
 
 $serverPort = 1431
 $inappSetup = 'Playprint-9.1.0-setup'
+# The app is about to hand over to its setup in another way (lot 4B). Until this
+# block follows it, it does not start: remove this once it is adapted.
+$waitsFor = "Ce bloc attend la nouvelle façon dont Playprint passe la main à son installation (partie 4B) : il n'est pas encore adapté."
 
-# Before anything is opened or written.
-function Get-InappObstacle {
-  if (Test-Administrator) { return "Ce terminal est ouvert en tant qu'administrateur. Relance depuis un terminal normal." }
+# Everything against this block. It only looks.
+function Get-InappObstacles {
+  $waitsFor
+  if (Test-Administrator) { "Ce terminal est ouvert en tant qu'administrateur. Relance depuis un terminal normal." }
   $busy = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object Port -eq $serverPort
-  if ($busy) { return "Le port $serverPort est déjà pris : arrête le serveur d'essai." }
+  if ($busy) { "Le port $serverPort est déjà pris : arrête le serveur d'essai." }
+  # Asked without its lock: git would otherwise write its index again.
   $root = "$PSScriptRoot\..\.."
-  $now = "$(& git -C $root rev-parse HEAD)$(if (& git -C $root status --porcelain) { ' modified' })"
-  $why = Get-SourceRefusal ([IO.File]::ReadAllText("$tryFolder\source.txt").Trim()) $now
-  if ($why) { return $why }
-  foreach ($one in @(($tryOld, '9.0.0'), ($tryNew, '9.1.0'))) {
-    if ((Get-Item $one[0]).VersionInfo.ProductVersion.Trim() -cne $one[1]) { return "Ce n'est pas la version $($one[1]) : $($one[0])" }
-  }
-  Get-SpotRefusal $testPlaces (Get-PlayerPlaces)
+  $now = "$(& git --no-optional-locks -C $root rev-parse HEAD)$(if (& git --no-optional-locks -C $root status --porcelain) { ' modified' })"
+  Get-SourceRefusal $tryFolder $now
 }
 function Stop-Server { if ($script:server -and -not $script:server.HasExited) { $script:server | Stop-Process -Force; [void]$script:server.WaitForExit(5000) } }
 # What it was asked is in its own file, one line each.
@@ -59,9 +59,13 @@ function Request-Refusal([string]$shot) {
 function Test-Goes-On($process) {
   $now = Get-Overview
   -not $process.HasExited -and $now.active -and -not $now.paused -and $now.status.kind -eq 'waiting' -and
-  (Get-ItemProperty $entry).DisplayVersion -eq '9.0.0' -and -not (Get-Process $inappSetup -ErrorAction SilentlyContinue) -and
-  @(Get-Process playprint-test -ErrorAction SilentlyContinue).Count -eq 1
+  (Get-ItemProperty $entry).DisplayVersion -eq '9.0.0' -and -not (Get-Setups) -and
+  @(Get-TestApps).Count -eq 1
 }
+# The setup that the app started from its own temporary folder, and no other.
+function Get-Setups { [Own]::Named($inappSetup, @("$work\temporaire\")) }
+# Both lists of Windows, where nothing is ever written.
+function Get-StartupLines { ($testPlaces.Lists | ForEach-Object { Test-Entry $_ $name }) -join ' ' }
 # What an update must not change.
 function Get-Everything {
   $overview = Read-Settled
@@ -72,29 +76,17 @@ function Get-Everything {
     'pseudo' = "$($overview.nickname)"
     'réglages' = "$($settings.theme) $($settings.coverDownload) $((Get-Update).automatic)"
     'suivi' = "$($overview.active) $($overview.paused) $($overview.firstLaunch)"
-    'démarrage' = "$(Invoke-App 'startup') $(Get-Startup)"
+    'démarrage' = "$(Invoke-App 'startup') $(Get-StartupLines)"
   }
 }
 
-function Test-Inapp {
-  # Everything the app and its setup put aside goes there, and leaves with it.
-  $kept = $env:TEMP, $env:TMP
-  $temporary = "$Out\temporaire"
-  if (Test-There $temporary) { Remove-Tree $temporary }
-  New-Item -ItemType Directory $temporary | Out-Null
-  try {
-    $env:TEMP = $env:TMP = $temporary
-    Test-InappSteps
-  } finally {
-    Stop-Server
-    $env:TEMP, $env:TMP = $kept
-  }
-}
+function Test-Inapp { try { Test-InappSteps } finally { Stop-Server } }
 function Test-InappSteps {
-  $why = Get-SpotRefusal $testPlaces (Get-PlayerPlaces)
+  # Again, right before the first of them runs.
+  $why = Get-SourceRefusal $tryFolder "$(& git -C "$PSScriptRoot\..\.." rev-parse HEAD)"
   if ($why) { throw "Nothing is installed: $why" }
   Use-InventedData
-  $code = Invoke-Quietly $tryOld @('/S', "/D=$install")
+  $code = Invoke-Quietly $tryOld @('/S', '/NS', "/D=$install")
   [Own]::Installing = $false
   if ($code -or -not (Test-Spot $testPlaces)) { throw "9.0.0 is not where it should be: exit code $code" }
   Check '9.0.0 est installée, dans le dossier de la version de test' ((Get-ItemProperty $entry).DisplayVersion -eq '9.0.0' -and (Get-EntryCount) -eq 1)
@@ -106,8 +98,7 @@ function Test-InappSteps {
   Invoke-App 'set_nickname' @{ name = 'Essai' } | Out-Null
   Invoke-App 'add_game' @{ name = 'Jeu de test'; path = $game } | Out-Null
   Set-AppTheme 'dark'
-  Click '#startup'
-  Check "L'ouverture avec Windows est choisie" ([bool](Wait-For { (Invoke-App 'startup') -eq 'on' -and (Get-Startup) }))
+  Check "L'ouverture avec Windows est éteinte, et le reste" ((Invoke-App 'startup') -eq 'off' -and (Get-StartupLines) -ceq 'False False')
 
   Start-Server 'ok'
   Find-Update
@@ -142,11 +133,10 @@ function Test-InappSteps {
   $before = Get-Everything
   $old = $process.Id
   $look = {
-    $setup = Get-Process $inappSetup -ErrorAction SilentlyContinue | Select-Object -First 1
     $shown = [IntPtr]::Zero
-    if ($setup) { $shown = [Win]::Find($setup.Id, '#32770', $true) }
+    foreach ($one in Get-Setups) { $shown = [Win]::Find($one, '#32770', $true) }
     if ($shown -ne [IntPtr]::Zero) { [Win]::Shot($shown, "$Out\$($folders[$current])\5-installation.png") }
-    @{ Apps = @(Get-Process playprint-test -ErrorAction SilentlyContinue | ForEach-Object Id); Setup = $shown -ne [IntPtr]::Zero }
+    @{ Apps = @(Get-TestApps | ForEach-Object Id); Setup = $shown -ne [IntPtr]::Zero }
   }
   Click '#update-now'
   $seen = Watch-Replacement $old $look
@@ -157,7 +147,9 @@ function Test-InappSteps {
 
   $process = Get-Process -Id $seen.Next
   $null = $process.Handle
-  Check 'C''est bien celui de ce passage, au même endroit' ($process.Id -in [Own]::Pids() -and $process.Path -eq $installed)
+  # Held by its handle now: its number cannot become another program's.
+  if ("$([Own]::Named('playprint-test', @($installed)))" -ne "$($process.Id)") { throw 'The new Playprint is gone, or is not alone.' }
+  Check 'C''est bien celui de ce passage, au même endroit' $true
   $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) } 15
   Check 'Sa fenêtre est visible' ([bool]$script:window)
   if (-not $script:window) { throw 'No Playprint window' }

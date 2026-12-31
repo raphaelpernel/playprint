@@ -7,7 +7,7 @@ Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.For
 Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\guard.cs", "$PSScriptRoot\windows.cs"
 [void][Win]::SetProcessDPIAware()
 
-$release = (Resolve-Path "$PSScriptRoot\..\target\release").Path
+$release = [IO.Path]::GetFullPath("$PSScriptRoot\..\target\release")
 $app = "$release\playprint-test.exe"
 $game = "$release\playprint-test-window.exe"
 . "$PSScriptRoot\pass\place.ps1"
@@ -21,6 +21,11 @@ $failures = 0
 $automation = [System.Windows.Automation.AutomationElement]
 $everything = [System.Windows.Automation.Condition]::TrueCondition
 
+# The test builds that run: during a pass its own only, and any other one stops it.
+function Get-TestApps {
+  if (-not [Own]::Active) { return @(Get-Process playprint-test -ErrorAction SilentlyContinue) }
+  @([Own]::Named('playprint-test', @($app, "$((Get-TestPlaces).Target)")) | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+}
 function Check([string]$what, [bool]$ok, [string]$detail = '') {
   if (-not $ok) { $script:failures++ }
   '{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'FAIL' }), $what, $(if ($detail) { " [$detail]" })
@@ -56,7 +61,7 @@ function Invoke-Page([string]$expression) {
   $answer = & node "$PSScriptRoot\page.mjs" $Port eval ($expression -replace '"', '\"')
   if ($LASTEXITCODE -eq 3) {
     # Whether Windows still gets an answer from the window tells a stuck app from a stuck page.
-    $alive = @(Get-Process playprint-test -ErrorAction SilentlyContinue | ForEach-Object { "window answers: $($_.Responding), threads: $($_.Threads.Count), processor: $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" })
+    $alive = @(Get-TestApps | ForEach-Object { "window answers: $($_.Responding), threads: $($_.Threads.Count), processor: $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" })
     if ($Out) { try { Save-Evidence "$Out\blocage-$((Get-Date).ToString('HHmmss'))" $data "$expression [$answer]" } catch { } }
     throw "Page: $expression [$answer] [$($alive -join ' / ')]"
   }
@@ -67,7 +72,7 @@ function Get-Overview { Invoke-Page "window.__TAURI_INTERNALS__.invoke('overview
 # Starts the test build, whose page then answers on $Port.
 function Start-Build([string]$file, [string[]]$options) {
   [Guard]::Check()
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = Get-WebviewArguments $Port
   $env:PLAYPRINT_TEST_STORES = $script:stores
   try {
     if ($options) { Start-Process $file $options -PassThru } else { Start-Process $file -PassThru }
