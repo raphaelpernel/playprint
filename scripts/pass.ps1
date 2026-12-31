@@ -1,5 +1,5 @@
 ﻿# The pass in the real window of lot 3: the real app, under the test identity
-# and with invented data, in about nine minutes. It takes the foreground and the
+# and with invented data, in about ten minutes. It takes the foreground and the
 # mouse. As soon as someone uses the mouse or the keyboard, it closes what it
 # opened, gives the foreground back and tidies up.
 #
@@ -11,10 +11,12 @@
 #   npm run pass -- -Check                only says whether it could start
 #   npm run pass -- -Clean                removes what a killed pass left
 #
-# The setup of 0.2.0 is made from commit c1503af with `npm run app:setup:test`.
+# The setups of 0.1.0 and 0.2.0 are made from commits 088b122 and c1503af with
+# their test configuration, see validate-update.ps1, and put in .validation/setups.
 # The player's own Playprint is only looked at from outside, before and after.
 param(
   [string]$Block = 'update,screens,counting,window,idle',
+  [string]$Older,
   [string]$Old,
   [string]$New,
   [string]$Out,
@@ -24,13 +26,14 @@ param(
 )
 $onlyCheck, $onlyClean = $Check, $Clean
 # Seconds, for what is announced.
-$known = [ordered]@{ update = 150; screens = 120; counting = 80; window = 50; idle = 135 }
+$known = [ordered]@{ update = 190; screens = 120; counting = 80; window = 50; idle = 135 }
 $blocks = @($known.Keys | Where-Object { $_ -in $Block.Split(',').Trim() })
 $strange = $Block.Split(',').Trim() | Where-Object { $_ -notin $known.Keys }
 if ($strange -or -not $blocks) { throw "Unknown block: $strange. Known: $($known.Keys -join ', ')" }
 
 if (-not $Out) { $Out = "$PSScriptRoot\..\.validation\pass" }
 if (-not $Old) { $Old = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.2.0_x64-setup.exe" }
+if (-not $Older) { $Older = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.1.0_x64-setup.exe" }
 if (-not $New) { $New = "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_0.3.0_x64-setup.exe" }
 . "$PSScriptRoot\harness.ps1"
 . "$PSScriptRoot\setup.ps1"
@@ -91,9 +94,10 @@ function Clear-Test {
   Clear-Places $testPlaces
 }
 function Get-Obstacle {
-  foreach ($file in $Old, $New, $app, $game, "$tools\invented.exe", "$tools\playing.exe") {
+  foreach ($file in $Older, $Old, $New, $app, $game, "$tools\invented.exe", "$tools\playing.exe") {
     if (-not (Test-Path $file)) { return "Il manque un fichier : $file" }
   }
+  Assert-TestSetup $Older
   Assert-TestSetup $Old
   Assert-TestSetup $New
   if (Get-Process playprint-test, playprint-test-window -ErrorAction SilentlyContinue) { return 'La version de test est déjà ouverte.' }

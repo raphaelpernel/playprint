@@ -1,4 +1,4 @@
-﻿# From 0.2.0 to 0.3.0 with its hours, the hidden start, the uninstallation, then
+﻿# From 0.1.0 then 0.2.0 to 0.3.0 with their hours, the hidden start, the uninstallation, then
 # a new installation. All with the test identity and invented data.
 
 function Copy-Fixture([string]$file) {
@@ -12,27 +12,38 @@ function Read-Settled {
 function Get-Startup { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'Playprint Test' }
 function Get-Ignored($overview) { ($overview.games | Where-Object ignored | ForEach-Object name) -join ', ' }
 
-function Test-Update {
+# As the player does: "Ne pas désinstaller", then the next pages. Leaves the new
+# version open and returns it.
+function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$schema, [int]$games, [long]$ms) {
   Use-EmptyStores
-  Install-Setup $Old
-  Check '0.2.0 est installée' ((Get-ItemProperty $entry).DisplayVersion -eq '0.2.0')
-  Copy-Fixture 'lot-2b.db'
+  Install-Setup $setup
+  Check "$version est installée" ((Get-ItemProperty $entry).DisplayVersion -eq $version)
+  Copy-Fixture $fixture
   $process = Open-App $installed
   $before = Read-Settled
-  Check 'Elle contient des jeux et des heures' ($before.games.Count -eq 5 -and $before.totalMs -eq 15300821) "$($before.games.Count) jeux, $($before.totalMs) ms"
+  Check "Elle contient des jeux et des heures" ($before.games.Count -eq $games -and $before.totalMs -eq $ms) "$($before.games.Count) jeux, $($before.totalMs) ms"
   Close-App $process
 
-  # As the player does: "Ne pas désinstaller", then the next pages.
   Install-WithPages $New
   $entries = @(Get-ChildItem "HKCU:\$uninstall" | Where-Object PSChildName -like "$name*").Count
   Check 'Une seule installation, en 0.3.0' ((Get-ItemProperty $entry).DisplayVersion -eq '0.3.0' -and $entries -eq 1)
   $process = Open-App $installed
   $after = Read-Settled
-  Check 'Mêmes heures, sessions et noms' ((Get-Kept $after) -ceq (Get-Kept $before)) "$($after.games.Count) jeux, $($after.recent.Count) sessions, $($after.totalMs) ms"
-  Check 'Mêmes jeux ignorés' ((Get-Ignored $before) -and (Get-Ignored $after) -ceq (Get-Ignored $before))
+  Check "De $version à 0.3.0 : mêmes heures, sessions et noms" ((Get-Kept $after) -ceq (Get-Kept $before)) "$($after.games.Count) jeux, $($after.recent.Count) sessions, $($after.totalMs) ms"
+  Check 'Mêmes jeux ignorés' ((Get-Ignored $after) -ceq (Get-Ignored $before)) (Get-Ignored $after)
   Check 'Aucun premier lancement, le suivi continue' (-not $after.firstLaunch -and $after.active -and $after.status.kind -eq 'waiting' -and (Invoke-Page "document.querySelector('#nav-games') !== null")) $after.status.kind
-  Check 'La base a été copiée avant de changer' (Test-Path "$data\playprint.v3.bak")
-  Save-Window '1-mise-a-jour'
+  Check 'La base a été copiée avant de changer' (Test-Path "$data\playprint.v$schema.bak")
+  Save-Window "mise-a-jour-depuis-$version"
+  $process
+}
+
+function Test-Update {
+  # The version some players still have, then the last one.
+  $process = Update-From $Older '0.1.0' 'lot-1.db' 1 3 5444123
+  Close-App $process
+  Clear-Test
+  $process = Update-From $Old '0.2.0' 'lot-2b.db' 3 5 15300821
+  Check 'Le jeu ignoré est là' ((Get-Ignored (Get-Overview)) -ceq 'Vieux Donjon')
 
   # Hidden start: what Windows would run, without restarting the PC.
   Open-Screen 'settings'
