@@ -67,7 +67,7 @@ function invented(
 
 /** A year with its seasons. */
 const seasons = (part: number) => 0.42 + 0.3 * Math.sin(part * 14 + 1) * Math.cos(part * 5);
-const slowly = (rank: number) => 0.68 ** rank;
+const slowly = (rank: number) => 0.58 ** rank;
 const at = (day: string, game: string, minutes: number): Played => ({ day, game, minutes });
 
 const week = [

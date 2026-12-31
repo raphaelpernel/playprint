@@ -6,6 +6,6 @@
   align-content: start;
 }
 
-.preview-cards p {
+.preview-cards > p {
   margin: 0 24px 56px;
 }
