@@ -151,8 +151,10 @@ const cardOf = (period: Period, without: number[]) => {
     kept().map(({ game }) => game).filter((game) => without.includes(idOf(game))),
   );
 };
-/** One for each question, then the figures. */
+/** One for each question, then the figures. React asks twice at once in development:
+ *  both get the same answer. */
 const rewindAnswers = [...(state.rewind?.answers ?? [])];
+let rewindAsked = 0;
 let savedAs = "";
 
 let maximized = false;
@@ -204,7 +206,10 @@ mockIPC(
           choice: cardChoice,
         };
       case "rewind": {
-        const answer = rewindAnswers.shift();
+        const again = rewindAsked > 0 && performance.now() - rewindAsked > 500;
+        rewindAsked = performance.now();
+        if (again) rewindAnswers.shift();
+        const [answer] = rewindAnswers;
         if (answer === "slow") await new Promise(() => undefined);
         if (answer) throw answer;
         const years = statsOf(kept(), { kind: "year", year: Number(TODAY.slice(0, 4)) }, state.since).years;

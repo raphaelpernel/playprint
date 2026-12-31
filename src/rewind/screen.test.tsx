@@ -344,7 +344,7 @@ test("a game says its months, and a second press lets it go", async () => {
   await click("#rewind-step-podium");
   expect(text(".podium-said")).toBe("Choisis un jeu pour voir quand tu y as joué.");
   await click("#rewind-game-0");
-  expect(text(".podium-said")).toBe("Comète Zéro : tu y as joué en mars, avril et mai.");
+  expect(text(".podium-said")).toBe("Comète Zéro : tu y as joué de mars à mai.");
   await click("#rewind-game-1");
   expect(text(".podium-said")).toBe("Les Îles de Verre : tu y as joué en mai.");
   await click("#rewind-game-1");
@@ -359,7 +359,7 @@ test("the other games open in a list, that Échap closes before leaving", async 
   expect(document.querySelectorAll("#rewind-tail li")).toHaveLength(9);
   await click("#rewind-tail li:last-child button");
   expect(view()).toBe("podium");
-  expect(text(".podium-said")).toContain("tu y as joué en");
+  expect(text(".podium-said")).toContain(" : tu y as joué ");
   await key("Escape");
   expect(need("#rewind-others").getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(find("#rewind-others"));

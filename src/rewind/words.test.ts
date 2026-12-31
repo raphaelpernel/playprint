@@ -35,6 +35,19 @@ test("a choice names its months, or all of them", () => {
   expect(choiceText(0, of("zone"))).toMatch(/ : tu y as joué en mai\.$/);
 });
 
+test.each([
+  [[2], "en mars"],
+  [[2, 4], "en mars et mai"],
+  [[2, 3, 4], "de mars à mai"],
+  [[3, 4, 5, 7], "d’avril à juin et en août"],
+  [[0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11], "de janvier à mai et de juillet à décembre"],
+  [[0, 1, 5, 7, 8, 9], "en janvier et février, en juin et d’août à octobre"],
+])("the months %j are said shortly", (months, said) => {
+  const figures = of("one");
+  const zones = figures.zones.map((zone, month) => ({ ...zone, games: [months.includes(month) ? 1 : 0] }));
+  expect(choiceText(0, { ...figures, zones })).toBe(`Comète Zéro : tu y as joué ${said}.`);
+});
+
 test("only the hidden games of that year are said", () => {
   expect(hiddenText(of("one"), [])).toBe("");
   expect(hiddenText(of("one"), [-5])).toBe("");

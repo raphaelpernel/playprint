@@ -50,12 +50,27 @@ const MONTHS = [
   "juillet", "août", "septembre", "octobre", "novembre", "décembre",
 ];
 
-/** "en mars, avril et mai", or "tous les mois" */
+const listed = (parts: string[]) =>
+  parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} et ${parts.at(-1)}`;
+
+/** "en mars et mai", "d’avril à juin et en août", or "tous les mois" */
 function monthsText(months: number[]): string {
   if (months.length === 12) return "tous les mois";
-  const names = months.map((month) => MONTHS[month] ?? "");
-  const last = names.pop() ?? "";
-  return `en ${names.length ? `${names.join(", ")} et ` : ""}${last}`;
+  const runs: number[][] = [];
+  for (const month of months) {
+    const last = runs.at(-1);
+    if (last?.at(-1) === month - 1) last.push(month);
+    else runs.push([month]);
+  }
+  const name = (month: number | undefined) => MONTHS[month ?? 0] ?? "";
+  if (runs.every(({ length }) => length < 3)) return `en ${listed(months.map(name))}`;
+  return listed(
+    runs.map((run) => {
+      if (run.length < 3) return `en ${listed(run.map(name))}`;
+      const from = name(run[0]);
+      return `${/^[ao]/.test(from) ? "d’" : "de "}${from} à ${name(run.at(-1))}`;
+    }),
+  );
 }
 
 /** Says without the drawing nor its colours which months it lights. */
