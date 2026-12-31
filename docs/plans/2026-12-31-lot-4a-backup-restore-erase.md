@@ -1,0 +1,73 @@
+# Lot 4A: backup, restore and erase. Implementation plan
+
+> Executed inline (`superpowers:executing-plans`), task by task.
+
+**Goal:** the player saves everything in one file, brings it back here or on another PC, or erases everything, without ever losing or doubling an hour.
+
+**Architecture:** a new core module, `vault`, owns the file format, the checks, the replacement and the erasure; it has no window and is tested with failures injected at each step. The shell only chooses the order between the tracker, the covers and Windows' startup list. The page adds two parts to Réglages.
+
+**Tech stack:** as today. No new dependency.
+
+**Spec:** the Chief's brief for lot 4A and the MVP brief (sections 1, 2, 5, 8, 10), not stored here.
+
+## Global constraints
+
+- A file is untrusted: no path or name in it is ever opened, and nothing outside Playprint's folder is written.
+- The tracker is never held while a file is read or written; only for the final transaction.
+- Startup entry: the replaceable `Entries` in tests. The app, the scripts and the setup are not run.
+- Temporary folders and invented titles only. Colours from `tokens.css`, 4.5:1 in both themes, sentence case.
+- Out: Rewind, share card, update check, automatic backup, merging, version number. Aperçu, Jeux and the game page are not touched.
+
+## Decisions
+
+| Subject | Decision |
+| --- | --- |
+| The file | `.playprint`: a mark, a format number, a date, a length and a checksum, then a database made by `VACUUM INTO` and the player's own pictures. The length and checksum tell a cut or damaged file before anything is read in it. |
+| Saving while playing | `VACUUM INTO` from a second, read-only connection: one consistent moment, and the tracker is never held. Written beside the target as `.tmp`, flushed, read back with the same checks as a restore, then renamed. |
+| Checking | The file is first copied into `restore.tmp` in Playprint's folder, and only that copy is used until the end: what was shown is what is restored. Then: size, mark, format, length, checksum, database version, structure identical to the one our own migrations create (so no trigger or view), `integrity_check`, foreign keys, bounds of every value, pictures decoded and written again. Migrated there, with its totals compared before and after. |
+| Replacing | One SQLite transaction in the live database: every row out, every row in. A crash or an error leaves the old data. No file of the database is swapped, so an old write-ahead log can never meet a new database. |
+| Pictures | A new folder `covers-<n>`, complete before the transaction. Its name is a preference written by the same transaction, so rows and pictures change together. Folders nobody names are removed after, or at the next start. |
+| Time | The session is ended and saved first, or the restore is refused. The tracker is then held: it looks at nothing until the end, whatever the end is. |
+| What stays of this PC | Consent to the tracking, first launch, pause, start with Windows. Everything else comes from the file. |
+| Store titles | Restored as not installed, then this PC's stores are read again. A folder written in the file is never opened. |
+| Safety copy | Same format, dated, in `copies` in Playprint's folder, one for each restore, never replaced: a second restore must not cover the copy of the first. The screen gives the path and a button that opens the same comparison. |
+| Erasing | Windows' startup list first, then a mark on the disk, `erase.pending`. From there it only goes forward: files deleted, mark removed, new database. Found at start, the mark finishes the work before any data is opened. The mark goes before the new database exists, so it can never erase new hours. |
+| One at a time | One lock in Rust for the three actions, and the page dims the others. |
+
+## Review focus
+
+1. Saving over a file of Playprint itself, or into its folder: refused, nothing changes.
+2. A stale `covers` question answered after the restore: it must not put the picture of another game under a reused number.
+3. A detection that started before an erasure: its result must not enter the new database.
+4. Restoring A by mistake, then B: the copy of the original data still exists.
+5. A database updated from lot 1 by real migrations must be accepted when it comes back, not only a new one.
+
+## Tasks
+
+### 1. Store and tracker
+`store.rs`: `migrate(&mut Connection, usize)` taken out of `open`; `read_sessions(&Connection, ...)`; `Store::replace_with(&mut self, staged: &Path, covers: &str, between: &mut dyn FnMut() -> io::Result<()>)`; `covers_folder() -> String`; `TABLES`.
+`tracker.rs`: `hold() -> Result<(), StoreError>`, `release()`, `replace_with(...)`, `generation() -> u64`; `folder_of` refuses a title that is not installed.
+Tests: every table of the schema is in `TABLES`; while held, no look at the PC and no time; consent, pause and first launch stay; a refused write refuses `hold`.
+
+### 2. Vault: file and checks
+`vault/mod.rs` (`Vault`, `Summary { made_utc_ms, games, total_ms, sessions, last_utc_ms }`, `VaultError`), `vault/file.rs` (format), `vault/check.rs` (content), `vault/tests.rs`.
+`save(covers, target, now)`, `inspect(source) -> Staged`.
+Tests: the round trip keeps every row and picture; saving during a session; each step refused leaves the earlier file and no other; another file, cut at every part, each region damaged, newer format, newer database, too large; a trigger, a view, a wrong structure, absurd dates; `..` and network paths; each earlier database (`lot-1` to `lot-3c`) with the same totals.
+
+### 3. Vault: restore
+`covers`: `use_folder(PathBuf)`, `player_pictures`. `restore(held, covers, staged, now, switch) -> PathBuf`, `last_copy()`, `tidy(covers_folder)`.
+Tests: at each step, an error then a copy of the disk as a crash would leave it, both all old or all new; the same file twice; back through the safety copy; a running session closed, nothing after.
+
+### 4. Vault: erase
+`mark_erasing()`, `erase(held, open)`, `finish_erasing()`.
+Tests: nothing of ours left, foreign files kept; a crash at each step finishes at the next start; first launch and no look at the PC after; a file that resists.
+
+### 5. Shell
+`src-tauri/src/data.rs`: `save_data`, `inspect_backup`, `cancel_restore`, `restore_data`, `erase_data`, `safety_copy`. `covers.rs`: `Gallery::replace`. `detection.rs`: drop a result from before. `main.rs`: finish an erasure before opening. `capabilities/main.json`: `dialog:allow-save`.
+
+### 6. Page and preview
+`src/settings/Data.tsx`, `DataDialogs.tsx`, `dataText.ts` and its test, `settings.css`. Preview states `data*` in `states.ts`.
+Check: 1280 x 800, 1024 x 680, 150 %, both themes, keyboard.
+
+### 7. Documents
+`docs/lot-4a-verification.md` in French, README, AGENTS.md. `git fetch`, merge `origin/dev` if it moved, `npm run check`.
