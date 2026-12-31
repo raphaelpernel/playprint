@@ -434,7 +434,10 @@ fn the_test_identity_refuses_a_real_setup() {
     answer["platforms"]["windows-x86_64"]["url"] = json!("http://127.0.0.1:1431/setup.exe");
     let is_accepted = |configuration: &str| {
         let own: Value = serde_json::from_str(configuration).unwrap();
-        let app = app_with(json!([]), &own["plugins"]["updater"]["pubkey"]);
+        let app = app_with(
+            json!(["http://127.0.0.1:1431/latest.json"]),
+            &own["plugins"]["updater"]["pubkey"],
+        );
         let updater = app
             .updater_builder()
             .version_comparator(|_, _| true)
