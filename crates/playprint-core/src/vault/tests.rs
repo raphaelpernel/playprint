@@ -57,6 +57,9 @@ impl Observer for Computer {
         self.0.lock().unwrap().looks += 1;
         Some(false)
     }
+    fn programs(&mut self) -> Vec<String> {
+        unreachable!()
+    }
 }
 
 struct NoNetwork;
@@ -1741,7 +1744,7 @@ fn a_detection_asked_before_an_erasure_never_starts_after_it() {
 }
 
 #[test]
-fn a_copy_before_an_update_can_be_restored_and_two_are_kept() {
+fn a_copy_before_an_update_can_be_restored_and_the_last_two_are_kept() {
     let bench = Bench::new();
     let game = bench.add("Lune Rousse");
     bench.draw(game, 30);
@@ -1760,6 +1763,9 @@ fn a_copy_before_an_update_can_be_restored_and_two_are_kept() {
     drop(staged);
     let second = copy("2027-01-02");
     let third = copy("2027-01-03");
+    // None goes before the version it was made for has started.
+    assert!([&first, &second, &third].iter().all(|path| path.exists()));
+    bench.vault.forget_old_copies();
     assert_eq!(
         [&first, &second, &third].map(|path| path.exists()),
         [false, true, true]

@@ -301,6 +301,9 @@ impl Observer for Shared {
     fn session_locked(&mut self) -> Option<bool> {
         Some(false)
     }
+    fn programs(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Total before, then after a minute of the game, and the status then.

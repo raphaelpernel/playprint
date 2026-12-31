@@ -434,13 +434,15 @@ impl Vault {
             .map_err(VaultError::from)
             .and_then(|()| self.write(covers, &copy, now_utc_ms))
             .map_err(no_copy)?;
-        let mut earlier = self.copies(BEFORE_UPDATE);
-        // The one just written stays, whatever the clock of Windows says.
-        earlier.retain(|path| *path != copy);
-        for path in earlier.iter().rev().skip(UPDATES_KEPT - 1) {
+        Ok(copy)
+    }
+
+    /// Only once the new version has started: until then, each copy may be the
+    /// one that is needed.
+    pub fn forget_old_copies(&self) {
+        for path in self.copies(BEFORE_UPDATE).iter().rev().skip(UPDATES_KEPT) {
             let _ = fs::remove_file(path);
         }
-        Ok(copy)
     }
 
     /// The copies made for this reason, the last one at the end.

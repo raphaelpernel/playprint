@@ -324,6 +324,21 @@ impl Tracker {
         self.last_running()
     }
 
+    /// A game open right now, even one never seen: during a pause, or while the
+    /// tracking is held. Looks at the programs that run and keeps nothing of
+    /// them. Before the player agreed to the tracking, looks at nothing.
+    pub fn open_game(&mut self) -> Option<String> {
+        if !self.active {
+            return None;
+        }
+        self.running_game().or_else(|| {
+            let programs = self.observer.programs();
+            let mut keys = programs.iter().map(|path| normalize(path));
+            let game = keys.find_map(|key| self.rules.find(&key))?;
+            Some(self.name(game))
+        })
+    }
+
     fn last_running(&self) -> Option<String> {
         self.running.last().map(|seen| self.name(seen.game))
     }
@@ -783,9 +798,13 @@ impl Tracker {
         self.store.set_update_check(allowed)
     }
 
-    /// Playprint may ask by itself: not during the first launch either.
+    /// Playprint may ask by itself: never during the first launch, nor before
+    /// the player activated the tracking. An answer of GitHub before that can
+    /// only come from their click on "Vérifier maintenant".
     pub fn may_check_updates(&self) -> Result<bool, StoreError> {
-        Ok(self.first_launch.is_none() && self.update_check()? == Some(true))
+        Ok(self.first_launch.is_none()
+            && self.update_check()? == Some(true)
+            && (self.active || self.update_checked()?.is_some()))
     }
 
     pub fn update_checked(&self) -> Result<Option<i64>, StoreError> {
@@ -1058,6 +1077,8 @@ mod tests {
         locked: Option<bool>,
         /// What was started and closed since.
         closed: bool,
+        /// Every program that runs, seen or not.
+        programs: Vec<String>,
         /// How many times this PC was looked at, in any way.
         looks: usize,
     }
@@ -1091,6 +1112,11 @@ mod tests {
             state.looks += 1;
             state.locked
         }
+        fn programs(&mut self) -> Vec<String> {
+            let mut state = self.0.lock().unwrap();
+            state.looks += 1;
+            state.programs.clone()
+        }
     }
 
     struct Bench {
@@ -1119,6 +1145,7 @@ mod tests {
                 denied: false,
                 locked: Some(false),
                 closed: false,
+                programs: Vec::new(),
                 looks: 0,
             })));
             let tracker = start(&folder, &computer);
@@ -2711,11 +2738,76 @@ mod tests {
     }
 
     #[test]
+    fn a_game_never_seen_is_found_among_the_programs_and_nothing_is_recorded() {
+        let mut bench = Bench::new();
+        let exe = bench.exe("lune.exe");
+        bench.add("Lune Rousse", &exe);
+        let open = |bench: &mut Bench, paths: &[&Path]| {
+            let paths = paths.iter().map(|path| path.to_string_lossy().into());
+            bench.computer.0.lock().unwrap().programs = paths.collect();
+            bench.tracker.open_game()
+        };
+        let other = bench.exe("autre.exe");
+        assert_eq!(open(&mut bench, &[&other]), None);
+        for prepare in [
+            (|_| ()) as fn(&mut Tracker),
+            |tracker| tracker.set_paused(true),
+            |tracker| tracker.hold().unwrap(),
+        ] {
+            prepare(&mut bench.tracker);
+            let found = open(&mut bench, &[&other, &exe]);
+            assert_eq!(found.as_deref(), Some("Lune Rousse"));
+        }
+        let overview = bench.tracker.overview(&Utc).unwrap();
+        assert_eq!((overview.running, overview.recent.len()), (None, 0));
+
+        // An ignored game is no longer one.
+        bench.tracker.set_ignored(1, true).unwrap();
+        assert_eq!(open(&mut bench, &[&exe]), None);
+
+        // Before the player agreed, no program is looked at.
+        let mut bench = Bench::first_launch();
+        let exe = bench.exe("lune.exe");
+        bench.add("Lune Rousse", &exe);
+        let looks = bench.computer.0.lock().unwrap().looks;
+        assert_eq!(open(&mut bench, &[&exe]), None);
+        assert_eq!(bench.computer.0.lock().unwrap().looks, looks);
+    }
+
+    #[test]
+    fn nothing_is_asked_about_new_versions_before_the_tracking_or_a_click() {
+        let may = |bench: &Bench| bench.tracker.may_check_updates().unwrap();
+        // "Explorer sans activer", with the setting left on.
+        let explorer = || {
+            let mut bench = Bench::first_launch();
+            let on = Some(true);
+            bench.tracker.finish_first_launch(false, None, on).unwrap();
+            assert!(!may(&bench));
+            bench.restart();
+            assert!(!may(&bench));
+            bench
+        };
+        // The tracking is activated later. A pause changes nothing.
+        let mut bench = explorer();
+        bench.tracker.activate().unwrap();
+        assert!(may(&bench));
+        bench.tracker.set_paused(true);
+        assert!(may(&bench));
+        // GitHub answered to "Vérifier maintenant".
+        let mut bench = explorer();
+        bench.tracker.set_update_checked(5).unwrap();
+        assert!(may(&bench));
+        bench.tracker.set_update_check(false).unwrap();
+        assert!(!may(&bench));
+    }
+
+    #[test]
     fn nothing_is_asked_about_new_versions_before_the_player_is_told() {
         let mut bench = Bench::first_launch();
         let may = |bench: &Bench| bench.tracker.may_check_updates().unwrap();
         // An answer does not count before the end of the first launch.
         bench.tracker.set_update_check(true).unwrap();
+        bench.tracker.activate().unwrap();
         assert!(!may(&bench));
         bench
             .tracker
@@ -2736,7 +2828,7 @@ mod tests {
             let choice = Some(allowed);
             bench
                 .tracker
-                .finish_first_launch(false, None, choice)
+                .finish_first_launch(true, None, choice)
                 .unwrap();
             assert_eq!(may(&bench), allowed);
         }
