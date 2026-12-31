@@ -87,6 +87,16 @@ const week = [
 const year = invented(YEAR, MANY.slice(0, 12), slowly, seasons, 170);
 const three = invented(YEAR, [A, B, C], slowly, seasons, 170);
 const month = invented(DECEMBER, MANY.slice(0, 5), slowly, () => 0.62, 170);
+const isolated = [
+  at("2026-12-01", A, 240),
+  at("2026-12-03", B, 240),
+  at("2026-12-11", A, 180),
+  at("2026-12-12", C, 180),
+  at("2026-12-13", B, 180),
+  at("2026-12-20", A, 90),
+  at("2026-12-26", C, 320),
+];
+const pair = [at("2026-12-08", A, 134), at("2026-12-19", B, 95)];
 const renamed = (names: string[]) =>
   week.map((one) => ({ ...one, game: names[[A, B, C].indexOf(one.game)] ?? one.game }));
 
@@ -151,22 +161,20 @@ export const CARDS: Record<string, CardCase> = {
     at("2026-12-30", B, 52),
     at("2026-12-31", A, 167),
   ]),
-  isolated: card("Jours isolés dans un mois", DECEMBER, [
-    at("2026-12-01", A, 240),
-    at("2026-12-03", B, 240),
-    at("2026-12-11", A, 180),
-    at("2026-12-12", C, 180),
-    at("2026-12-13", B, 180),
-    at("2026-12-20", A, 90),
-    at("2026-12-26", C, 320),
-  ]),
+  isolated: card("Jours isolés dans un mois", DECEMBER, isolated),
+  start1: card("Une seconde un nouveau jour", DECEMBER, [...isolated, at("2026-12-16", B, 1 / 60)]),
+  start60: card("Une minute un nouveau jour", DECEMBER, [...isolated, at("2026-12-16", B, 1)]),
+  start600: card("Dix minutes un nouveau jour", DECEMBER, [...isolated, at("2026-12-16", B, 10)]),
+  third1: card("Une seconde un troisième jour", DECEMBER, [...pair, at("2026-12-27", B, 1 / 60)]),
+  third60: card("Une minute un troisième jour", DECEMBER, [...pair, at("2026-12-27", B, 1)]),
+  third600: card("Dix minutes un troisième jour", DECEMBER, [...pair, at("2026-12-27", B, 10)]),
   extreme: card("Quatre jours autour de deux mois", YEAR, [
     at("2026-03-28", A, 360),
     at("2026-03-29", B, 360),
     at("2026-04-01", A, 360),
     at("2026-04-02", C, 360),
   ]),
-  twoMonth: card("Deux jours dans un mois", DECEMBER, [at("2026-12-08", A, 134), at("2026-12-19", B, 95)]),
+  twoMonth: card("Deux jours dans un mois", DECEMBER, pair),
   twoWeek: card("Deux jours sur 7", WEEK, [at("2026-12-08", A, 134), at("2026-12-09", B, 95)]),
   one: card("Un seul jeu", YEAR, year.map((one) => ({ ...one, game: A }))),
   pair: card("Deux jeux", YEAR, three.map((one) => ({ ...one, game: one.game === C ? A : one.game }))),

@@ -5,7 +5,7 @@ import type { CardColours, CardTheme } from "./colours";
 import { drawCard, EMPREINTE, HEIGHT, WIDTH } from "./drawCard";
 import { drawEmpreinte } from "./empreinte";
 import type { ShareFigures } from "./figures";
-import { flowAt, LINES, prepare, shownOf } from "./shape";
+import { flowAt, growth, LINES, prepare, shownOf } from "./shape";
 
 /** Every case of the preview that has a card. */
 const CASES = Object.entries(CARDS).filter(([, { figures }]) => !figures.empty);
@@ -220,7 +220,9 @@ function hoursOf(hours: number[], quarters: number[] = []): ShareFigures {
   return {
     ...year,
     unit: hours.length === 12 ? "month" : "day",
+    totalMs: hours.reduce((sum, hour) => sum + ms(hour), 0),
     daysPlayed: 5,
+    outsideTwoDaysMs: [...hours].sort((a, b) => b - a).slice(2).reduce((sum, hour) => sum + ms(hour), 0),
     zones: hours.map((hour, zone) => ({
       start: "",
       totalMs: ms(hour),
@@ -307,13 +309,20 @@ function contradictions(figures: ShareFigures): string[] {
   const at = (place: number) => flowAt(print, ((place + 0.5) / zones.length) % 1, shown);
   const middles = zones.map(({ totalMs }, zone) => ({ zone, totalMs, ...at(zone) }));
   const wrong: string[] = [];
+  const most = Math.max(...zones.map(({ totalMs }) => totalMs));
   const same = (one: number, other: number) => Math.abs(one - other) < 1e-9;
   const within = (value: number, one: number, other: number) =>
     value > Math.min(one, other) - 1e-9 && value < Math.max(one, other) + 1e-9;
   for (const { zone, totalMs, swell, presence, texture } of middles) {
     if (!same(texture, 0)) wrong.push(`${zone}: texture in the middle`);
-    if (!same(presence, totalMs > 0 ? 1 : 0)) wrong.push(`${zone}: colour`);
-    if (totalMs === 0 ? !same(swell, print.rest) : swell < print.rest + 0.05) wrong.push(`${zone}: swell`);
+    // Whole after some minutes, or a good part of the most played zone.
+    const enough = totalMs >= Math.min(300_000, most * 0.3);
+    if (totalMs === 0 ? !same(presence, 0) : enough ? !same(presence, 1) : presence <= 0) {
+      wrong.push(`${zone}: colour`);
+    }
+    if (totalMs === 0 ? !same(swell, print.rest) : swell < print.rest + (enough ? 0.05 : 0)) {
+      wrong.push(`${zone}: swell`);
+    }
   }
   const sorted = [...middles].sort((a, b) => a.totalMs - b.totalMs);
   sorted.slice(1).forEach(({ zone, totalMs, swell }, index) => {
@@ -343,6 +352,114 @@ test("a day of 3 h is never larger than one of 4 h, wherever they are", () => {
   expect(day(1).swell).toBeCloseTo(day(3).swell, 9);
   expect(day(11).swell).toBeCloseTo(day(12).swell, 9);
   expect(day(2)).toMatchObject({ swell: 0, presence: 0 });
+});
+
+/** Hours at places, nothing elsewhere. */
+const played = (zones: number, hours: Record<number, number>) =>
+  Array.from({ length: zones }, (_, zone) => hours[zone] ?? 0);
+const SECOND = 1 / 3600;
+const MINUTE = 1 / 60;
+/** What was there before a session starts in the empty zone 5. */
+const STARTS: [string, number[]][] = [
+  ["isolated days", played(31, { 0: 4, 2: 4, 10: 3, 11: 3, 12: 3 })],
+  ["a steady month", Array.from({ length: 31 }, (_, day) => (day === 5 ? 0 : 3))],
+  ["a third day", played(31, { 9: 4, 20: 2 })],
+  ["a second month", played(12, { 2: 30 })],
+  ["a year", Array.from({ length: 12 }, (_, month) => (month === 5 ? 0 : 20 + month))],
+  ["a week", played(7, { 0: 2, 1: 1, 6: 3 })],
+];
+
+/** The same, some time after the session has started. */
+function after(hours: number[], time: number) {
+  const now = hours.map((hour, zone) => (zone === 5 ? time : hour));
+  const quarters = now.flatMap((hour) => [hour / 4, hour / 4, hour / 4, hour / 4]);
+  const print = prepare(hoursOf(now, quarters));
+  const { ctx, lines, stops } = recorder();
+  drawEmpreinte(ctx, print, { ...placed, ...EMPREINTE });
+  return { print, now, lines, stops };
+}
+
+/** How far the drawing moves at most, in pixels, and how much its colours change. */
+function change(one: ReturnType<typeof after>, other: ReturnType<typeof after>) {
+  let moved = 0;
+  const all = shownOf(one.print, 1);
+  for (const { x, y, clock } of one.print.points) {
+    const [from, to] = [flowAt(one.print, clock, all), flowAt(other.print, clock, all)];
+    for (const line of [0, 9, LINES - 1]) {
+      const by = growth(line, one.print.height, from) - growth(line, other.print.height, to);
+      moved = Math.max(moved, Math.abs(by) * Math.hypot(x, y) * EMPREINTE.scale);
+    }
+  }
+  let faded = 0;
+  one.stops.forEach((stops, line) => {
+    for (let clock = 0; clock <= 1; clock += 1 / 124) {
+      const [from, to] = [colourAt(stops, clock), colourAt(other.stops[line] ?? [], clock)];
+      from.forEach((value, at) => (faded = Math.max(faded, Math.abs(value - (to[at] ?? 0)))));
+    }
+  });
+  // The gaps of the dashes also open and close little by little.
+  const area = ({ lines }: ReturnType<typeof after>) =>
+    lines.map(({ pieces }) => Math.abs(pieces.reduce((sum, piece, index) => {
+      const own = piece.reduce((all, [x, y], at) => {
+        const [nextX, nextY] = piece[(at + 1) % piece.length] ?? [0, 0];
+        return all + (x * nextY - y * nextX) / 2;
+      }, 0);
+      // Two whole rings: the inner one is a hole.
+      return sum + (pieces.length === 2 && index === 1 && piece.length > 200 ? -own : own);
+    }, 0)));
+  const [before, now] = [area(one), area(other)];
+  const filled = Math.max(...before.map((value, line) => Math.abs(1 - (now[line] ?? 0) / value)));
+  return { moved, faded, filled };
+}
+
+/** Red, green and blue as they are seen: times how opaque they are, then that. */
+function colourAt(stops: [number, string][], clock: number): number[] {
+  const read = (stop: [number, string] | undefined) => {
+    const [r = 0, g = 0, b = 0, a = 0] = (stop?.[1].match(/[\d.]+/g) ?? []).map(Number);
+    return [r * a, g * a, b * a, a * 255];
+  };
+  const next = Math.max(1, stops.findIndex(([at]) => at >= clock));
+  const [from, to] = [stops[next - 1], stops[next]];
+  const part = (clock - (from?.[0] ?? 0)) / ((to?.[0] ?? 0) - (from?.[0] ?? 0) || 1);
+  const [one, other] = [read(from), read(to)];
+  return one.map((value, at) => value + ((other[at] ?? 0) - value) * part);
+}
+
+test.each(STARTS)("%s: a session that starts does not make the drawing jump", (_, hours) => {
+  const nothing = after(hours, 0);
+  const second = change(nothing, after(hours, SECOND));
+  expect(second.moved).toBeLessThan(0.1);
+  expect(second.faded).toBeLessThan(2);
+  expect(second.filled).toBeLessThan(0.01);
+  // Then little by little: no step in the ten first minutes.
+  let before = nothing;
+  for (let time = 5; time <= 600; time += 5) {
+    const now = after(hours, time * SECOND);
+    const { moved, filled } = change(before, now);
+    expect(moved, `${time} s`).toBeLessThan(2);
+    expect(filled, `${time} s`).toBeLessThan(0.06);
+    before = now;
+  }
+});
+
+test.each(STARTS)("%s: order and ties hold from the first second, ten minutes are seen", (_, hours) => {
+  const swells = [0, SECOND, MINUTE, 10 * MINUTE].map((time) => {
+    const { print, now } = after(hours, time);
+    const flows = now.map((_, zone) => flowAt(print, (zone + 0.5) / now.length, shownOf(print, 1)));
+    for (const [zone, hour] of now.entries()) {
+      for (const [other, less] of now.entries()) {
+        const [one, two] = [flows[zone] ?? never(), flows[other] ?? never()];
+        if (hour > less) expect(one.swell).toBeGreaterThan(two.swell);
+        if (hour === less) expect(one.swell).toBeCloseTo(two.swell, 9);
+        if (hour >= less) expect(one.presence).toBeGreaterThanOrEqual(two.presence);
+      }
+    }
+    return { ...(flows[5] ?? never()), rest: print.rest };
+  });
+  expect(swells[0]).toMatchObject({ presence: 0 });
+  expect(swells[2]?.presence).toBeGreaterThan(0.05);
+  expect(swells[3]?.presence).toBe(1);
+  expect((swells[3]?.swell ?? 0) - (swells[3]?.rest ?? 0)).toBeGreaterThan(0.25);
 });
 
 test("isolated days are hills, not the points of a star", () => {
@@ -442,7 +559,7 @@ test("one game lights its own zones only", () => {
 });
 
 test("almost nothing played gives the strengthened drawing", () => {
-  const strong = CASES.filter(([, { figures }]) => prepare(figures).strong).map(([name]) => name);
+  const strong = CASES.filter(([, { figures }]) => prepare(figures).strong === 1).map(([name]) => name);
   expect(strong).toEqual(["zone", "two", "twoMonth", "twoWeek", "seconds"]);
 });
 

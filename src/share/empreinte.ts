@@ -2,6 +2,7 @@ import { SYMBOL } from "../shell/symbol";
 import { mix, toCss, toLab, toRgb, type CardColours, type Lab } from "./colours";
 import { TOP } from "./figures";
 import {
+  baseLength,
   clamp,
   CORE,
   eased,
@@ -41,11 +42,13 @@ const turnOf = (zones: number) => (zones <= 7 ? 0.5 : 0.75);
 const DASH = 2.5;
 const SPACE = 1.7;
 
+/** The gaps close towards a zone that is this present. */
+const CLOSED = 0.2;
+
 /** How present a line is without play: the first ones, then one in two. */
-function atRest(line: number, strong: boolean): number {
-  if (line <= CORE) return strong ? 1 : 0.9;
-  if (line % 2 === 1) return 0;
-  return strong ? 0.85 : 0.6;
+function atRest(line: number, strong: number): number {
+  if (line <= CORE) return 0.9 + 0.1 * strong;
+  return line % 2 === 1 ? 0 : 0.6 + 0.25 * strong;
 }
 
 /** Draws the empreinte. Each line is one closed shape, filled with a single
@@ -188,7 +191,7 @@ function sectorsOf(
   colours: Placed["colours"],
   known: Finished | undefined,
 ): Sector[] {
-  const { zones, lines, played, strong } = print;
+  const { zones, lines, strong } = print;
   const { quiet, games } = labsOf(colours);
   const turning = turnOf(zones);
   /** Steps in a half of a sector, so that both its ends and its cut are one. */
@@ -199,12 +202,16 @@ function sectorsOf(
     const before = known?.colours === colours ? known.sectors[index] : undefined;
     if (before?.from === from && before.to === to) return before;
     const [first, last] = [index === 0 ? half : 0, index === zones ? half : half * 2];
+    // Beside an empty zone there is one colour, which fades out: a zone that is hardly
+    // there hardly changes it.
+    const equal = Math.min(from, to) / (Math.max(from, to) || 1);
+    const alone = from >= to ? 0 : 1;
     const steps = Array.from({ length: last - first + 1 }, (_, at) => {
       const part = (first + at) / (half * 2);
       const there = eased(part);
       return {
         clock: clamp((index - 0.5 + part) / zones),
-        turn: eased(clamp((part - (1 - turning) / 2) / turning)),
+        turn: alone + (eased(clamp((part - (1 - turning) / 2) / turning)) - alone) * equal,
         presence: from * (1 - there) + to * there,
       };
     });
@@ -214,9 +221,7 @@ function sectorsOf(
       to,
       lines: Array.from({ length: LINES }, (_, line) => {
         const rest = atRest(line, strong);
-        // Beside an empty zone there is one colour, which fades out.
-        const one = toneOf(played[zone] ? zone : next, line);
-        const other = toneOf(played[next] ? next : zone, line);
+        const [one, other] = [toneOf(zone, line), toneOf(next, line)];
         let known = { tone: quiet, rgb: toRgb(quiet) };
         return steps.map(({ clock, turn, presence }): Stop => {
           let tone = one === other || turn === 0 ? one : turn === 1 ? other : mix(one, other, turn);
@@ -296,87 +301,67 @@ function tracePaths(print: Print, moment: Moment, x: number, y: number, scale: n
       outer[row + at] = factor * scale + half;
     }
   });
-  return Array.from({ length: LINES }, (_, line) => traceLine(print, flows, line, x, y, scale));
+  return Array.from({ length: LINES }, (_, line) => traceLine(print, flows, line, x, y));
 }
 
-/** The path of one line: its two sides, a little further apart where the hours
- *  are. What is left to fill in a strengthened drawing is in dashes. */
-function traceLine(print: Print, flows: readonly Flow[], line: number, x: number, y: number, scale: number) {
+/** The path of one line: its two sides, a little further apart where the hours are.
+ *  Where almost nothing was played, gaps cut it in dashes: always at the same places,
+ *  and closing little by little where something is played. */
+function traceLine(
+  print: Print,
+  flows: readonly Flow[],
+  line: number,
+  x: number,
+  y: number,
+) {
+  const { points, strong } = print;
   const path = new Path2D();
-  const count = print.points.length;
+  const count = points.length;
   const row = line * count;
-  const isDashed = (index: number) =>
-    print.strong && line > CORE && (flows[index % count]?.presence ?? 0) < 0.2;
-  const start = print.points.findIndex((_, index) => isDashed(index) !== isDashed(index + 1));
-  if (start < 0 && !isDashed(0)) {
-    for (const edge of [outer, inner]) {
-      print.points.forEach((point, index) => {
-        const away = edge[row + index] ?? 0;
-        if (index === 0) path.moveTo(x + point.x * away, y + point.y * away);
-        else path.lineTo(x + point.x * away, y + point.y * away);
-      });
-      path.closePath();
-    }
-    return path;
-  }
-  /** Outer x and y, then inner x and y, one point after the other. */
-  const sides = new Float64Array(count * 4);
-  print.points.forEach((point, index) => {
-    const [out, into] = [outer[row + index] ?? 0, inner[row + index] ?? 0];
-    sides[index * 4] = x + point.x * out;
-    sides[index * 4 + 1] = y + point.y * out;
-    sides[index * 4 + 2] = x + point.x * into;
-    sides[index * 4 + 3] = y + point.y * into;
-  });
-  /** One number of a side, between two points if need be. */
-  const side = (place: number, at: number) => {
+  const put = (edge: Float64Array, place: number, first: boolean) => {
     const floor = Math.floor(place);
     const part = place - floor;
-    const one = sides[(floor % count) * 4 + at] ?? 0;
-    return part === 0 ? one : one + ((sides[((floor + 1) % count) * 4 + at] ?? 0) - one) * part;
+    const [at, next] = [floor % count, (floor + 1) % count];
+    const [one, two] = [points[at], points[next]];
+    if (!one || !two) return;
+    const [here, there] = [edge[row + at] ?? 0, edge[row + next] ?? 0];
+    const px = x + one.x * here + (two.x * there - one.x * here) * part;
+    const py = y + one.y * here + (two.y * there - one.y * here) * part;
+    if (first) path.moveTo(px, py);
+    else path.lineTo(px, py);
   };
   /** Both ends may lie between two points. */
   const stretch = (from: number, to: number) => {
     const [first, last] = [Math.floor(from) + 1, Math.ceil(to) - 1];
-    path.moveTo(side(from, 0), side(from, 1));
-    for (let index = first; index <= last; index++) path.lineTo(side(index, 0), side(index, 1));
-    path.lineTo(side(to, 0), side(to, 1));
-    path.lineTo(side(to, 2), side(to, 3));
-    for (let index = last; index >= first; index--) path.lineTo(side(index, 2), side(index, 3));
-    path.lineTo(side(from, 2), side(from, 3));
+    put(outer, from, true);
+    for (let at = first; at <= last; at++) put(outer, at, false);
+    put(outer, to, false);
+    put(inner, to, false);
+    for (let at = last; at >= first; at--) put(inner, at, false);
+    put(inner, from, false);
     path.closePath();
   };
 
-  // From one end of a run of dashes to the other, in whole dashes.
-  const first = Math.max(start, 0) + 1;
-  for (let from = first; from < first + count; ) {
-    const dashed = isDashed(from);
-    let to = from;
-    const along = [0];
-    while (to < first + count && isDashed(to) === dashed) {
-      const [here, there] = [to % count, (to + 1) % count];
-      along.push((along.at(-1) ?? 0) + Math.hypot(side(there, 0) - side(here, 0), side(there, 1) - side(here, 1)));
-      to++;
+  const gaps: { from: number; to: number }[] = [];
+  if (strong > 0 && line > CORE) {
+    const dashes = Math.round(baseLength(line) / (DASH + SPACE));
+    const pitch = count / dashes;
+    for (let dash = 0; dash < dashes; dash++) {
+      const middle = (dash + 0.5) * pitch;
+      const presence = flows[Math.floor(middle)]?.presence ?? 0;
+      const half =
+        (pitch / 2) * (SPACE / (DASH + SPACE)) * strong * clamp(1 - presence / CLOSED);
+      if (half > 0) gaps.push({ from: middle - half, to: middle + half });
     }
-    if (!dashed) stretch(from, to);
-    else {
-      const long = along.at(-1) ?? 0;
-      const dashes = Math.max(1, Math.round(long / ((DASH + SPACE) * scale)));
-      const pitch = long / dashes;
-      const drawn = (pitch * DASH) / (DASH + SPACE);
-      // Only asked for lengths that grow: it goes on from where it was.
-      let after = 1;
-      const placeOf = (length: number) => {
-        while (after < along.length - 1 && (along[after] ?? 0) < length) after++;
-        const [before, next] = [along[after - 1] ?? 0, along[after] ?? 0];
-        return from + after - 1 + Math.min(1, (length - before) / (next - before || 1));
-      };
-      for (let dash = 0; dash < dashes; dash++) {
-        const begin = dash * pitch + (pitch - drawn) / 2;
-        stretch(placeOf(begin), placeOf(begin + drawn));
-      }
-    }
-    from = to;
+  }
+  const [first] = gaps;
+  if (first) {
+    gaps.forEach(({ to }, index) => stretch(to, gaps[index + 1]?.from ?? first.from + count));
+    return path;
+  }
+  for (const edge of [outer, inner]) {
+    for (let at = 0; at < count; at++) put(edge, at, at === 0);
+    path.closePath();
   }
   return path;
 }

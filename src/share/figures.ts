@@ -7,6 +7,8 @@ export interface ShareFigures {
   totalMs: number;
   sessions: number;
   daysPlayed: number;
+  /** All that was not played on the two longest days. */
+  outsideTwoDaysMs: number;
   /** All of them, the most played first. */
   games: RankedGame[];
   /** The games after the first three. */

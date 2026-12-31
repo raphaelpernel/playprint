@@ -27,6 +27,9 @@ pub struct ShareFigures {
     /// A session over midnight counts once.
     pub sessions: usize,
     pub days_played: usize,
+    /// All that was not played on the two longest days. The strengthened drawing of
+    /// two days leaves little by little while it grows.
+    pub outside_two_days_ms: u64,
     /// All of them, the most played first.
     pub games: Vec<RankedGame>,
     /// The games after the first three.
@@ -160,6 +163,7 @@ pub fn share_figures<Tz: TimeZone>(
         tracking_since: stats.tracking_since,
         total_ms: stats.total_ms,
         sessions: stats.sessions,
+        outside_two_days_ms: outside_two_days(&report),
         days_played: report.by_day.values().filter(|ms| **ms > 0).count(),
         fact: busiest_day(&report, &games)
             .or_else(|| longest_session(&visible, timezone, stats.from, stats.to)),
@@ -170,6 +174,12 @@ pub fn share_figures<Tz: TimeZone>(
         texture: texture(&report, stats.unit),
         empty,
     }
+}
+
+fn outside_two_days(report: &Report) -> u64 {
+    let mut days: Vec<_> = report.by_day.values().copied().collect();
+    days.sort_unstable();
+    days.iter().rev().skip(2).sum()
 }
 
 /// The busiest day, when at least three were played and none equals it.
@@ -468,6 +478,24 @@ mod tests {
         assert_eq!(reason(&sessions, &[], "2026-12-30"), Some(Empty::Nothing));
         assert_eq!(reason(&sessions, &[1], "2026-12-30"), Some(Empty::Nothing));
         assert_eq!(reason(&[], &[], "2026-12-10"), Some(Empty::Never));
+    }
+
+    #[test]
+    fn the_time_outside_two_days_starts_from_nothing() {
+        let mut sessions = vec![
+            played(1, "2026-12-07T10:00:00Z", 2 * HOUR),
+            played(2, "2026-12-20T10:00:00Z", 3 * HOUR),
+        ];
+        let outside = |sessions: &[SessionRecord], period| {
+            figures(sessions, &[], period, "2026-12-31").outside_two_days_ms
+        };
+        assert_eq!(outside(&sessions, YEAR), 0);
+        sessions.push(played(1, "2026-12-31T10:00:00Z", 1_000));
+        assert_eq!(outside(&sessions, YEAR), 1_000);
+        assert_eq!(outside(&sessions, Period::Month), 1_000);
+        sessions.push(played(1, "2026-12-30T10:00:00Z", 4 * HOUR));
+        assert_eq!(outside(&sessions, YEAR), 2 * HOUR + 1_000);
+        assert_eq!(outside(&[], YEAR), 0);
     }
 
     #[test]

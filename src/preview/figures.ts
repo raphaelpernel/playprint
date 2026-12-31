@@ -66,6 +66,7 @@ export function figuresOf(
     totalMs,
     sessions: ranking.reduce((sum, [, { sessions }]) => sum + sessions, 0),
     daysPlayed: days.size,
+    outsideTwoDaysMs: [...days.values()].sort((a, b) => b - a).slice(2).reduce((sum, ms) => sum + ms, 0),
     games: ranking.map(([name, { ms, sessions }], index) => ({
       id: idOf(name),
       name,

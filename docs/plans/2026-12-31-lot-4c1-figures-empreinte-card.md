@@ -22,13 +22,13 @@ and the product brief, sections 4, 6, 8 and 10. The mockup wins where they diffe
 
 ## Decisions
 
-1. **Shares.** `shares` in `stats.rs` is the one rule, for Aperçu and for the card. It
-   takes the whole ranking, not the top three and the rest: each share is rounded down,
-   then the points left go to those that lost the most. Equal times always have equal
-   shares, whatever their places. A game under 1 is written "< 1 %" and leaves one point
-   ungiven: 60, 39 and "< 1", never 60, 40 and "< 1". The rest of the games is what it
-   really is, between the sum of its own shares and what the top three leave. Aperçu may
-   move by one point.
+1. **Shares.** `shares` in `stats.rs` is the one rule, for Aperçu and for the card, over
+   the whole ranking. A game under 1 % shows "< 1 %" and never gains a point. The others
+   are rounded down; those that lost one half or more may gain one point, the greatest
+   loss first, equal times together or not at all, while the shares and the real weight
+   of the games under 1 %, rounded up, stay at 100 or less. An exact share never changes.
+   "Et N autres jeux" is what the top three leave, as displayed: it can be up to a point
+   and a half from its real weight, and so differ from the only game it stands for.
 2. **Lines.** 19 lines a zone. Four colours share them: each of the top three, and the
    rest in the neutral one. **The guarantee of one line is for a colour, not for a game:
    proportion comes first.** Each colour with hours keeps a line; every other line goes
@@ -36,7 +36,9 @@ and the product brief, sections 4, 6, 8 and 10. The mockup wins where they diffe
    inside: the ranking of the period, so a colour stays at its place. Within the
    neutral lines, each game has its own when there are enough; otherwise the small games
    share them, and choosing one of them lights the line it shares.
-3. **Strengthened drawing** when at most two days were played, or a single zone.
+3. **Strengthened drawing** when at most two days were played, or a single zone. It
+   leaves little by little during the first five minutes of a third day or of a second
+   zone (`outsideTwoDaysMs` says the first one). Its dashes keep their places.
 4. **Anecdote.** The busiest day, if three days were played and none equals it. Else
    the longest session, if there are three and none equals it, and the period does not
    cut it. Else nothing. A day and a duration, never an hour.
@@ -50,6 +52,9 @@ and the product brief, sections 4, 6, 8 and 10. The mockup wins where they diffe
    else: more hours are never smaller, equal hours are equal, no hours are neither
    coloured nor swollen. The soft part is between two middles, by a monotone curve that
    never goes past either of them.
+   A session that starts never makes the drawing jump: the size, the colour and all they
+   change around come from nothing in five minutes (or 30 % of the most played zone when
+   the whole period is shorter).
 9. **No star.** 31 narrow days at full height would be spikes. When a side would climb
    more than the width of a zone, the whole drawing gets flatter by one factor, so the
    order of the days is kept.
@@ -60,7 +65,8 @@ and the product brief, sections 4, 6, 8 and 10. The mockup wins where they diffe
     the zones come, only the colours of those that move are worked out again.
 12. **Fonts.** The file waits five seconds for them, then fails with the words to show: it
     is never made with other fonts. On screen the card is drawn after a second with what
-    there is, and again when they come.
+    there is, and again when they come. A new request is drawn before the next paint, with
+    the letters and covers already there: a game just hidden never stays on screen.
 
 ## Task 1: one rule for shares
 
@@ -76,7 +82,7 @@ left for a "< 1 %", never a longer game with a smaller share, over many invented
 `pub fn share_figures(sessions, hidden: &BTreeSet<GameId>, period, today, since, timezone, name) -> ShareFigures`
 
 ```
-ShareFigures { from, to, trackingSince, unit, totalMs, sessions, daysPlayed,
+ShareFigures { from, to, trackingSince, unit, totalMs, sessions, daysPlayed, outsideTwoDaysMs,
                games: [Ranked { id, name, durationMs, sessions, percent }],  // whole, sorted
                others: { games, durationMs, percent } | null,
                zones: [Zone { start, totalMs, games: [ms in the order of `games`] }],
@@ -152,6 +158,8 @@ moved.
   `Store::tracking_since_without(&hidden)`, with the same `hidden`, never the one of
   `Store::tracking_since`: "Suivi depuis le" would say when a hidden game was added or
   played. With nothing hidden both are the same.
+- **A file already asked.** `cardFile` only knows the request it was given. If a game is
+  hidden while a file is being made, drop that file and ask again: do not copy or save it.
 - **In motion.** Call `prepare` once for each `ShareFigures`, and keep that object and
   the colours of `cardColours` from a frame to the next: what is kept hangs on them.
 - **Covers in the file.** A canvas that holds a picture of another origin cannot be

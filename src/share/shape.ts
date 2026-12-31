@@ -42,22 +42,29 @@ const BACK = 0.3;
 /** Under these hours a zone is not drawn as a full one: an hour in a year must
  *  not look like a full month. */
 const FULL = { month: 12 * 3_600_000, day: 4 * 3_600_000 };
-/** What a few seconds already show. */
+/** What a zone shows once it was played for `FEW`, however full the others are. */
 const LEAST = 0.3;
+/** A session that starts must not make the drawing jump: a zone, and all that it
+ *  changes around it, comes little by little during this time. When the whole
+ *  period is that short, this part of the most played zone is enough. */
+const FEW = 5 * 60_000;
+const OF_MOST = 0.3;
 
 export const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
 export interface Print {
   zones: number;
-  played: boolean[];
+  /** How present each zone is: 0 where nothing was played, 1 after some minutes. */
+  there: number[];
   /** How far each zone reaches, 0 to 1. */
   level: number[];
   /** Level where nothing was played. */
   rest: number;
   /** By zone, then by line from the inside. None where nothing was played. */
   lines: Line[][];
-  /** Almost nothing was played: that little stands out, on a base in dashes. */
-  strong: boolean;
+  /** 1 when almost nothing was played: that little stands out, on a base in dashes.
+   *  Goes down to 0 while a third day, and a second zone, come. */
+  strong: number;
   /** How high the zones rise: see `STEEP`. */
   height: number;
   /** The hours of a year by quarter of month, the most played one being 1. */
@@ -69,29 +76,32 @@ export interface Print {
   spots: Spot[];
 }
 
-export function prepare({ zones, unit, texture, daysPlayed }: ShareFigures): Print {
-  const played = zones.map(({ totalMs }) => totalMs > 0);
-  const most = Math.max(...zones.map(({ totalMs }) => totalMs), 0);
-  const strong = daysPlayed <= 2 || played.filter(Boolean).length === 1;
-  const rest = strong ? LEAST : 0;
+export function prepare({ zones, unit, texture, totalMs, outsideTwoDaysMs }: ShareFigures): Print {
+  const most = Math.max(...zones.map((zone) => zone.totalMs), 0);
+  /** From nothing, 0, to long enough to matter, 1. */
+  const begun = (ms: number) => eased(clamp(ms / Math.max(1, Math.min(FEW, most * OF_MOST))));
+  const there = zones.map((zone) => begun(zone.totalMs));
+  const strong = 1 - Math.min(begun(outsideTwoDaysMs), begun(totalMs - most));
+  const rest = LEAST * strong;
   const full = Math.max(FULL[unit], most);
-  const level = zones.map(({ totalMs }) => {
-    if (totalMs === 0) return rest;
-    if (strong) return 0.7 + 0.3 * (totalMs / most);
-    return LEAST + (1 - LEAST) * (totalMs / full) ** 1.4;
+  const level = zones.map((zone, index) => {
+    const start = there[index] ?? 0;
+    const usual = LEAST * start + (1 - LEAST) * (zone.totalMs / full) ** 1.4;
+    const raised = LEAST + 0.4 * start + 0.3 * (zone.totalMs / Math.max(most, 1));
+    return usual + (raised - usual) * strong;
   });
   const climbs = level.map((here, zone) => Math.abs(here - (level[(zone + 1) % level.length] ?? here)));
   const highest = (STEEP * AROUND) / zones.length / RISE;
   const busiest = Math.max(...texture, 1);
   const print: Omit<Print, "points" | "spots"> = {
     zones: zones.length,
-    played,
+    there,
     level,
     rest,
     lines: zones.map(({ games }) => linesOf(games, LINES)),
     strong,
     height: Math.min(1, highest / Math.max(...climbs, 1e-9)),
-    texture: strong ? [] : texture.map((ms) => ms / busiest),
+    texture: texture.map((ms) => (ms / busiest) * (1 - strong)),
   };
   const points = zones.length > 12 ? FINE : WIDE;
   return { ...print, points, spots: points.map(({ clock }) => spotAt(print, clock)) };
@@ -194,6 +204,8 @@ const clockOf = (x: number, y: number) => ((Math.atan2(y, x) + TAU / 4 + TAU) % 
 export const MOST = 480;
 const FINE = outline(MOST);
 const WIDE = outline(300);
+/** The length of that triangle. */
+const LONG = TAU * ROUND + 3 * Math.sqrt(3) * CORNER;
 
 export interface Flow {
   /** How far the lines go, 0 to 1. */
@@ -216,14 +228,14 @@ export interface Moment {
   presence: number[];
 }
 
-export function momentOf({ zones, level, rest, played }: Print, shown: readonly number[]): Moment {
+export function momentOf({ zones, level, rest, there }: Print, shown: readonly number[]): Moment {
   const swell = level.map((value, zone) => rest + (value - rest) * (shown[zone] ?? 0));
   const slope = swell.map((here, zone) => {
     const before = here - (swell[(zone + zones - 1) % zones] ?? 0);
     const after = (swell[(zone + 1) % zones] ?? 0) - here;
     return before * after > 0 ? (2 * before * after) / (before + after) : 0;
   });
-  return { swell, slope, presence: played.map((yes, zone) => (yes ? (shown[zone] ?? 0) : 0)) };
+  return { swell, slope, presence: there.map((part, zone) => part * (shown[zone] ?? 0)) };
 }
 
 export function flowOf({ swell, slope, presence }: Moment, spot: Spot): Flow {
@@ -260,3 +272,8 @@ export function growth(line: number, height: number, { swell, texture }: Flow): 
     texture * reach.texture;
   return 1 + away / DOUBLE;
 }
+
+/** How long a line is on the strengthened base, in units: always the same, so that
+ *  its dashes stay where they are whatever is played. */
+export const baseLength = (line: number) =>
+  LONG * growth(line, 1, { swell: LEAST, presence: 0, texture: 0 });
