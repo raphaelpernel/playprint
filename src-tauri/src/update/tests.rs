@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::*;
 
@@ -11,6 +11,9 @@ struct World {
     /// The file kept is no longer the one of its version.
     is_stale: AtomicBool,
     game: Mutex<Option<String>>,
+    is_unsure: AtomicBool,
+    /// Another one after an erasure or a restore.
+    data: AtomicU64,
     checks: AtomicUsize,
     downloads: AtomicUsize,
     installs: AtomicUsize,
@@ -93,15 +96,33 @@ impl Host for FakeHost {
         !self.0.refused.load(Ordering::Relaxed)
     }
     fn running_game(&self) -> Option<String> {
-        self.open_game()
-    }
-    fn open_game(&self) -> Option<String> {
         self.0.game.lock().unwrap().clone()
     }
-    fn checked(&self) {
-        self.0.answered.fetch_add(1, Ordering::Relaxed);
+    fn open_game(&self) -> Result<Option<String>, Problem> {
+        if self.0.is_unsure.load(Ordering::Relaxed) {
+            return Err(Problem::Unsure);
+        }
+        Ok(self.running_game())
     }
-    fn replace(&self, _: &str, launch: &mut dyn FnMut() -> Problem) -> Problem {
+    fn data(&self) -> Option<u64> {
+        Some(self.0.data.load(Ordering::Relaxed))
+    }
+    fn checked(&self, data: Option<u64>) -> bool {
+        let is_same = data == self.data();
+        if is_same {
+            self.0.answered.fetch_add(1, Ordering::Relaxed);
+        }
+        is_same
+    }
+    fn replace(
+        &self,
+        data: Option<u64>,
+        _: &str,
+        launch: &mut dyn FnMut() -> Problem,
+    ) -> Problem {
+        if data != self.data() {
+            return Problem::Data("d'autres données".into());
+        }
         launch()
     }
     fn changed(&self) {
@@ -188,6 +209,7 @@ fn turned_off_during_the_request_its_answer_is_dropped() {
     }));
     updates.tick(Instant::now());
     assert_eq!(world.count(), [1, 0, 0]);
+    assert_eq!(world.answered.load(Ordering::Relaxed), 0);
     assert_eq!(
         (updates.view().phase, updates.view().offer),
         (Phase::Idle, None)
@@ -425,4 +447,109 @@ fn notes_are_short_plain_lines() {
     // Little is read, whatever the size.
     let far = format!("{}\nLoin", "\n".repeat(MAX_READ_CHARS));
     assert!(plain(&far).is_empty());
+}
+
+/// Other data takes the place of the player's, as `data.rs` does it.
+fn replaced(world: &World, updates: &Updates) {
+    world.data.fetch_add(1, Ordering::Relaxed);
+    updates.forget();
+}
+
+/// As after a first start.
+fn assert_blank(updates: &Updates) {
+    let blank = world().1.view();
+    assert_eq!(updates.view(), blank);
+}
+
+#[test]
+fn an_answer_for_the_data_before_changes_nothing() {
+    for by_click in [true, false] {
+        let (world, updates) = world();
+        *world.found.lock().unwrap() = Some(Ok("9.1.0"));
+        *world.during.lock().unwrap() = Some(Box::new(replaced));
+        if by_click {
+            updates.check(true, Instant::now());
+        } else {
+            updates.tick(Instant::now());
+        }
+        assert_eq!(world.count(), [1, 0, 0]);
+        assert_eq!(world.answered.load(Ordering::Relaxed), 0);
+        assert_blank(&updates);
+        // The next one is for the data there now.
+        updates.check(true, Instant::now());
+        assert_eq!(world.answered.load(Ordering::Relaxed), 1);
+        assert_eq!(updates.view().phase, Phase::Available);
+    }
+}
+
+#[test]
+fn an_answer_that_comes_after_does_not_end_the_check_of_the_new_data() {
+    let (world, updates) = world();
+    *world.found.lock().unwrap() = Some(Ok("9.1.0"));
+    *world.during.lock().unwrap() = Some(Box::new(|world, updates| {
+        replaced(world, updates);
+        // The new player asks while the first request is still there.
+        *world.during.lock().unwrap() = Some(Box::new(|_, updates| {
+            assert!(updates.view().checking);
+        }));
+        updates.check(true, Instant::now());
+        assert_eq!(updates.view().phase, Phase::Available);
+        *world.found.lock().unwrap() = None;
+    }));
+    updates.tick(Instant::now());
+    assert_eq!(world.count(), [2, 0, 0]);
+    assert_eq!(updates.view().phase, Phase::Available);
+    assert_eq!(world.answered.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_download_that_ends_after_a_replacement_installs_nothing() {
+    let (world, updates) = offered();
+    *world.during.lock().unwrap() = Some(Box::new(replaced));
+    updates.download();
+    assert_eq!(world.count(), [1, 1, 0]);
+    assert_blank(&updates);
+
+    // Also when nobody told it: the data itself is another one.
+    let (world, updates) = offered();
+    *world.during.lock().unwrap() = Some(Box::new(|world, _| {
+        world.data.fetch_add(1, Ordering::Relaxed);
+    }));
+    updates.download();
+    assert_eq!(world.count(), [1, 1, 0]);
+}
+
+#[test]
+fn a_file_that_waits_ends_with_its_data() {
+    let (world, updates) = ready();
+    replaced(&world, &updates);
+    assert_blank(&updates);
+    updates.install();
+    updates.download();
+    assert_eq!(world.count(), [1, 1, 0]);
+    // This PC already asked today.
+    updates.tick(Instant::now() + HOUR);
+    assert_eq!(world.count(), [1, 1, 0]);
+    updates.tick(Instant::now() + HOUR * 25);
+    assert_eq!(world.count(), [2, 1, 0]);
+}
+
+#[test]
+fn without_the_list_of_programs_nothing_is_downloaded_nor_installed() {
+    let said = Some(Problem::Unsure.to_string());
+    let (world, updates) = offered();
+    world.is_unsure.store(true, Ordering::Relaxed);
+    updates.download();
+    assert_eq!(world.count(), [1, 0, 0]);
+    assert_eq!(updates.view().failure, said);
+
+    let (world, updates) = ready();
+    world.is_unsure.store(true, Ordering::Relaxed);
+    updates.install();
+    assert_eq!(world.count(), [1, 1, 0]);
+    let view = updates.view();
+    assert_eq!((view.phase, view.failure), (Phase::Ready, said));
+    world.is_unsure.store(false, Ordering::Relaxed);
+    updates.install();
+    assert_eq!(world.count(), [1, 1, 1]);
 }

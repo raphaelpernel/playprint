@@ -4,7 +4,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
@@ -19,8 +19,8 @@ use crate::covers::{self, Gallery};
 use crate::detection;
 use crate::gate::Closed;
 use crate::startup::Startup;
-use crate::tracking::{self, BUSY, Tracking, open_tracker};
-use crate::update::Problem;
+use crate::tracking::{self, BUSY, CHANGED, Tracking, open_tracker};
+use crate::update::{self, Problem, Updates};
 use crate::window;
 
 const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
@@ -84,6 +84,7 @@ struct Whole<'a> {
     vault: &'a Vault,
     tracking: &'a Tracking,
     gallery: &'a Gallery,
+    updates: &'a Updates,
 }
 
 impl<'a> Whole<'a> {
@@ -92,6 +93,7 @@ impl<'a> Whole<'a> {
             vault: &data.vault,
             tracking: app.state::<Tracking>().inner(),
             gallery: app.state::<Gallery>().inner(),
+            updates: app.state::<Arc<Updates>>().inner(),
         }
     }
 
@@ -114,6 +116,7 @@ impl<'a> Whole<'a> {
             let _ = self
                 .gallery
                 .replace(closed, || Ok(self.vault.covers(&name)));
+            self.updates.forget();
             is_back = true;
         }
         (readable, is_back)
@@ -127,9 +130,10 @@ impl<'a> Whole<'a> {
     ) -> Result<PathBuf, VaultError> {
         let held = self.tracking.held();
         let engine = self.gallery.engine();
-        self.vault.restore(held, engine, staged, now, |replace| {
+        let restored = self.vault.restore(held, engine, staged, now, |replace| {
             self.gallery.replace(closed, replace)
-        })
+        });
+        self.follow_with_updates(restored)
     }
 
     fn recover(
@@ -140,9 +144,18 @@ impl<'a> Whole<'a> {
         open: impl FnOnce(&Path) -> Result<Tracker, String>,
     ) -> Result<PathBuf, VaultError> {
         let held = self.tracking.held();
-        self.vault.recover(held, staged, now_said, open, |replace| {
+        let recovered = self.vault.recover(held, staged, now_said, open, |replace| {
             self.gallery.replace(closed, replace)
-        })
+        });
+        self.follow_with_updates(recovered)
+    }
+
+    /// Before the gate opens again, for data that did change.
+    fn follow_with_updates<T>(&self, replaced: Result<T, VaultError>) -> Result<T, VaultError> {
+        if replaced.is_ok() {
+            self.updates.forget();
+        }
+        replaced
     }
 
     /// Closes the session, copies everything, then lets the setup of another
@@ -150,10 +163,15 @@ impl<'a> Whole<'a> {
     fn replace_app(
         &self,
         _: &Closed<'_>,
+        data: Option<u64>,
         version: &str,
         now: (i64, &str),
         launch: &mut dyn FnMut() -> Problem,
     ) -> Problem {
+        // Downloaded for data that is no longer there.
+        if self.tracking.with(Tracker::generation).ok() != data {
+            return Problem::Data(CHANGED.into());
+        }
         let held = self.tracking.follow(Tracker::hold);
         if let Err(error) = held.and_then(|held| held.map_err(|e| said(VaultError::Session(e)))) {
             return Problem::Data(error);
@@ -183,9 +201,10 @@ impl<'a> Whole<'a> {
         let marked = mark(Some(version));
         // The copy took a moment and nothing was observed meanwhile: what is open
         // is looked at on its own, last.
-        let open = self.tracking.follow(Tracker::open_game);
+        let open = update::open_game(self.tracking);
         let problem = match (marked, open) {
-            (Err(error), _) | (_, Err(error)) => Problem::Data(error),
+            (Err(error), _) => Problem::Data(error),
+            (_, Err(problem)) => problem,
             (_, Ok(Some(game))) => Problem::Game(game),
             _ => launch(),
         };
@@ -199,10 +218,13 @@ impl<'a> Whole<'a> {
         closed: &Closed<'_>,
         open: impl FnOnce(&Path) -> Result<Tracker, String>,
     ) -> Result<(), VaultError> {
-        self.gallery.replace(closed, || {
+        let erased = self.gallery.replace(closed, || {
             self.vault.erase(self.tracking.held(), open)?;
             Ok(self.vault.covers(FIRST_COVERS))
-        })
+        });
+        // Even if the rest is for the next start: the mark is on the disk.
+        self.updates.forget();
+        erased
     }
 }
 
@@ -334,7 +356,13 @@ pub fn erase(app: &AppHandle) -> Result<(), String> {
 
 /// Ends this Playprint for the setup that `launch` starts, or says why not. Never
 /// in the middle of a backup, a restore or an erasure.
-pub fn replace_app(app: &AppHandle, version: &str, launch: &mut dyn FnMut() -> Problem) -> Problem {
+/// `asked_for` is the data that was there when the player said yes.
+pub fn replace_app(
+    app: &AppHandle,
+    asked_for: Option<u64>,
+    version: &str,
+    launch: &mut dyn FnMut() -> Problem,
+) -> Problem {
     let data = app.state::<Data>();
     let _alone = match data.alone() {
         Ok(alone) => alone,
@@ -343,8 +371,11 @@ pub fn replace_app(app: &AppHandle, version: &str, launch: &mut dyn FnMut() -> P
     let now_said = Local::now().format("%Y-%m-%d %Hh%Mm%S").to_string();
     let whole = Whole::of(app, &data);
     let closed = whole.close();
-    let problem = whole.replace_app(&closed, version, (now_utc_ms(), &now_said), launch);
+    let now = (now_utc_ms(), &*now_said);
+    let problem = whole.replace_app(&closed, asked_for, version, now, launch);
     drop(closed);
+    // This program is whole: what the setup may have kept of it is of no use.
+    forget_old_program();
     covers::wake(app);
     tracking::refresh(app);
     problem
@@ -354,9 +385,15 @@ pub fn replace_app(app: &AppHandle, version: &str, launch: &mut dyn FnMut() -> P
 /// in case it would not can go.
 pub fn forget_old_versions(app: &AppHandle) {
     app.state::<Data>().vault.forget_old_copies();
-    // Kept by `installer/hooks.nsh`.
+    forget_old_program();
+}
+
+/// Kept by `installer/hooks.nsh`.
+fn forget_old_program() {
     if let Ok(program) = std::env::current_exe() {
-        let _ = std::fs::remove_file(program.with_added_extension("old"));
+        let old = program.with_added_extension("old");
+        let _ = std::fs::remove_file(old.with_added_extension("part"));
+        let _ = std::fs::remove_file(old);
     }
 }
 
@@ -372,9 +409,9 @@ fn follow_new_data(app: &AppHandle) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+    use std::sync::{OnceLock, Weak};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -391,7 +428,7 @@ mod tests {
     use super::*;
     use crate::covers::tests::{question, with_network};
     use crate::covers::{Question, questions_of};
-    use crate::tracking::CHANGED;
+    use crate::update::{Host, Launch, Release, Source};
 
     const SAID: &str = "2027-01-15 09h00m00";
 
@@ -401,7 +438,123 @@ mod tests {
         vault: Vault,
         tracking: Tracking,
         gallery: Gallery,
+        updates: Updates,
+        github: Arc<Delayed>,
         image: PlayerImage,
+    }
+
+    /// GitHub, as slow as the test wants: it says that it is asked, for an answer
+    /// or a file, and gives it once it is let go.
+    #[derive(Default)]
+    struct Delayed {
+        asked: Moment,
+        let_go: Moment,
+        launches: AtomicU64,
+    }
+
+    /// Something that happens once, on another thread.
+    #[derive(Default)]
+    struct Moment(Mutex<u64>, std::sync::Condvar);
+
+    impl Moment {
+        fn comes(&self) {
+            *self.0.lock().unwrap() += 1;
+            self.1.notify_all();
+        }
+
+        fn wait(&self) {
+            let count = self.0.lock().unwrap();
+            let limit = Duration::from_secs(10);
+            let (mut count, late) = self
+                .1
+                .wait_timeout_while(count, limit, |count| *count == 0)
+                .unwrap();
+            assert!(!late.timed_out(), "it never came");
+            *count -= 1;
+        }
+    }
+
+    impl Delayed {
+        fn answer(&self) {
+            self.asked.comes();
+            self.let_go.wait();
+        }
+    }
+
+    struct GitHub(Arc<Delayed>);
+    struct NewVersion(Arc<Delayed>);
+
+    impl Source for GitHub {
+        fn check(&self) -> Result<Option<Arc<dyn Release>>, Problem> {
+            self.0.answer();
+            Ok(Some(Arc::new(NewVersion(self.0.clone()))))
+        }
+    }
+
+    impl Release for NewVersion {
+        fn version(&self) -> &'static str {
+            "9.1.0"
+        }
+        fn notes(&self) -> &'static str {
+            ""
+        }
+        fn download(
+            &self,
+            _: &(dyn Fn(u64, Option<u64>) + Sync),
+            _: &update::Cancel,
+        ) -> Result<Vec<u8>, Problem> {
+            // Already received when it is cancelled: the worst case.
+            self.0.answer();
+            Ok(vec![1])
+        }
+        fn is_of(&self, _: &[u8]) -> bool {
+            true
+        }
+        fn prepare(&self, _: &[u8]) -> Result<Launch<'_>, Problem> {
+            Ok(Box::new(|| {
+                self.0.launches.fetch_add(1, Ordering::SeqCst);
+                Problem::Refused
+            }))
+        }
+    }
+
+    /// `update/shell.rs`, without a window.
+    struct PcHost(Arc<OnceLock<Weak<Pc>>>);
+
+    impl PcHost {
+        fn pc(&self) -> Arc<Pc> {
+            self.0.get().unwrap().upgrade().unwrap()
+        }
+    }
+
+    impl Host for PcHost {
+        fn may_check(&self) -> bool {
+            let may = self.pc().tracking.with(Tracker::may_check_updates);
+            may.unwrap().unwrap()
+        }
+        fn running_game(&self) -> Option<String> {
+            None
+        }
+        fn open_game(&self) -> Result<Option<String>, Problem> {
+            update::open_game(&self.pc().tracking)
+        }
+        fn data(&self) -> Option<u64> {
+            self.pc().tracking.data().ok()
+        }
+        fn checked(&self, data: Option<u64>) -> bool {
+            update::note_check(&self.pc().tracking, data)
+        }
+        fn replace(
+            &self,
+            data: Option<u64>,
+            version: &str,
+            launch: &mut dyn FnMut() -> Problem,
+        ) -> Problem {
+            let pc = self.pc();
+            let whole = pc.whole();
+            whole.replace_app(&whole.close(), data, version, (1, SAID), launch)
+        }
+        fn changed(&self) {}
     }
 
     impl Pc {
@@ -419,17 +572,26 @@ mod tests {
             let vault = Vault::new(root.clone());
             let tracking = Tracking::open(&vault);
             let gallery = with_network(&root, network);
+            let (github, own) = (Arc::<Delayed>::default(), Arc::<OnceLock<_>>::default());
             let pc = Self {
                 folder,
                 vault,
                 tracking,
                 gallery,
+                updates: Updates::new(
+                    Box::new(GitHub(github.clone())),
+                    Box::new(PcHost(own.clone())),
+                    None,
+                ),
+                github,
                 image,
             };
             pc.add("Lune Rousse");
             let data = pc.tracking.data().unwrap();
             pc.gallery.keep(&pc.tracking, data, 1, &pc.image).unwrap();
-            Arc::new(pc)
+            let pc = Arc::new(pc);
+            own.set(Arc::downgrade(&pc)).unwrap();
+            pc
         }
 
         fn add(&self, name: &str) {
@@ -448,6 +610,7 @@ mod tests {
                 vault: &self.vault,
                 tracking: &self.tracking,
                 gallery: &self.gallery,
+                updates: &self.updates,
             }
         }
 
@@ -1189,7 +1352,8 @@ mod tests {
     fn update(pc: &Pc, launch: &mut dyn FnMut() -> Problem) -> Problem {
         let whole = pc.whole();
         let closed = whole.close();
-        whole.replace_app(&closed, "9.1.0", (1_800_000_000_000, SAID), launch)
+        let data = pc.tracking.with(Tracker::generation).ok();
+        whole.replace_app(&closed, data, "9.1.0", (1_800_000_000_000, SAID), launch)
     }
 
     /// A game that starts right after the copy was written: never observed.
@@ -1209,10 +1373,10 @@ mod tests {
         fn session_locked(&mut self) -> Option<bool> {
             Some(false)
         }
-        fn programs(&mut self) -> Vec<String> {
+        fn programs(&mut self) -> Option<Vec<String>> {
             self.looks.fetch_add(1, Ordering::SeqCst);
             let is_copied = std::fs::read_dir(&self.copies).is_ok_and(|all| all.count() > 0);
-            is_copied.then(|| self.game.clone()).into_iter().collect()
+            Some(is_copied.then(|| self.game.clone()).into_iter().collect())
         }
     }
 
@@ -1242,7 +1406,7 @@ mod tests {
                     tracker.set_paused(paused);
                 }
                 tracker.tick();
-                assert_eq!(tracker.open_game(), None, "not open yet");
+                assert_eq!(tracker.open_game(), Ok(None), "not open yet");
                 *held = Ok(tracker);
             }
             let mut launches = 0;
@@ -1327,6 +1491,125 @@ mod tests {
         *pc.tracking.held().lock().unwrap() = Err("illisible".into());
         let problem = update(&pc, &mut || unreachable!());
         assert_eq!(problem, Problem::Data("illisible".into()));
+    }
+
+    /// "Tout effacer", then "Restaurer".
+    fn replacements() -> [fn(&Pc, &dyn Fn()); 2] {
+        [
+            |pc, during| {
+                let whole = pc.whole();
+                let closed = whole.close();
+                during();
+                pc.vault.mark_erasing().unwrap();
+                whole.erase(&closed, open_tracker).unwrap();
+            },
+            |pc, during| {
+                let staged = pc.vault.inspect(&pc.save()).unwrap();
+                let whole = pc.whole();
+                let closed = whole.close();
+                during();
+                whole.restore(&closed, staged, (1, SAID)).unwrap();
+            },
+        ]
+    }
+
+    /// The player's data, tracked, with the checks allowed.
+    fn followed() -> Arc<Pc> {
+        let pc = Pc::new();
+        let ready = pc.tracking.change(|tracker| {
+            tracker.activate().unwrap();
+            tracker.set_update_check(true).unwrap();
+        });
+        ready.unwrap();
+        pc
+    }
+
+    fn date_of(pc: &Pc) -> Option<i64> {
+        let date = pc.tracking.with(Tracker::update_checked);
+        date.unwrap().unwrap()
+    }
+
+    #[test]
+    fn an_answer_of_github_never_enters_the_data_that_took_the_place() {
+        for (number, replace) in replacements().into_iter().enumerate() {
+            for by_click in [true, false] {
+                // The answer comes after it, then in the middle of it.
+                for is_during in [false, true] {
+                    let pc = followed();
+                    let before = pc.updates.view();
+                    let own = Arc::clone(&pc);
+                    let late = thread::spawn(move || own.updates.check(by_click, Instant::now()));
+                    pc.github.asked.wait();
+                    replace(&pc, &|| {
+                        if is_during {
+                            pc.github.let_go.comes();
+                            let limit = Instant::now() + Duration::from_secs(10);
+                            while pc.tracking.gate().waiting() == 0 {
+                                assert!(Instant::now() < limit, "not at the gate");
+                                thread::yield_now();
+                            }
+                        }
+                    });
+                    if !is_during {
+                        pc.github.let_go.comes();
+                    }
+                    late.join().unwrap();
+                    let which = (number, by_click, is_during);
+                    assert_eq!(date_of(&pc), None, "{which:?}");
+                    assert_eq!(pc.updates.view(), before, "{which:?}");
+                    if number == 0 {
+                        // The new player agreed to nothing.
+                        let may = pc.tracking.with(Tracker::may_check_updates);
+                        assert_eq!(may.unwrap().unwrap(), false, "{which:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_setup_downloaded_for_the_data_before_never_starts() {
+        for replace in replacements() {
+            let pc = followed();
+            let before = pc.updates.view();
+            let offered = || {
+                pc.github.let_go.comes();
+                pc.updates.check(true, Instant::now());
+                pc.github.asked.wait();
+            };
+            offered();
+            assert!(date_of(&pc).is_some());
+            // The download ends after.
+            let own = Arc::clone(&pc);
+            let late = thread::spawn(move || own.updates.download());
+            pc.github.asked.wait();
+            replace(&pc, &|| ());
+            pc.github.let_go.comes();
+            late.join().unwrap();
+            assert_eq!(pc.updates.view(), before);
+
+            // The file was there, waiting for a click.
+            offered();
+            pc.github.let_go.comes();
+            pc.updates.download();
+            pc.github.asked.wait();
+            assert_eq!(pc.github.launches.load(Ordering::SeqCst), 1, "it is ready");
+            replace(&pc, &|| ());
+            pc.updates.install();
+            assert_eq!(pc.updates.view(), before);
+            assert_eq!(pc.github.launches.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn a_setup_asked_for_other_data_is_refused_at_the_last_moment() {
+        let pc = Pc::new();
+        let whole = pc.whole();
+        let old = pc.tracking.data().ok();
+        replacements()[0](&pc, &|| ());
+        let refused =
+            whole.replace_app(&whole.close(), old, "9.1.0", (1, SAID), &mut || unreachable!());
+        assert_eq!(refused, Problem::Data(CHANGED.into()));
     }
 
     #[test]

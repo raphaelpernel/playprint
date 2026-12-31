@@ -36,27 +36,47 @@ impl Host for Shell {
         tracking.follow(Tracker::running_game).ok().flatten()
     }
 
-    fn open_game(&self) -> Option<String> {
-        let tracking = self.0.state::<Tracking>();
-        tracking.follow(Tracker::open_game).ok().flatten()
+    fn open_game(&self) -> Result<Option<String>, Problem> {
+        open_game(&self.0.state::<Tracking>())
     }
 
-    fn checked(&self) {
-        let now = Utc::now().timestamp_millis();
-        // Not written while the data is replaced: the next one will be.
-        let _ = self
-            .0
-            .state::<Tracking>()
-            .change(|tracker| tracker.set_update_checked(now));
+    fn data(&self) -> Option<u64> {
+        self.0.state::<Tracking>().data().ok()
     }
 
-    fn replace(&self, version: &str, launch: &mut dyn FnMut() -> Problem) -> Problem {
-        data::replace_app(&self.0, version, launch)
+    fn checked(&self, data: Option<u64>) -> bool {
+        note_check(&self.0.state::<Tracking>(), data)
+    }
+
+    fn replace(
+        &self,
+        data: Option<u64>,
+        version: &str,
+        launch: &mut dyn FnMut() -> Problem,
+    ) -> Problem {
+        data::replace_app(&self.0, data, version, launch)
     }
 
     fn changed(&self) {
         window::tell_update(&self.0);
     }
+}
+
+/// Among all that runs. Without an answer, nothing is installed.
+pub fn open_game(tracking: &Tracking) -> Result<Option<String>, Problem> {
+    let open = tracking.follow(Tracker::open_game);
+    open.map_err(Problem::Data)?.map_err(|_| Problem::Unsure)
+}
+
+/// The date counts as the player's own check, so it is only written in the data
+/// that was there when GitHub was asked. This waits for a replacement to end.
+pub fn note_check(tracking: &Tracking, data: Option<u64>) -> bool {
+    let now = Utc::now().timestamp_millis();
+    // Without readable data there is nowhere to write, and nothing to mix up.
+    data.is_none_or(|data| {
+        let noted = tracking.with_same(data, |tracker| tracker.set_update_checked(now));
+        noted.is_ok()
+    })
 }
 
 /// Before the window: what became of the last setup is in the first answer.

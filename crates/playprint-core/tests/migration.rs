@@ -301,8 +301,8 @@ impl Observer for Shared {
     fn session_locked(&mut self) -> Option<bool> {
         Some(false)
     }
-    fn programs(&mut self) -> Vec<String> {
-        Vec::new()
+    fn programs(&mut self) -> Option<Vec<String>> {
+        Some(Vec::new())
     }
 }
 

@@ -182,6 +182,10 @@ pub enum GameError {
     Store(#[from] StoreError),
 }
 
+/// Windows does not say which programs run: a game may be open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CannotTell;
+
 pub struct Tracker {
     store: Store,
     engine: Engine,
@@ -327,16 +331,17 @@ impl Tracker {
     /// A game open right now, even one never seen: during a pause, or while the
     /// tracking is held. Looks at the programs that run and keeps nothing of
     /// them. Before the player agreed to the tracking, looks at nothing.
-    pub fn open_game(&mut self) -> Option<String> {
+    pub fn open_game(&mut self) -> Result<Option<String>, CannotTell> {
         if !self.active {
-            return None;
+            return Ok(None);
         }
-        self.running_game().or_else(|| {
-            let programs = self.observer.programs();
-            let mut keys = programs.iter().map(|path| normalize(path));
-            let game = keys.find_map(|key| self.rules.find(&key))?;
-            Some(self.name(game))
-        })
+        if let Some(game) = self.running_game() {
+            return Ok(Some(game));
+        }
+        let programs = self.observer.programs().ok_or(CannotTell)?;
+        let mut keys = programs.iter().map(|path| normalize(path));
+        let game = keys.find_map(|key| self.rules.find(&key));
+        Ok(game.map(|game| self.name(game)))
     }
 
     fn last_running(&self) -> Option<String> {
@@ -1078,7 +1083,8 @@ mod tests {
         /// What was started and closed since.
         closed: bool,
         /// Every program that runs, seen or not.
-        programs: Vec<String>,
+        /// `None` when Windows does not say.
+        programs: Option<Vec<String>>,
         /// How many times this PC was looked at, in any way.
         looks: usize,
     }
@@ -1112,7 +1118,7 @@ mod tests {
             state.looks += 1;
             state.locked
         }
-        fn programs(&mut self) -> Vec<String> {
+        fn programs(&mut self) -> Option<Vec<String>> {
             let mut state = self.0.lock().unwrap();
             state.looks += 1;
             state.programs.clone()
@@ -1145,7 +1151,7 @@ mod tests {
                 denied: false,
                 locked: Some(false),
                 closed: false,
-                programs: Vec::new(),
+                programs: Some(Vec::new()),
                 looks: 0,
             })));
             let tracker = start(&folder, &computer);
@@ -2744,8 +2750,8 @@ mod tests {
         bench.add("Lune Rousse", &exe);
         let open = |bench: &mut Bench, paths: &[&Path]| {
             let paths = paths.iter().map(|path| path.to_string_lossy().into());
-            bench.computer.0.lock().unwrap().programs = paths.collect();
-            bench.tracker.open_game()
+            bench.computer.0.lock().unwrap().programs = Some(paths.collect());
+            bench.tracker.open_game().unwrap()
         };
         let other = bench.exe("autre.exe");
         assert_eq!(open(&mut bench, &[&other]), None);
@@ -2764,6 +2770,10 @@ mod tests {
         // An ignored game is no longer one.
         bench.tracker.set_ignored(1, true).unwrap();
         assert_eq!(open(&mut bench, &[&exe]), None);
+
+        // Without the list, nobody can say that no game is open.
+        bench.computer.0.lock().unwrap().programs = None;
+        assert_eq!(bench.tracker.open_game(), Err(CannotTell));
 
         // Before the player agreed, no program is looked at.
         let mut bench = Bench::first_launch();

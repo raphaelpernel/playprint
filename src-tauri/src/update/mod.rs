@@ -8,6 +8,10 @@
 //! - Nothing is downloaded nor installed without a click, nor while a game
 //!   runs. It is looked at again just before installing.
 //! - Whatever fails, this Playprint goes on: `Host::replace` undoes what it did.
+//! - What was asked for one player's data is not for the data that takes its
+//!   place: `Updates::forget` ends it all, and an answer that comes after is
+//!   dropped (`State::era`), without a date (`Host::checked`) nor a setup
+//!   (`Host::replace`).
 //!
 //! This file knows neither Tauri nor the network: see `github.rs` for the source
 //! and `shell.rs` for the rest of the app.
@@ -23,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-pub use shell::{Shown, ask, choose, prepare, start, view};
+pub use shell::{Shown, ask, choose, note_check, open_game, prepare, start, view};
 
 const DAY: Duration = Duration::from_hours(24);
 /// What is shown of the notes of a version.
@@ -47,7 +51,13 @@ pub enum Problem {
     Refused,
     /// This build has no address to ask.
     NoSource,
+    /// The setup ended, or never said that it was under way.
+    Stopped,
+    /// The setup says that this folder is another program's.
+    Elsewhere,
     Game(String),
+    /// Windows does not say which programs run: a game may be open.
+    Unsure,
     /// The player's data did not allow it.
     Data(String),
 }
@@ -69,6 +79,15 @@ impl fmt::Display for Problem {
             Self::Full => "Il n'y a plus assez de place sur ce disque.",
             Self::Refused => "Windows n'a pas lancé l'installation. Réessaie dans un instant.",
             Self::NoSource => "Cette version de développement ne se met pas à jour.",
+            Self::Stopped => {
+                "L'installation s'est arrêtée avant de commencer. Rien n'a changé, réessaie dans un instant."
+            }
+            Self::Elsewhere => {
+                "Le dossier de Playprint contient aussi un autre programme. La mise à jour n'a rien changé."
+            }
+            Self::Unsure => {
+                "Windows ne dit pas si un jeu est ouvert, la mise à jour attend. Ferme tes jeux, puis réessaie."
+            }
             Self::Game(game) => {
                 return write!(
                     out,
@@ -124,7 +143,8 @@ pub trait Release: Send + Sync {
     /// Whether this file, kept since its download, is the one of this version.
     fn is_of(&self, setup: &[u8]) -> bool;
     /// Verifies the setup again and makes it ready to run. What is returned
-    /// starts it and ends this Playprint: it only comes back if it failed.
+    /// starts it, and ends this Playprint once the setup is under way: it only
+    /// comes back if it failed, and then no setup is left running.
     fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem>;
 }
 
@@ -137,12 +157,21 @@ pub trait Host: Send + Sync {
     /// Among the games already seen.
     fn running_game(&self) -> Option<String>;
     /// Among all that runs: for what the player pressed.
-    fn open_game(&self) -> Option<String>;
-    /// GitHub answered.
-    fn checked(&self);
-    /// Makes everything ready, then calls `launch`. Only comes back if this
-    /// Playprint stays, with everything as it was.
-    fn replace(&self, version: &str, launch: &mut dyn FnMut() -> Problem) -> Problem;
+    fn open_game(&self) -> Result<Option<String>, Problem>;
+    /// Names the player's data, before a wait. `None` if there is none to read.
+    fn data(&self) -> Option<u64>;
+    /// GitHub answered. False, and nothing is written, if `data` is no longer
+    /// the player's.
+    fn checked(&self, data: Option<u64>) -> bool;
+    /// Makes everything ready, then calls `launch`. Refused if `data` is no
+    /// longer the player's. Only comes back if this Playprint stays, with
+    /// everything as it was.
+    fn replace(
+        &self,
+        data: Option<u64>,
+        version: &str,
+        launch: &mut dyn FnMut() -> Problem,
+    ) -> Problem;
     /// The page has something else to show.
     fn changed(&self);
 }
@@ -210,6 +239,9 @@ pub struct View {
 }
 
 struct State {
+    /// Another one each time the player's data is replaced: what began before
+    /// changes nothing any more.
+    era: u64,
     phase: Phase,
     /// A check is running: whether the player waits for it.
     check: Option<bool>,
@@ -235,18 +267,21 @@ impl Updates {
             source,
             host,
             state: Mutex::new(State {
-                phase: Phase::Idle,
-                check: None,
-                tried: None,
-                offer: None,
-                setup: None,
-                cancel: Cancel::default(),
-                postponed: None,
-                cancelled: false,
-                failure: None,
                 outcome,
+                ..State::new(0, None)
             }),
         }
+    }
+
+    /// The player's data was erased, restored or recovered: the offer, the
+    /// download and the file that waits were for the data before. To be called
+    /// while nothing else writes. This PC asked GitHub all the same: the next
+    /// time by itself stays a day later.
+    pub fn forget(&self) {
+        self.change(|state| {
+            state.cancel.cancel();
+            *state = State::new(state.era + 1, state.tried);
+        });
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -289,31 +324,48 @@ impl Updates {
 
     /// `asked` by the player, who then wants to know whatever the answer is.
     pub fn check(&self, asked: bool, now: Instant) {
-        let starts = self.change(|state| {
+        // Before the era: data that changes in between is then refused.
+        let data = self.host.data();
+        let started = self.change(|state| {
             if asked {
                 (state.failure, state.cancelled) = (None, false);
             }
             if let Some(waited) = &mut state.check {
                 *waited |= asked;
-                return false;
+                return None;
             }
             if !state.phase.may_change() {
-                return false;
+                return None;
             }
             (state.check, state.tried) = (Some(asked), Some(now));
-            true
+            Some(state.era)
         });
-        if !starts || !(asked || self.is_still_allowed()) {
+        let Some(era) = started else {
+            return;
+        };
+        if !(asked || self.is_still_allowed(era)) {
             return;
         }
         let found = self.source.check();
-        if found.is_ok() {
-            self.host.checked();
-        }
         let still_allowed = self.host.may_check();
+        // A click from here on starts another check.
+        let is_wanted = self.change(|state| {
+            let is_wanted = state.era == era && (state.check == Some(true) || still_allowed);
+            if state.era == era && !is_wanted {
+                state.check = None;
+            }
+            is_wanted
+        });
+        if !is_wanted {
+            return;
+        }
+        let is_same = found.is_err() || self.host.checked(data);
         self.change(|state| {
+            if state.era != era {
+                return;
+            }
             let asked = state.check.take() == Some(true);
-            if !state.phase.may_change() || !(asked || still_allowed) {
+            if !is_same || !state.phase.may_change() {
                 return;
             }
             match found {
@@ -341,9 +393,12 @@ impl Updates {
     }
 
     /// Read again right before the request. A click meanwhile takes it over.
-    fn is_still_allowed(&self) -> bool {
+    fn is_still_allowed(&self, era: u64) -> bool {
         self.host.may_check()
             || self.change(|state| {
+                if state.era != era {
+                    return false;
+                }
                 if state.check == Some(false) {
                     (state.check, state.tried) = (None, None);
                 }
@@ -353,6 +408,7 @@ impl Updates {
 
     /// Downloads the version on offer, then installs it.
     pub fn download(&self) {
+        let data = self.host.data();
         let started = self.change(|state| {
             let release = state.offer.clone()?;
             if state.phase != Phase::Available {
@@ -364,16 +420,20 @@ impl Updates {
             };
             state.cancel = Cancel::default();
             (state.failure, state.cancelled) = (None, false);
-            Some((release, state.cancel.clone()))
+            Some((release, state.cancel.clone(), state.era))
         });
-        let Some((release, cancel)) = started else {
+        let Some((release, cancel, era)) = started else {
             return;
         };
-        let downloaded = match self.host.open_game() {
-            Some(game) => Err(Problem::Game(game)),
-            None => release.download(&|received, total| self.progress(received, total), &cancel),
+        let progress = |received, total| self.progress(era, received, total);
+        let downloaded = match self.no_game() {
+            Err(problem) => Err(problem),
+            Ok(()) => release.download(&progress, &cancel),
         };
         let is_there = self.change(|state| {
+            if state.era != era {
+                return false;
+            }
             state.phase = Phase::Available;
             if cancel.is_cancelled() {
                 state.cancelled = true;
@@ -392,12 +452,19 @@ impl Updates {
             }
         });
         if is_there {
-            self.install();
+            self.install_for(data);
         }
     }
 
+    /// Looked at on its own: "cannot tell" is not "no game".
+    fn no_game(&self) -> Result<(), Problem> {
+        self.host
+            .open_game()?
+            .map_or(Ok(()), |game| Err(Problem::Game(game)))
+    }
+
     /// Only tells the page when it would show another number.
-    fn progress(&self, received: u64, total: Option<u64>) {
+    fn progress(&self, era: u64, received: u64, total: Option<u64>) {
         let shown = |received: u64| match total {
             Some(total) if total > 0 => received * 100 / total,
             _ => received >> 20,
@@ -409,7 +476,7 @@ impl Updates {
         else {
             return;
         };
-        if before == 0 || shown(before) != shown(received) {
+        if state.era == era && (before == 0 || shown(before) != shown(received)) {
             state.phase = Phase::Downloading { received, total };
             drop(state);
             self.host.changed();
@@ -425,6 +492,10 @@ impl Updates {
 
     /// Installs what was downloaded. This Playprint ends, or says why not.
     pub fn install(&self) {
+        self.install_for(self.host.data());
+    }
+
+    fn install_for(&self, data: Option<u64>) {
         let started = self.change(|state| {
             let release = state.offer.clone()?;
             if state.phase != Phase::Ready {
@@ -433,19 +504,20 @@ impl Updates {
             let setup = state.setup.take()?;
             state.phase = Phase::Installing;
             state.failure = None;
-            Some((release, setup))
+            Some((release, setup, state.era))
         });
-        let Some((release, setup)) = started else {
+        let Some((release, setup, era)) = started else {
             return;
         };
-        let problem = match self.host.open_game() {
-            Some(game) => Problem::Game(game),
-            None => match release.prepare(&setup) {
-                Ok(mut launch) => self.host.replace(release.version(), &mut *launch),
-                Err(problem) => problem,
-            },
+        let ready = self.no_game().and_then(|()| release.prepare(&setup));
+        let problem = match ready {
+            Ok(mut launch) => self.host.replace(data, release.version(), &mut *launch),
+            Err(problem) => problem,
         };
         self.change(|state| {
+            if state.era != era {
+                return;
+            }
             // What is not authentic is dropped: another download may be.
             if problem == Problem::Forged {
                 state.phase = Phase::Available;
@@ -483,6 +555,22 @@ impl Phase {
 }
 
 impl State {
+    fn new(era: u64, tried: Option<Instant>) -> Self {
+        Self {
+            era,
+            phase: Phase::Idle,
+            check: None,
+            tried,
+            offer: None,
+            setup: None,
+            cancel: Cancel::default(),
+            postponed: None,
+            cancelled: false,
+            failure: None,
+            outcome: None,
+        }
+    }
+
     fn keeps_its_setup(&self, release: &dyn Release) -> bool {
         let is_same = |offer: &Arc<dyn Release>| offer.version() == release.version();
         self.phase == Phase::Ready

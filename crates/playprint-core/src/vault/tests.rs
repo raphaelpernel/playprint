@@ -57,7 +57,7 @@ impl Observer for Computer {
         self.0.lock().unwrap().looks += 1;
         Some(false)
     }
-    fn programs(&mut self) -> Vec<String> {
+    fn programs(&mut self) -> Option<Vec<String>> {
         unreachable!()
     }
 }
