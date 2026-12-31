@@ -3,13 +3,14 @@ A lightweight Windows app that automatically tracks your playtime across all lau
 
 ## Current state
 
-Lot 4, parts A and C: finds the games, tracks them every day, turns a period into an image to share, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
+Lot 4, parts A, C and D: finds the games, tracks them every day, tells the year in a Rewind, turns a period into an image to share, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
 
 - explain on a new installation what it looks at and keeps, in three short steps, and measure nothing before "Activer le suivi"; the app can be explored without it;
 - open with Windows if you ask for it, hidden near the clock;
 - keep every choice in one screen: nickname, tracking, start with Windows, theme, covers, ignored games;
 
 - show the play time of the last 7 days, of the month or of a year: total, sessions, games, chart by day or month, three most played games;
+- play the Rewind of a year, at any time of the year: its hours, its games, one true anecdote, and the empreinte that draws itself month by month, up to the card to share;
 - turn that period into an image to paste in Discord or to save as a PNG, after choosing the games to hide, the covers and the nickname; Playprint sends nothing itself;
 - show what it is doing, and pause or resume, from every screen;
 - show the games with their covers, to search, sort and filter; the played ones apart from those only found on the PC;
@@ -57,7 +58,7 @@ npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.3.0_x64-setu
 
 The setup is not signed, so Windows SmartScreen may warn before running it.
 
-To look at the screens, open <http://localhost:1430/preview.html> while `npm run screens` runs. It never reads the player's data and is not part of the built app. The shared card alone, in all its cases: <http://localhost:1430/preview.html?screen=card>.
+To look at the screens, open <http://localhost:1430/preview.html> while `npm run screens` runs. It never reads the player's data and is not part of the built app. The shared card alone, in all its cases: <http://localhost:1430/preview.html?screen=card>. The Rewind: <http://localhost:1430/preview.html?screen=rewind&state=rewindUsual>.
 
 ## Data
 
