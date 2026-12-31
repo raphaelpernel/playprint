@@ -41,10 +41,11 @@ const MOST_SEGMENTS: i64 = 2_000_000;
 //   segment. Between two observations a difference of more than 5 s ends it
 //   (`MAX_GAP_MS`), and observations come every 2 s at most, but for the first
 //   and the last ones (`OBSERVE_EVERY_MS`): 5 s for each 2 s, and 15 s;
-// - segments of several sessions mixed: one ends before the next one opens;
-// - twice the same segment: to the millisecond in its start, its end and its
-//   duration, this is a copy, which would count its time again.
-const WRONG_TIME: [&str; 4] = [
+// - segments of several sessions mixed: one ends before the next one opens.
+//
+// Twice the same start, end and duration is real too: the clock was set back by
+// just the time that went by. Refusing it would refuse a good backup.
+const WRONG_TIME: [&str; 3] = [
     "SELECT count(*) FROM segments
          WHERE start_utc_ms NOT BETWEEN ?1 AND ?2 OR end_utc_ms NOT BETWEEN ?1 AND ?2
             OR duration_ms NOT BETWEEN 0 AND ?3
@@ -52,9 +53,6 @@ const WRONG_TIME: [&str; 4] = [
     "SELECT count(*) FROM (SELECT session_id, lag(session_id) OVER (ORDER BY id) AS earlier
                            FROM segments)
          WHERE session_id < earlier",
-    "SELECT count(*) FROM (SELECT 1 FROM segments WHERE duration_ms > 0
-                           GROUP BY start_utc_ms, end_utc_ms, duration_ms
-                           HAVING count(*) > 1)",
     "SELECT count(*) > ?4 OR total(duration_ms) > ?5 FROM segments",
 ];
 
@@ -121,7 +119,13 @@ pub(super) fn database(path: &Path, made_utc_ms: i64) -> Result<Summary, VaultEr
         return Err(VaultError::Damaged);
     }
     check_time(&connection)?;
-    let before = read_sessions(&connection, None)?;
+    // What was running then ended at its last saved point, as when Playprint
+    // starts after a crash: too short, it does not count. On both sides of the
+    // comparison below.
+    let mut before = read_sessions(&connection, None)?;
+    for session in &mut before {
+        session.closed = true;
+    }
 
     connection.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut connection, from)?;
@@ -130,9 +134,8 @@ pub(super) fn database(path: &Path, made_utc_ms: i64) -> Result<Summary, VaultEr
             return Err(VaultError::Damaged);
         }
     }
-    // What was running then ended at its last saved point. What is installed
-    // here is only known by looking at this PC.
     connection.execute("UPDATE sessions SET closed = 1", [])?;
+    // What is installed here is only known by looking at this PC.
     connection.execute("UPDATE titles SET installed = 0", [])?;
     connection.pragma_update(None, "journal_mode", "DELETE")?;
     drop(connection);

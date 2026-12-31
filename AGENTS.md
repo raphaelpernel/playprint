@@ -121,8 +121,12 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Backup, restore and erase are `vault/` (the file in `file.rs`, its checks in `check.rs`), driven by `src-tauri/src/data.rs`, which lets one of them run at a time. Rules to keep:
   - A backup is untrusted: only our own copy of it is read, and nothing changes before every check has passed. No path in it is ever opened or written.
   - A restore is one transaction in the live database (`replace_with` in `store.rs`), the pictures being ready before in a new folder named by the preference `covers_folder`. What stays of this PC is `OF_THIS_PC`. It never activates the tracking.
-  - What a real backup can hold is what `engine.rs` can write, whatever the clock of Windows does: see the comment of `WRONG_TIME` in `check.rs`, and change it with `MAX_GAP_MS` or `OBSERVE_EVERY_MS`. Never refuse a date for being in the future or two segments for overlapping.
+  - What a real backup can hold is what `engine.rs` can write, whatever the clock of Windows does: see the comment of `WRONG_TIME` in `check.rs`, and change it with `MAX_GAP_MS` or `OBSERVE_EVERY_MS`. Never refuse a date for being in the future, or two segments for overlapping or being the same.
   - Data that cannot be read is moved to `unreadable/<date>`, never deleted. `ready.db` there means that the change is decided, and `Vault::open` finishes it at start: always open the data through it.
+  - Only data that is certainly broken is moved (`is_broken`): never on a lock, a refusal, a disk error or an unknown version, and it is looked at again just before.
+  - A link in the data folder is never entered to delete or to write a copy: go through `listed` and `own_folder`.
+  - A player's picture that cannot be read is an error (`player_picture`), never left out: the original is deleted after a restore.
+  - What waits before it writes (detection, a file or image on a slow drive) names the data it is for (`generation`, `with_same`) and is dropped if other data came.
   - An erasure writes `erase.pending` first, then only goes forward. It is finished at start, before any data is opened.
   - A new table goes in `TABLES` of `store.rs`, else a restore would leave it out. A new file or folder of the data folder must be known by the erasure.
 - Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db`, `lot-2b.db`, `lot-2b-empty.db` and `lot-3c.db` were created by the code of those lots: never regenerate them.

@@ -542,6 +542,11 @@ export const STATES: Record<string, State> = {
     press: RECOVER,
     inspect: "Cette sauvegarde est incomplète ou abîmée. Choisis-en une autre.",
   }),
+  dataUnreadableHeld: unreadableState("retenues par un autre programme", {
+    press: RECOVER,
+    inspect:
+      "Tes données actuelles ne peuvent pas être vérifiées pour l'instant (database is locked). Un autre programme les utilise peut-être : attends un peu, puis réessaie.",
+  }),
   dataUnreadableCompare: unreadableState("illisibles, comparaison", {
     press: RECOVER,
     backup: BACKUP,

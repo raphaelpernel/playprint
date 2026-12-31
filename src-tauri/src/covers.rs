@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -25,7 +25,7 @@ use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
 
 use crate::detection;
-use crate::tracking::Tracking;
+use crate::tracking::{CHANGED, Tracking};
 use crate::window;
 
 pub const SCHEME: &str = "cover";
@@ -65,6 +65,9 @@ pub struct Gallery {
     /// Held while a cover is looked for and shown, so that a deletion comes
     /// before or after it, never in the middle.
     looking: Mutex<()>,
+    /// Counts the replacements of all the data: a number names another game
+    /// after each of them, even when the folder has the same name.
+    replaced: AtomicU64,
     rows: Mutex<HashMap<GameId, Row>>,
     /// What was already looked for, with the answer to try again later or not.
     asked: Mutex<HashMap<GameId, (Question, bool)>>,
@@ -225,6 +228,7 @@ impl Gallery {
             quitting: AtomicBool::new(false),
             wake,
             looking: Mutex::new(()),
+            replaced: AtomicU64::new(0),
             rows: Mutex::default(),
             asked: Mutex::default(),
         }
@@ -295,7 +299,10 @@ impl Gallery {
     ) -> Result<(), VaultError> {
         self.halt();
         let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
-        self.engine.use_folder(change()?);
+        let folder = change();
+        // Also when it failed: an erasure may be half done.
+        self.replaced.fetch_add(1, Ordering::AcqRel);
+        self.engine.use_folder(folder?);
         // The data is written: whoever reads the questions now reads the new
         // ones, and whoever read them before is stopped.
         self.halt();
@@ -331,16 +338,21 @@ impl Gallery {
     /// The drive is only asked outside of everything, and not for ever.
     pub fn set(&self, checks: &Checks, game: GameId, original: &Path) -> Result<(), String> {
         let original = original.to_path_buf();
-        let folder = self.engine.folder();
+        let data = self.replaced.load(Ordering::Acquire);
         let read = checks.within(PATIENCE, move || PlayerImage::read(&original));
         let image = read
             .ok_or("Le disque de cette image ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.")?
             .map_err(|_| "Cette image ne peut pas être utilisée. Choisis un fichier JPG, PNG ou WebP entier, de 20 Mo au maximum.")?;
-        if self.engine.folder() != folder {
-            return Err("Tes données viennent de changer. Choisis à nouveau l'image.".into());
+        self.keep(data, game, &image)
+    }
+
+    /// `data` is what `replaced` said when the game was chosen.
+    fn keep(&self, data: u64, game: GameId, image: &PlayerImage) -> Result<(), String> {
+        if self.replaced.load(Ordering::Acquire) != data {
+            return Err(CHANGED.into());
         }
         self.engine
-            .keep_player_image(game, &image)
+            .keep_player_image(game, image)
             .map_err(|_| "L'image n'a pas pu être enregistrée dans le dossier de Playprint.")?;
         self.show(game, &self.engine.kept(game));
         Ok(())
@@ -577,6 +589,23 @@ mod tests {
             .insert(7, (question(7, "Sept", true), false));
         gallery.remove(7).unwrap();
         assert!(gallery.rows().is_empty() && gallery.asked().is_empty());
+    }
+
+    #[test]
+    fn an_image_chosen_before_an_erasure_is_not_kept_after_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let gallery = gallery(folder.path());
+        let original = folder.path().join("mine.png");
+        image::RgbImage::new(30, 40).save(&original).unwrap();
+        let data = gallery.replaced.load(Ordering::Acquire);
+        // The drive answers after the erasure, which keeps the folder's name.
+        let image = PlayerImage::read(&original).unwrap();
+        let same = gallery.engine.folder();
+        gallery.replace(|| Ok(same)).unwrap();
+        assert_eq!(gallery.keep(data, 7, &image).unwrap_err(), CHANGED);
+        assert!(gallery.rows().is_empty() && gallery.engine.bytes(7, false).is_none());
+        gallery.set(&Checks::default(), 7, &original).unwrap();
+        assert!(gallery.rows()[0].chosen);
     }
 
     /// A server that keeps the first request waiting until it is stopped, then

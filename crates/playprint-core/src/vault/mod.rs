@@ -11,13 +11,17 @@
 //! - Data that cannot be read is replaced too, and never deleted: its files are
 //!   moved together into a dated folder. The new database waits in that folder
 //!   under a name of its own (`READY`), which is what says that the change is
-//!   decided: from there the next start finishes it.
+//!   decided: from there the next start finishes it. Only what is certainly
+//!   broken is replaced so: neither what is held or refused for now, nor what a
+//!   newer Playprint may read. It is looked at again just before it moves.
+//! - A link in Playprint's folder is never entered to delete, nor to put copies
+//!   or files aside: what it leads to is not ours. Only the link may go.
 //!
 //! Nothing here may run on the tracking thread. The tracker is only held for a
 //! moment: to end the session, to replace the rows, and to erase.
 
-use std::fs::{self, File};
-use std::io::{self, ErrorKind, Write};
+use std::fs::{self, DirEntry, File};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -29,6 +33,7 @@ use serde::Serialize;
 
 use crate::covers::{self, Covers, PlayerImage};
 use crate::engine::GameId;
+use crate::path::is_link;
 use crate::store::{FIRST_COVERS, Store, StoreError, VERSION, is_covers_folder, version};
 use crate::tracker::Tracker;
 
@@ -57,6 +62,10 @@ const RESTORING: &str = "restore.tmp";
 /// Another program, often an antivirus, may hold a file for a moment.
 const TRIES: u32 = 20;
 const BETWEEN_TRIES: Duration = Duration::from_millis(100);
+/// How long another program may keep the database before it is said.
+const READ_PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 5_000 });
+/// Names tried for a file prepared beside another one.
+const ASIDE_NAMES: u32 = 100;
 
 /// What a backup holds, counted as on the screens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -98,6 +107,22 @@ pub enum VaultError {
     NotVerified,
     #[error("La copie de tes données actuelles n'a pas pu être faite. {0}")]
     NoCopy(Box<VaultError>),
+    #[error(
+        "L'image que tu as choisie pour « {0} » ne peut pas être lue. Réessaie dans un instant. Si ça continue, choisis-en une autre ou retire-la sur la page du jeu."
+    )]
+    Picture(String),
+    #[error(
+        "Tes données actuelles ne peuvent pas être vérifiées pour l'instant ({0}). Un autre programme les utilise peut-être : attends un peu, puis réessaie."
+    )]
+    Held(String),
+    #[error(
+        "Tes données actuelles sont à nouveau lisibles. Choisis encore une fois la sauvegarde pour les comparer."
+    )]
+    Readable,
+    #[error(
+        "Dans le dossier de Playprint, « {0} » est un lien vers un autre dossier. Playprint n'y écrit rien. Enlève ce lien, puis réessaie."
+    )]
+    Elsewhere(&'static str),
     #[error("La session en cours n'a pas pu être enregistrée. {0}")]
     Session(String),
     #[error("{0}")]
@@ -174,6 +199,7 @@ pub struct Vault {
 pub struct Staged {
     folder: PathBuf,
     pub summary: Summary,
+    pictures: file::Pictures,
 }
 
 impl Staged {
@@ -246,51 +272,44 @@ impl Vault {
         target: &Path,
         now_utc_ms: i64,
     ) -> Result<Summary, VaultError> {
-        let mut aside = target.as_os_str().to_owned();
-        aside.push(format!(".{}.tmp", std::process::id()));
-        let aside = PathBuf::from(aside);
         let work = Work::new(self.root.join(SAVING))?;
-        let written = self
-            .write_aside(covers, &work, &aside, now_utc_ms)
-            .and_then(|summary| {
-                self.at(Step::Place)?;
-                fs::rename(&aside, target)?;
-                Ok(summary)
-            });
-        if written.is_err() {
-            let _ = fs::remove_file(&aside);
-        }
-        written
+        let (aside, summary) = self.write_aside(covers, &work, target, now_utc_ms)?;
+        self.at(Step::Place)?;
+        aside.place(target)?;
+        Ok(summary)
     }
 
     fn write_aside(
         &self,
         covers: &Covers,
         work: &Work,
-        aside: &Path,
+        target: &Path,
         now_utc_ms: i64,
-    ) -> Result<Summary, VaultError> {
+    ) -> Result<(Aside, Summary), VaultError> {
         self.at(Step::Snapshot)?;
         let copy = work.0.join(DATABASE);
-        let games = snapshot(&self.database(), &copy)?;
+        snapshot(&self.database(), &copy)?;
         self.at(Step::Write)?;
-        let own: Vec<GameId> = games
-            .into_iter()
-            .filter(|game| covers.player_picture(*game).is_some())
-            .collect();
-        file::write(
-            aside,
-            now_utc_ms,
-            &copy,
-            &own,
-            |game| covers.player_picture(game),
-            || self.at(Step::Pictures),
-        )?;
+        // One that is there and cannot be read must not be left out: after a
+        // restore, this file is all that remains of it.
+        let picture = |game| {
+            patiently(|| covers.player_picture(game))
+                .map_err(|_| VaultError::Picture(name_of(&copy, game)))
+        };
+        let mut own = Vec::new();
+        for game in game_ids(&copy)? {
+            if picture(game)?.is_some() {
+                own.push(game);
+            }
+        }
+        let (aside, file) = Aside::beside(target)?;
+        let between = || self.at(Step::Pictures);
+        let pictures = file::write(file, now_utc_ms, &copy, &own, picture, between)?;
         // The same checks as for a restore: "saved" means it can come back.
-        match self.read(aside, CHECKING) {
-            Ok(staged) => Ok(staged.summary.clone()),
+        match self.read(&aside.0, CHECKING) {
+            Ok(staged) if staged.pictures == pictures => Ok((aside, staged.summary.clone())),
             Err(VaultError::NotSaved(error)) => Err(error.into()),
-            Err(_) => Err(VaultError::NotVerified),
+            _ => Err(VaultError::NotVerified),
         }
     }
 
@@ -311,6 +330,7 @@ impl Vault {
         let folder = work.0.join(FIRST_COVERS);
         fs::create_dir(&folder)?;
         let mut games = game_ids(&database)?;
+        let mut pictures = file::Pictures::new();
         for _ in 0..parts.count()? {
             let (game, bytes) = parts.picture()?;
             // Each game at most once, and only one of these games.
@@ -322,12 +342,14 @@ impl Vault {
             PlayerImage::from_backup(&bytes)
                 .ok_or(VaultError::Damaged)?
                 .keep_in(&folder, game)?;
+            pictures.push((game, file::sum_of(&bytes)));
         }
         parts.end()?;
         fs::remove_file(copy)?;
         Ok(Staged {
             folder: work.keep(),
             summary,
+            pictures,
         })
     }
 
@@ -362,9 +384,7 @@ impl Vault {
         switch: impl FnOnce(&mut dyn FnMut() -> Result<PathBuf, VaultError>) -> Result<(), VaultError>,
     ) -> Result<PathBuf, VaultError> {
         let no_copy = |error: VaultError| VaultError::NoCopy(Box::new(error));
-        let copy = self
-            .new_copy(now_said)
-            .map_err(|error| no_copy(error.into()))?;
+        let copy = self.new_copy(now_said).map_err(no_copy)?;
         self.at(Step::Copy)
             .map_err(VaultError::from)
             .and_then(|()| self.write(covers, &copy, now_utc_ms))
@@ -409,54 +429,109 @@ impl Vault {
         open(&self.database())
     }
 
-    /// Whether the current data can be shown and copied. If it could not be
-    /// opened it is tried again first: a file held for a moment is not lost.
-    /// Fails when it is not to be replaced: a newer Playprint can read it, or an
+    /// Whether the current data can be shown and copied: no means that it is
+    /// broken for good. If it could not be opened it is tried again first: a
+    /// file held for a moment is not lost. Fails when that cannot be known now,
+    /// or when it is not to be replaced: a newer Playprint can read it, or an
     /// earlier action is not finished.
     pub fn is_readable(
         &self,
         held: &Held,
         open: impl FnOnce(&Path) -> Result<Tracker, String>,
     ) -> Result<bool, VaultError> {
-        {
+        let shown = {
             let mut tracker = lock(held);
             if tracker.is_err() {
                 *tracker = self.open(open);
             }
-            match &*tracker {
-                Err(error) if self.is_unfinished() || self.is_newer() => {
-                    return Err(VaultError::Closed(error.clone()));
-                }
-                Err(_) => return Ok(false),
-                Ok(tracker) if tracker.overview(&Utc).is_err() => return Ok(false),
-                Ok(_) => {}
+            if let Err(error) = &*tracker
+                && self.is_unfinished()
+            {
+                return Err(VaultError::Closed(error.clone()));
             }
+            Shown::by(&tracker)
+        };
+        if self.is_broken(&shown)? {
+            return Ok(false);
         }
-        // What the screens read may be right, and the rest damaged.
-        let work = Work::new(self.root.join(CHECKING))?;
-        Ok(match snapshot(&self.database(), &work.0.join(DATABASE)) {
-            Err(VaultError::Damaged) => false,
-            Err(VaultError::Store(StoreError::Sqlite(error))) => !matches!(
-                error.sqlite_error_code(),
-                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
-            ),
-            _ => true,
-        })
+        match shown {
+            // Nothing is wrong in it: something else keeps it from opening.
+            Shown::Closed(error) => Err(VaultError::Closed(error)),
+            Shown::Read(_) => Ok(true),
+        }
     }
 
     fn is_unfinished(&self) -> bool {
-        self.root.join(ERASING).exists() || !self.decided().is_ok_and(|folders| folders.is_empty())
+        is_taken(&self.root.join(ERASING))
+            || !self.decided().is_ok_and(|folders| folders.is_empty())
     }
 
-    fn is_newer(&self) -> bool {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        Connection::open_with_flags(self.database(), flags)
-            .is_ok_and(|connection| version(&connection).is_ok_and(|version| version > VERSION))
+    /// Whether the current data is certainly broken, by what is wrong in it and
+    /// nothing else. A file that is held, refused or on a failing disk may be
+    /// good: that is an error, never a yes.
+    fn is_broken(&self, shown: &Shown) -> Result<bool, VaultError> {
+        if self.is_newer()? {
+            return Err(VaultError::Closed(StoreError::NewerDatabase.to_string()));
+        }
+        // What the screens read may be right, and the rest damaged.
+        let work = Work::new(self.root.join(CHECKING))?;
+        let copy = work.0.join(DATABASE);
+        match snapshot(&self.database(), &copy) {
+            Ok(()) => {}
+            Err(VaultError::Store(error)) if is_damage(&error) => return Ok(true),
+            Err(VaultError::Store(error)) => return Err(held(&error)),
+            Err(error) => return Err(error),
+        }
+        // Nobody else holds the copy: what fails there comes from its content.
+        if let Err(error) = open_and_read(&copy) {
+            return if is_damage(&error) || is_wrong_content(&error) {
+                Ok(true)
+            } else {
+                Err(held(&error))
+            };
+        }
+        // The copy is made anew: it does not have a broken index of the file.
+        let there = match shown {
+            Shown::Read(Ok(())) => return Ok(false),
+            Shown::Read(Err(error)) if is_damage(error) || is_wrong_content(error) => {
+                return Ok(true);
+            }
+            Shown::Read(Err(error)) => return Err(held(error)),
+            Shown::Closed(_) => is_whole(&self.database()),
+        };
+        match there {
+            Ok(whole) => Ok(!whole),
+            Err(error) if is_damage(&error) => Ok(true),
+            Err(error) => Err(held(&error)),
+        }
+    }
+
+    /// Fails when it cannot be known. A file that is no database has no
+    /// version, and a broken one can still say its own.
+    fn is_newer(&self) -> Result<bool, VaultError> {
+        match look_at(&self.database()).and_then(|database| version(&database)) {
+            Ok(version) => return Ok(version > VERSION),
+            Err(StoreError::NewerDatabase) => return Ok(true),
+            Err(error) if is_damage(&error) => {}
+            Err(error) => return Err(held(&error)),
+        }
+        let mut start = [0; 64];
+        let read = File::open(self.database()).and_then(|mut file| file.read_exact(&mut start));
+        match read {
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(false),
+            Err(error) => return Err(VaultError::Held(error.to_string())),
+            Ok(()) => {}
+        }
+        // The format of SQLite: its name first, then `user_version` at 60.
+        let version = i32::from_be_bytes([start[60], start[61], start[62], start[63]]);
+        let is_ours = usize::try_from(version).is_ok_and(|version| version <= VERSION);
+        Ok(start.starts_with(b"SQLite format 3\0") && !is_ours)
     }
 
     /// Puts what was checked in place of data that cannot be read. Its files
-    /// are moved, not deleted, into the folder that is returned. Only call it
-    /// when `is_readable` said no. The consent to the tracking cannot be read
+    /// are moved, not deleted, into the folder that is returned. What
+    /// `is_readable` said may be old: it is looked at again just before, and
+    /// data that is not broken stays. The consent to the tracking cannot be read
     /// either: the tracking stays off until the player activates it again.
     ///
     /// On an error, the current files are back where they were, or
@@ -476,16 +551,24 @@ impl Vault {
         self.at(Step::Folder)
             .and_then(|()| patiently(|| fs::rename(staged.covers(), &folder)))?;
 
-        let aside = self.new_aside(now_said);
+        let mut aside = PathBuf::new();
         let mut open = Some(open);
+        // From there, these pictures are those of the data in place, or of the
+        // data that the next start puts in place.
+        let mut is_decided = false;
         let done = switch(&mut || {
             let mut tracker = lock(held);
+            if !self.is_broken(&Shown::by(&tracker))? {
+                return Err(VaultError::Readable);
+            }
+            aside = self.new_aside(now_said)?;
             if let Ok(tracker) = &mut *tracker {
                 tracker.stop();
             }
             // Leaving it closes the database: its files can move.
             *tracker = Err(VaultError::Waiting.to_string());
             let moved = self.set_aside(&next, &aside);
+            is_decided = matches!(moved, Ok(()) | Err(VaultError::Waiting));
             // Opening now would make an empty database if the old one is away.
             if !matches!(moved, Err(VaultError::Waiting))
                 && let Some(open) = open.take()
@@ -501,8 +584,7 @@ impl Vault {
         match done {
             Ok(()) => Ok(aside),
             Err(error) => {
-                // Still those of the data that is, or will be, in place.
-                if !matches!(error, VaultError::Waiting | VaultError::Closed(_)) {
+                if !is_decided {
                     let _ = covers::delete_folder(folder);
                 }
                 Err(error)
@@ -564,7 +646,7 @@ impl Vault {
         for moved in aside.read_dir()? {
             let moved = moved?;
             let place = self.root.join(moved.file_name());
-            if moved.file_name() != READY && !place.exists() {
+            if moved.file_name() != READY && !is_taken(&place) {
                 self.at(Step::Back)?;
                 patiently(|| fs::rename(moved.path(), &place))?;
             }
@@ -574,13 +656,10 @@ impl Vault {
 
     /// The folders whose new database is not in place yet.
     fn decided(&self) -> io::Result<Vec<PathBuf>> {
-        let folders = match self.root.join(UNREADABLE).read_dir() {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            folders => folders?,
-        };
+        let folders = own_folders(&self.root.join(UNREADABLE))?;
         let mut decided = Vec::new();
         for folder in folders {
-            let folder = folder?.path();
+            let folder = folder.path();
             if folder.join(READY).try_exists()? {
                 decided.push(folder);
             }
@@ -597,29 +676,34 @@ impl Vault {
         Ok(())
     }
 
-    fn new_aside(&self, now_said: &str) -> PathBuf {
-        free(&self.root.join(UNREADABLE), now_said)
+    fn new_aside(&self, now_said: &str) -> Result<PathBuf, VaultError> {
+        Ok(free(&self.own_folder(UNREADABLE)?, now_said))
+    }
+
+    /// Makes this folder if needed. Never a link: nothing is written elsewhere.
+    fn own_folder(&self, name: &'static str) -> Result<PathBuf, VaultError> {
+        let folder = self.root.join(name);
+        if is_link(&folder)? {
+            return Err(VaultError::Elsewhere(name));
+        }
+        fs::create_dir_all(&folder)?;
+        Ok(folder)
     }
 
     /// Where the last files that could not be read are.
     pub fn last_unreadable(&self) -> Option<PathBuf> {
-        let folders = self.root.join(UNREADABLE).read_dir().ok()?;
-        folders
-            .filter_map(Result::ok)
-            .map(|folder| folder.path())
-            .filter(|path| path.is_dir())
-            .max()
+        let folders = own_folders(&self.root.join(UNREADABLE)).ok()?;
+        folders.iter().map(DirEntry::path).max()
     }
 
     /// A place that no other copy has.
-    fn new_copy(&self, now_said: &str) -> io::Result<PathBuf> {
-        let folder = self.root.join(COPIES);
-        fs::create_dir_all(&folder)?;
+    fn new_copy(&self, now_said: &str) -> Result<PathBuf, VaultError> {
+        let folder = self.own_folder(COPIES)?;
         let named =
             |more: &str| folder.join(format!("Avant restauration {now_said}{more}.{EXTENSION}"));
         let mut path = named("");
         let mut number = 2;
-        while path.exists() {
+        while is_taken(&path) {
             path = named(&format!(" ({number})"));
             number += 1;
         }
@@ -643,10 +727,10 @@ impl Vault {
 
     /// The copy made before the last restore.
     pub fn last_copy(&self) -> Option<PathBuf> {
-        let copies = self.root.join(COPIES).read_dir().ok()?;
+        let copies = listed(&self.root.join(COPIES)).ok()?;
         copies
-            .filter_map(Result::ok)
-            .map(|copy| copy.path())
+            .iter()
+            .map(DirEntry::path)
             .filter(|path| path.extension().is_some_and(|own| own == EXTENSION))
             .max_by_key(|path| {
                 (
@@ -689,16 +773,22 @@ impl Vault {
     /// before anything changed.
     pub fn mark_erasing(&self) -> Result<(), VaultError> {
         let mark = self.root.join(ERASING);
+        // Of an erasure that started and must end: never taken back.
+        if fs::read(&mark).is_ok_and(|content| content == CONFIRMED) {
+            return Ok(());
+        }
         self.at(Step::Mark)
-            .and_then(|()| {
-                let mut file = File::create(&mark)?;
-                file.write_all(CONFIRMED)?;
-                file.sync_all()
+            .and_then(|()| gone(fs::remove_file(&mark)))
+            .and_then(|()| File::create_new(&mark))
+            .and_then(|mut file| {
+                let written = file.write_all(CONFIRMED).and_then(|()| file.sync_all());
+                drop(file);
+                if written.is_err() {
+                    let _ = fs::remove_file(&mark);
+                }
+                written
             })
-            .map_err(|error| {
-                let _ = fs::remove_file(&mark);
-                VaultError::NotErased(error)
-            })
+            .map_err(VaultError::NotErased)
     }
 
     /// Erases everything, then `open` starts from nothing. The tracker is held
@@ -758,11 +848,39 @@ fn is_database(name: &str) -> bool {
 fn free(folder: &Path, name: &str) -> PathBuf {
     let mut path = folder.join(name);
     let mut number = 2;
-    while path.exists() {
+    while is_taken(&path) {
         path = folder.join(format!("{name} ({number})"));
         number += 1;
     }
     path
+}
+
+/// Something has this name, or may have it.
+fn is_taken(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
+/// What is in a folder of ours: nothing if it is missing, or if its name is a
+/// link to somewhere else.
+fn listed(folder: &Path) -> io::Result<Vec<DirEntry>> {
+    if is_link(folder)? {
+        return Ok(Vec::new());
+    }
+    match folder.read_dir() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+        entries => entries?.collect(),
+    }
+}
+
+/// The folders really there: a link is none.
+fn own_folders(folder: &Path) -> io::Result<Vec<DirEntry>> {
+    let mut folders = Vec::new();
+    for entry in listed(folder)? {
+        if entry.file_type()?.is_dir() {
+            folders.push(entry);
+        }
+    }
+    Ok(folders)
 }
 
 /// How to erase what has this name in Playprint's folder, or `None` for what is
@@ -783,6 +901,7 @@ fn eraser(name: &str) -> Option<fn(&Path) -> io::Result<()>> {
     } else if is_covers_folder(name) {
         Some(|path| covers::delete_folder(path.to_path_buf()))
     } else if [SAVING, CHECKING, RESTORING, UNREADABLE].contains(&name) {
+        // A link in it, or it if it is one, is removed and not followed.
         Some(|path| gone(fs::remove_dir_all(path)))
     } else if name == COPIES {
         Some(delete_copies)
@@ -793,8 +912,11 @@ fn eraser(name: &str) -> Option<fn(&Path) -> io::Result<()>> {
 
 /// Only the copies, finished or not: anything else there is not ours.
 fn delete_copies(folder: &Path) -> io::Result<()> {
-    for copy in folder.read_dir()? {
-        let path = copy?.path();
+    for copy in listed(folder)? {
+        if !copy.file_type()?.is_file() {
+            continue;
+        }
+        let path = copy.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let is_ours = name.starts_with("Avant restauration ")
             && (name.ends_with(".playprint") || name.ends_with(".tmp"));
@@ -802,6 +924,7 @@ fn delete_copies(folder: &Path) -> io::Result<()> {
             gone(fs::remove_file(&path))?;
         }
     }
+    // Stays if something else is in it. Of a link, only the link goes.
     let _ = fs::remove_dir(folder);
     Ok(())
 }
@@ -814,14 +937,53 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
     }
 }
 
-fn patiently(action: impl Fn() -> io::Result<()>) -> io::Result<()> {
+fn patiently<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..TRIES {
-        if action().is_ok() {
-            return Ok(());
+        let done = action();
+        // Waiting does not repair a file.
+        let is_damaged = |error: &io::Error| error.kind() == ErrorKind::InvalidData;
+        if done.as_ref().err().is_none_or(is_damaged) {
+            return done;
         }
         thread::sleep(BETWEEN_TRIES);
     }
     action()
+}
+
+/// A file written beside the one it becomes. Made by this save under a name that
+/// nobody had, so it is the only one to remove if the save fails.
+struct Aside(PathBuf);
+
+impl Aside {
+    fn beside(target: &Path) -> io::Result<(Self, File)> {
+        for number in 0..ASIDE_NAMES {
+            let mut path = target.as_os_str().to_owned();
+            path.push(format!(".{}-{number}.tmp", std::process::id()));
+            let path = PathBuf::from(path);
+            match File::create_new(&path) {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(error) if error.kind() == ErrorKind::NotFound || !is_taken(&path) => {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
+        }
+        Err(ErrorKind::AlreadyExists.into())
+    }
+
+    fn place(mut self, target: &Path) -> io::Result<()> {
+        fs::rename(&self.0, target)?;
+        self.0 = PathBuf::new();
+        Ok(())
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
 }
 
 /// A folder to work in, removed on every way out but `keep`.
@@ -847,25 +1009,100 @@ impl Drop for Work {
     }
 }
 
-/// One consistent moment of a database that is being written, read without
-/// making its writer wait. Returns its games.
-fn snapshot(database: &Path, copy: &Path) -> Result<Vec<GameId>, VaultError> {
-    let read = |error: rusqlite::Error| VaultError::Store(error.into());
-    let connection = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+/// What the current data gives to the screens.
+enum Shown {
+    Read(Result<(), StoreError>),
+    /// Why it did not open.
+    Closed(String),
+}
+
+impl Shown {
+    fn by(tracker: &Result<Tracker, String>) -> Self {
+        match tracker {
+            Ok(tracker) => Self::Read(tracker.overview(&Utc).map(drop)),
+            Err(error) => Self::Closed(error.clone()),
+        }
+    }
+}
+
+fn held(error: &StoreError) -> VaultError {
+    VaultError::Held(match error {
+        StoreError::Sqlite(error) => error.to_string(),
+        error => error.to_string(),
+    })
+}
+
+/// SQLite says that the content of the file is wrong. Everything else (held,
+/// refused, a disk that fails, no more room) says nothing about it.
+fn is_damage(error: &StoreError) -> bool {
+    let StoreError::Sqlite(error) = error else {
+        return false;
+    };
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::ConstraintViolation)
     )
-    .map_err(read)?;
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(read)?;
-    connection
+}
+
+/// SQLite reads it, and it is not what Playprint writes: a table is missing, or
+/// a value is not of its kind.
+fn is_wrong_content(error: &StoreError) -> bool {
+    let StoreError::Sqlite(error) = error else {
+        return false;
+    };
+    matches!(
+        error,
+        rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::Utf8Error(..)
+    ) || error.sqlite_error_code() == Some(ErrorCode::Unknown)
+}
+
+/// Opens a copy as at start, and reads what the app needs.
+fn open_and_read(copy: &Path) -> Result<(), StoreError> {
+    let store = Store::open(copy)?;
+    store.games()?;
+    store.claims()?;
+    store.sessions()?;
+    store.nickname()?;
+    store.covers_folder()?;
+    Ok(())
+}
+
+/// Reads all of the file, its indexes included.
+fn is_whole(database: &Path) -> Result<bool, StoreError> {
+    let said: String =
+        look_at(database)?.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
+    Ok(said == "ok")
+}
+
+/// The current database, only to read it. Its writer never waits.
+fn look_at(database: &Path) -> Result<Connection, StoreError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let connection = Connection::open_with_flags(database, flags)?;
+    connection.busy_timeout(READ_PATIENCE)?;
+    Ok(connection)
+}
+
+/// One consistent moment of a database that is being written.
+fn snapshot(database: &Path, copy: &Path) -> Result<(), VaultError> {
+    look_at(database)?
         .execute("VACUUM INTO ?1", [copy.to_string_lossy()])
         .map_err(|error| match error.sqlite_error_code() {
             Some(ErrorCode::DiskFull) => VaultError::NotSaved(ErrorKind::StorageFull.into()),
-            _ => read(error),
+            _ => VaultError::Store(error.into()),
         })?;
-    game_ids(copy)
+    Ok(())
+}
+
+/// For a message only.
+fn name_of(database: &Path, game: GameId) -> String {
+    let name = look_at(database).and_then(|database| {
+        let query = "SELECT name FROM games WHERE id = ?1";
+        Ok(database.query_row(query, [game], |row| row.get(0))?)
+    });
+    name.unwrap_or_else(|_| "un jeu".into())
 }
 
 fn game_ids(database: &Path) -> Result<Vec<GameId>, VaultError> {

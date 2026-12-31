@@ -15,7 +15,7 @@ use playprint_core::tracker::Overview;
 use playprint_core::vault::Summary;
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::clipboard;
 use crate::covers::{self, Gallery, Row};
@@ -71,9 +71,10 @@ pub fn add_game(
     name: String,
     path: String,
 ) -> Result<bool, String> {
+    let data = tracking.data()?;
     let file = checked(&checks, Path::new(&path))?;
     let added = tracking
-        .with(|tracker| tracker.add_game(&name, &file))?
+        .with_same(data, |tracker| tracker.add_game(&name, &file))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
     covers::wake(&app);
@@ -89,9 +90,10 @@ pub fn change_file(
     game: GameId,
     path: String,
 ) -> Result<(), String> {
+    let data = tracking.data()?;
     let file = checked(&checks, Path::new(&path))?;
     tracking
-        .with(|tracker| tracker.change_file(game, &file))?
+        .with_same(data, |tracker| tracker.change_file(game, &file))?
         .map_err(|error| error.to_string())?;
     tracking::refresh(&app);
     covers::wake(&app);
@@ -339,13 +341,7 @@ pub fn finish_first_launch(
 fn after_first_launch_step(app: &AppHandle) {
     tracking::refresh(app);
     covers::permission_changed(app);
-    // The stores are not read while the player is on the first page.
-    let first = app
-        .state::<Tracking>()
-        .with(|tracker| tracker.first_launch());
-    if first != Ok(Some(Step::Welcome)) {
-        detection::start_once(app);
-    }
+    detection::start_once(app);
 }
 
 #[tauri::command(async)]

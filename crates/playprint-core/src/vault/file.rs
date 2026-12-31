@@ -64,17 +64,27 @@ impl<W: Write> Body<W> {
     }
 }
 
-/// Writes a new file, whole and on the disk when this returns.
+/// Which pictures a file holds, each with a checksum of its own.
+pub(super) type Pictures = Vec<(GameId, u64)>;
+
+pub(super) fn sum_of(picture: &[u8]) -> u64 {
+    let mut sum = Sum::new();
+    sum.add(picture);
+    sum.0
+}
+
+/// Fills a new file, whole and on the disk when this returns. Answers the
+/// pictures that must be found in it.
 pub(super) fn write(
-    path: &Path,
+    to: File,
     made_utc_ms: i64,
     database: &Path,
     pictures: &[GameId],
-    read_picture: impl Fn(GameId) -> Option<Vec<u8>>,
+    read_picture: impl Fn(GameId) -> Result<Option<Vec<u8>>, VaultError>,
     between: impl Fn() -> io::Result<()>,
-) -> Result<(), VaultError> {
+) -> Result<Pictures, VaultError> {
     let mut body = Body {
-        to: BufWriter::new(File::create(path)?),
+        to: BufWriter::new(to),
         sum: Sum::new(),
         length: 0,
     };
@@ -96,9 +106,13 @@ pub(super) fn write(
     }
     between()?;
     body.put(&(pictures.len() as u32).to_le_bytes())?;
+    let mut written = Pictures::new();
     for game in pictures {
-        // One that was taken back meanwhile is an empty place.
-        let picture = read_picture(*game).unwrap_or_default();
+        // One that the player took back meanwhile is an empty place.
+        let picture = read_picture(*game)?.unwrap_or_default();
+        if !picture.is_empty() {
+            written.push((*game, sum_of(&picture)));
+        }
         body.put(&game.to_le_bytes())?;
         body.put(&(picture.len() as u64).to_le_bytes())?;
         body.put(&picture)?;
@@ -115,7 +129,7 @@ pub(super) fn write(
     file.write_all(&length.to_le_bytes())?;
     file.write_all(&sum.end(length, made_utc_ms).to_le_bytes())?;
     file.sync_all()?;
-    Ok(())
+    Ok(written)
 }
 
 /// Copies `source` whole into `copy`, if it is a backup and nothing in it

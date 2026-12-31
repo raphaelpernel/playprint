@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::GameId;
+use crate::path::is_link;
 use crate::sources::SourceId;
 
 mod local;
@@ -268,10 +269,10 @@ impl Covers {
         self.shelf.root()
     }
 
-    /// The player's own image, if it is whole.
-    pub(crate) fn player_picture(&self, game: GameId) -> Option<Vec<u8>> {
+    /// The player's own image, whole. `None` only when there is none.
+    pub(crate) fn player_picture(&self, game: GameId) -> io::Result<Option<Vec<u8>>> {
         let _one = self.writing();
-        self.shelf.bytes(game, PLAYER).map(|(bytes, _)| bytes)
+        self.shelf.whole(game, PLAYER)
     }
 
     fn writing(&self) -> MutexGuard<'_, ()> {
@@ -343,8 +344,11 @@ impl PlayerImage {
 }
 
 /// Deletes a covers folder that is no longer used, or only what is ours in it.
+/// Of a link, only the link.
 pub(crate) fn delete_folder(folder: PathBuf) -> io::Result<()> {
-    Shelf::new(folder.clone()).delete_all()?;
+    if !is_link(&folder)? {
+        Shelf::new(folder.clone()).delete_all()?;
+    }
     // Stays if something else is in it.
     let _ = std::fs::remove_dir(folder);
     Ok(())

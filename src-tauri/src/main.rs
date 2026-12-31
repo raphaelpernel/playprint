@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use playprint_core::chosen::Checks;
 use playprint_core::detection::Detection;
-use playprint_core::store::{FIRST_COVERS, Step};
+use playprint_core::store::FIRST_COVERS;
 use playprint_core::vault::Vault;
 use tauri::{Manager, RunEvent, WindowEvent};
 
@@ -110,13 +110,7 @@ fn main() {
             let tray = tray::create(app.handle())?;
             tracking::start(app.handle().clone(), tray);
             app.manage(Arc::new(Detection::default()));
-            // A new player first reads what Playprint looks at.
-            let first = app
-                .state::<Tracking>()
-                .with(|tracker| tracker.first_launch());
-            if first != Ok(Some(Step::Welcome)) {
-                detection::start(app.handle());
-            }
+            detection::start(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

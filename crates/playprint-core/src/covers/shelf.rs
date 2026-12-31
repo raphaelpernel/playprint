@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::picture::{Clean, MAX_ENCODED};
 use super::{Image, Kind, Origin};
 use crate::engine::GameId;
+use crate::path::is_link;
 
 pub(super) const PLAYER: &str = "player";
 const NAMES: [&str; 3] = ["cover", "wide", PLAYER];
@@ -171,6 +172,27 @@ impl Shelf {
         })
     }
 
+    /// `None` only when there is no such image: one that is there and cannot be
+    /// read, or is not what was written, is an error.
+    pub fn whole(&self, game: GameId, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let mut found = Ok(None);
+        for extension in EXTENSIONS {
+            let path = self.folder(game).join(format!("{name}.{extension}"));
+            match kept_bytes(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => found = Err(error),
+                Ok(mut bytes) => match sealed(&bytes).map(<[u8]>::len) {
+                    Some(length) => {
+                        bytes.truncate(length);
+                        return Ok(Some(bytes));
+                    }
+                    None => found = Err(ErrorKind::InvalidData.into()),
+                },
+            }
+        }
+        found
+    }
+
     pub fn keep(
         &self,
         game: GameId,
@@ -208,9 +230,14 @@ impl Shelf {
         Ok(())
     }
 
-    /// Removes what Playprint wrote, and nothing else found there.
+    /// Removes what Playprint wrote, and nothing else found there. Fails if the
+    /// folder is a link: what is in it is somewhere else.
     pub fn delete_all(&self) -> io::Result<()> {
-        let games = match self.root().read_dir() {
+        let root = self.root();
+        if is_link(&root)? {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        let games = match root.read_dir() {
             Ok(games) => games,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
@@ -224,7 +251,8 @@ impl Shelf {
             }
             for file in game.path().read_dir()? {
                 let file = file?;
-                if is_ours(&file.file_name().to_string_lossy()) {
+                let is_file = file.file_type()?.is_file();
+                if is_file && is_ours(&file.file_name().to_string_lossy()) {
                     remove(&file.path())?;
                 }
             }

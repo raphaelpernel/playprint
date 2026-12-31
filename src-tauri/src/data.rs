@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use playprint_core::chosen::{Checks, PATIENCE};
-use playprint_core::store::{FIRST_COVERS, Step, Theme};
+use playprint_core::store::{FIRST_COVERS, Theme};
 use playprint_core::vault::{Staged, Summary, Vault, VaultError};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
@@ -132,10 +132,7 @@ fn is_readable(app: &AppHandle, vault: &Vault) -> Result<bool, String> {
     if was_closed && let Ok(Ok(name)) = tracking.with(|tracker| tracker.covers_folder()) {
         let _ = app.state::<Gallery>().replace(|| Ok(vault.covers(&name)));
         follow_new_data(app);
-        // A new player first reads what Playprint looks at.
-        if tracking.with(|tracker| tracker.first_launch()) != Ok(Some(Step::Welcome)) {
-            detection::start_again(app);
-        }
+        detection::start_once(app);
     }
     tracking::refresh(app);
     readable.map_err(said)
@@ -152,6 +149,10 @@ pub fn restore(app: &AppHandle) -> Result<String, String> {
         .ok_or("Cette sauvegarde n'est plus prête. Choisis à nouveau le fichier.")?;
     let (gallery, tracking) = (app.state::<Gallery>(), app.state::<Tracking>());
     let now_said = Local::now().format("%Y-%m-%d %Hh%Mm%S").to_string();
+    // The answer the player saw may be old: the data can be back since.
+    if current_unreadable && is_readable(app, &data.vault)? {
+        return Err(said(VaultError::Readable));
+    }
     let restored = if current_unreadable {
         data.vault.recover(
             tracking.held(),
@@ -171,7 +172,7 @@ pub fn restore(app: &AppHandle) -> Result<String, String> {
     };
     if restored.is_ok() {
         follow_new_data(app);
-        detection::start_again(app);
+        detection::start_once(app);
     }
     // The session ended, even if the rest failed.
     tracking::refresh(app);

@@ -341,12 +341,21 @@ impl Tracker {
         self.hints.clear();
         (self.denied, self.denied_utc_ms) = (false, None);
         self.generation = next_generation();
+        // The one that may be running is for the earlier data.
+        self.detecting = false;
         Ok(())
     }
 
-    /// What was read about other data than this one must not be applied to it.
+    /// Names this data. What was asked or read for other data must neither
+    /// start nor be applied here.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The data to read the stores for: not before the player has read what
+    /// Playprint looks at.
+    pub fn may_look_for_games(&self) -> Option<u64> {
+        (self.first_launch != Some(Step::Welcome)).then_some(self.generation)
     }
 
     pub fn covers_folder(&self) -> Result<String, StoreError> {
@@ -494,13 +503,28 @@ impl Tracker {
         Ok(added)
     }
 
-    pub fn set_detecting(&mut self, detecting: bool) {
-        self.detecting = detecting;
+    /// The start of a detection for the data `asked_for`, if it is this one.
+    pub fn start_detection(&mut self, asked_for: u64) {
+        self.detecting |= asked_for == self.generation;
+    }
+
+    /// The end of a detection that was asked for the data `asked_for`. Nothing
+    /// of it goes into the data that took its place.
+    pub fn finish_detection(
+        &mut self,
+        asked_for: u64,
+        detected: Vec<Detected>,
+    ) -> Result<(), GameError> {
+        if asked_for != self.generation {
+            return Ok(());
+        }
+        self.detecting = false;
+        self.apply_detection(detected)
     }
 
     /// Records what the stores have. It never creates time: only the next
     /// observations do. A source that fails does not stop the others.
-    pub fn apply_detection(&mut self, detected: Vec<Detected>) -> Result<(), GameError> {
+    fn apply_detection(&mut self, detected: Vec<Detected>) -> Result<(), GameError> {
         let now = self.clock.now().utc_ms;
         let mut result = Ok(());
         self.sources.clear();
@@ -1973,6 +1997,40 @@ mod tests {
     }
 
     #[test]
+    fn a_detection_gives_nothing_to_the_data_that_took_the_place_of_its_own() {
+        let mut bench = Bench::new();
+        bench.install(10, "Étoile", "Etoile", &["Etoile.exe"]);
+        bench.steam();
+        let scans = scan_all(&Places::under(bench.folder.path()));
+        let detected = || scans.iter().map(Detected::from_scan).collect::<Vec<_>>();
+        let asked_for = bench.tracker.may_look_for_games().unwrap();
+        bench.tracker.start_detection(asked_for);
+        assert!(bench.tracker.has_looked_for_games());
+
+        // Other data comes while the disk is read.
+        let staged = bench.folder.path().join("staged.db");
+        drop(Store::open(&staged).unwrap());
+        let tracker = &mut bench.tracker;
+        tracker
+            .replace_with(&staged, "covers", &mut || Ok(()))
+            .unwrap();
+        // It waits for a detection of its own, not for that one.
+        assert!(!tracker.has_looked_for_games());
+        tracker.start_detection(asked_for);
+        tracker.finish_detection(asked_for, detected()).unwrap();
+        assert!(!tracker.has_looked_for_games());
+        assert!(bench.games().is_empty());
+
+        let asked_for = bench.tracker.may_look_for_games().unwrap();
+        bench.tracker.start_detection(asked_for);
+        bench
+            .tracker
+            .finish_detection(asked_for, detected())
+            .unwrap();
+        assert_eq!(bench.games().len(), 1);
+    }
+
+    #[test]
     fn a_refresh_changes_nothing_for_a_game_in_progress() {
         let mut bench = Bench::new();
         let game = bench.install(10, "Étoile", "Etoile", &["Etoile.exe"]);
@@ -2310,8 +2368,9 @@ mod tests {
             let (told, held, finished) =
                 (Arc::clone(&tracker), Arc::clone(&tracker), finished.clone());
             let root = folder.path().to_path_buf();
+            let asked_for = tracker.lock().unwrap().generation();
             detection.start(
-                move || told.lock().unwrap().set_detecting(true),
+                move || told.lock().unwrap().start_detection(asked_for),
                 move || {
                     *reads.lock().unwrap() += 1;
                     // The folder that does not answer.
@@ -2320,8 +2379,7 @@ mod tests {
                 },
                 move |detected| {
                     let mut tracker = held.lock().unwrap();
-                    tracker.apply_detection(detected).unwrap();
-                    tracker.set_detecting(false);
+                    tracker.finish_detection(asked_for, detected).unwrap();
                     finished.send(()).unwrap();
                 },
             )

@@ -19,6 +19,9 @@ use crate::covers;
 use crate::tray::Tray;
 use crate::window;
 
+/// The player chose something, and what it was about is not there any more.
+pub const CHANGED: &str = "Tes données viennent de changer. Recommence ce choix.";
+
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
 /// The tracker, or why the local data could not be opened.
@@ -52,6 +55,22 @@ impl Tracking {
             .as_mut()
             .map(action)
             .map_err(|error| error.clone())
+    }
+
+    /// Names the data there now, for `with_same`.
+    pub fn data(&self) -> Result<u64, String> {
+        self.with(|tracker| tracker.generation())
+    }
+
+    /// For what waited for a drive since it was asked: other data may have come
+    /// meanwhile, where the same number is another game.
+    pub fn with_same<T>(
+        &self,
+        data: u64,
+        action: impl FnOnce(&mut Tracker) -> T,
+    ) -> Result<T, String> {
+        self.with(|tracker| (tracker.generation() == data).then(|| action(tracker)))?
+            .ok_or_else(|| CHANGED.into())
     }
 
     pub fn state(&self) -> State {
@@ -189,5 +208,16 @@ mod tests {
         for (now, wait) in [(0, 1_005), (999, 6), (1_000, 1_005), (4_200_400, 605)] {
             assert_eq!(until_next_second(now), Duration::from_millis(wait));
         }
+    }
+
+    #[test]
+    fn a_choice_made_on_other_data_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = |name: &str| open_tracker(&folder.path().join(name));
+        let tracking = Tracking(Mutex::new(open("one.db")));
+        let data = tracking.data().unwrap();
+        assert_eq!(tracking.with_same(data, |_| 7), Ok(7));
+        *tracking.lock() = open("two.db");
+        assert_eq!(tracking.with_same(data, |_| 7), Err(CHANGED.into()));
     }
 }
