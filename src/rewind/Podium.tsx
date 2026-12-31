@@ -7,7 +7,7 @@ import { othersText } from "../share/words";
 import { choiceText, shareText, titleOf } from "./words";
 
 /** The first games, then all the others on demand. Choosing one lights its months in
- *  the drawing; the mouse over it shows them for a moment. */
+ *  the drawing; the mouse that moves over it shows them for a moment. */
 export function Podium({
   figures,
   chosen,
@@ -36,7 +36,8 @@ export function Podium({
     type: "button" as const,
     "aria-pressed": chosen === rank,
     onClick: () => onChoose(chosen === rank ? undefined : rank),
-    onPointerEnter: () => onPoint(rank),
+    // Not on entering: a list that scrolls under a still mouse does that too.
+    onPointerMove: () => onPoint(rank),
     onPointerLeave: () => onPoint(undefined),
   });
 

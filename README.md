@@ -12,7 +12,7 @@ Lot 4, parts A, C and D: finds the games, tracks them every day, tells the year 
 - show the play time of the last 7 days, of the month or of a year: total, sessions, games, chart by day or month, three most played games;
 - play the Rewind of a year, at any time of the year: its hours, its games, one true anecdote, and the empreinte that draws itself month by month, up to the card to share;
 - turn that period into an image to paste in Discord or to save as a PNG, after choosing the games to hide, the covers and the nickname; Playprint sends nothing itself;
-- show what it is doing, and pause or resume, from every screen;
+- show what it is doing, and pause or resume, from every screen but the Rewind, which fills the window; the notification icon always can;
 - show the games with their covers, to search, sort and filter; the played ones apart from those only found on the PC;
 - show the page of a game: total, session in progress, and every finished session with its start, its end, the time counted and why;
 - save all your data in one file, restore it, or erase everything, from the settings;

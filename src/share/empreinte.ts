@@ -78,14 +78,14 @@ export function drawEmpreinte(ctx: CanvasRenderingContext2D, print: Print, place
     focus !== undefined && ("game" in focus ? games.includes(focus.game) : focus.zone === zone);
 
   ctx.save();
+  const dim = 1 - 0.8 * strength;
   for (let line = 0; line < LINES; line++) {
     const path = paths[line];
     if (!path) continue;
-    const lit = print.lines.map((of, zone) => {
+    const lit = strength === 0 ? [] : print.lines.map((of, zone) => {
       const drawn = of[line];
       return drawn && isLit(drawn.games, zone) ? 1 : 0;
     });
-    const dim = 1 - 0.8 * strength;
     if (!focus || strength === 0 || !lit.includes(1)) {
       // Nothing of what stands out here: the same colours, only paler.
       const fill = (fills[line] ??= ctx.createConicGradient(-Math.PI / 2, x, y));
@@ -118,9 +118,11 @@ export function drawEmpreinte(ctx: CanvasRenderingContext2D, print: Print, place
   ctx.lineJoin = "round";
   ctx.lineWidth = 4.6;
   ctx.strokeStyle = colours.symbol;
-  ctx.stroke(new Path2D(SYMBOL));
+  ctx.stroke((symbol ??= new Path2D(SYMBOL)));
   ctx.restore();
 }
+
+let symbol: Path2D | undefined;
 
 /** The colours that already have their stops. */
 const filled = new WeakSet<CanvasGradient>();

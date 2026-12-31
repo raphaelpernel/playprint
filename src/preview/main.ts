@@ -215,7 +215,12 @@ mockIPC(
         const years = statsOf(kept(), { kind: "year", year: Number(TODAY.slice(0, 4)) }, state.since).years;
         return {
           today: TODAY,
-          years: years.map((year) => cardOf({ kind: "year", year }, [])).filter(({ totalMs }) => totalMs > 0),
+          totalMs: overview.totalMs,
+          // As Rust does: a year after today cannot be shown.
+          years: years
+            .filter((year) => year <= Number(TODAY.slice(0, 4)))
+            .map((year) => cardOf({ kind: "year", year }, []))
+            .filter(({ totalMs }) => totalMs > 0),
           hidden,
           choice: cardChoice,
         };

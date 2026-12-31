@@ -742,6 +742,7 @@ export const STATES: Record<string, State> = {
   rewindAllHidden: rewindState("tout masqué au partage", twelve, { share: { hidden: MANY.slice(0, 12) } }),
   rewindStill: rewindState("mouvements réduits", twelve, { rewind: { still: true } }),
   rewindEmpty: rewindState("jamais joué", []),
+  rewindAhead: rewindState("horloge corrigée, rien à montrer", [{ day: "2027-01-01", game: A, minutes: 90 }]),
   rewindInactive: newcomer("Rewind : suivi non activé", known, null),
   rewindRefused: rewindState("illisible, puis réessayé", twelve, {
     rewind: { answers: ["Les données locales ne sont pas accessibles (database is locked)."] },

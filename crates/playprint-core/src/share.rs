@@ -50,6 +50,8 @@ pub struct OpenCard {
 #[serde(rename_all = "camelCase")]
 pub struct Rewind {
     pub today: NaiveDate,
+    /// As in Aperçu: also what is dated after today, which no year here can show.
+    pub total_ms: u64,
     /// The years with some play, oldest first.
     pub years: Vec<ShareFigures>,
     /// The games that the shared card will leave out, of any period.

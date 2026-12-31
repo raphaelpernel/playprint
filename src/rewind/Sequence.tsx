@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -46,6 +45,7 @@ export function Sequence(props: {
   );
   const [asked, setAsked] = useState<View>(back === undefined ? "year" : "print");
   const [chosen, setChosen] = useState<number>();
+  /** Under the mouse, since it last moved: what is chosen afterwards takes its place. */
   const [pointed, setPointed] = useState<number>();
   const [open, setOpen] = useState(false);
   const still = useStill();
@@ -61,14 +61,13 @@ export function Sequence(props: {
   const more = useRef<HTMLButtonElement>(null);
   const said = useRef<HTMLParagraphElement>(null);
 
-  const finish = () => {
-    // Both, whichever is on the screen.
-    const [one, other] = [drawing.current?.finish(), card.current?.finish()];
-    return Boolean(one || other);
-  };
+  const last = view === "print";
+  /** What draws itself on the screen: false when it was already whole. */
+  const finish = () => (last ? card : drawing).current?.finish() ?? false;
   const go = (next: View | undefined) => {
     if (!next) return;
-    finish();
+    // On its way out of sight, the drawing stops by itself: see `Scene.leave`.
+    if (last || next !== "print") finish();
     setAsked(next);
     setPointed(undefined);
   };
@@ -141,11 +140,9 @@ export function Sequence(props: {
           : undefined,
     [view, lit, factMonth],
   );
-  const point = useCallback((rank: number | undefined) => setPointed(rank), []);
 
-  const last = view === "print";
   return (
-    <div className="rewind" data-view={view} data-still={still || undefined}>
+    <div className="rewind" data-view={view} data-still={still || undefined} onClick={onClick}>
       <p className="sr-only" role="status" ref={said} />
       <div
         className="rewind-stage"
@@ -153,7 +150,6 @@ export function Sequence(props: {
         tabIndex={-1}
         role="group"
         aria-label={`Rewind ${yearOf(figures)}`}
-        onClick={onClick}
       >
         <header className="rewind-bar">
           <nav className="rewind-steps" aria-label="Étapes">
@@ -174,7 +170,6 @@ export function Sequence(props: {
               aria-label="Année"
               value={year}
               onChange={(event) => {
-                finish();
                 setYear(Number(event.target.value));
                 setChosen(undefined);
                 setPointed(undefined);
@@ -199,15 +194,18 @@ export function Sequence(props: {
         </header>
 
         <div className="rewind-scene" hidden={last}>
-          <Drawing ref={drawing} year={figures} focus={focus} still={still} grows={view === "year"} />
+          <Drawing ref={drawing} year={figures} focus={focus} still={still} grows={view === "year"} away={last} />
           {view === "year" && <YearWords key={year} figures={figures} today={rewind.today} />}
           {view === "podium" && (
             <Podium
               key={year}
               figures={figures}
               chosen={chosen}
-              onChoose={setChosen}
-              onPoint={point}
+              onChoose={(rank) => {
+                setChosen(rank);
+                setPointed(undefined);
+              }}
+              onPoint={setPointed}
               open={open}
               onOpen={setOpen}
               more={more}

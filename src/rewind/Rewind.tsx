@@ -85,7 +85,7 @@ export function Rewind(props: {
           {error && props.recover}
         </>
       ) : data && overview ? (
-        <Empty overview={overview} onGames={props.onGames} onAgain={again} />
+        <Empty overview={overview} readMs={data.totalMs} onGames={props.onGames} onAgain={again} />
       ) : (
         <p className="rewind-coming" role="status">
           Ton Rewind se prépare…
@@ -107,8 +107,14 @@ const NO_HOURS: Hours = {
   outsideTwoDaysMs: 0,
 };
 
-function Empty(props: { overview: Overview; onGames: () => void; onAgain: () => void }) {
-  const { overview } = props;
+function Empty(props: {
+  overview: Overview;
+  /** All that was counted when the years were read, though none can be shown. */
+  readMs: number;
+  onGames: () => void;
+  onAgain: () => void;
+}) {
+  const { overview, readMs } = props;
   return (
     <section className="rewind-empty" aria-labelledby="rewind-empty">
       <div>
@@ -118,13 +124,22 @@ function Empty(props: { overview: Overview; onGames: () => void; onAgain: () => 
             <p>Active d’abord le suivi. {statusDetail(overview.status)}</p>
             <ActivateButton />
           </>
-        ) : overview.totalMs > 0 ? (
+        ) : overview.totalMs > readMs ? (
+          // Played since that reading, so today: there is a year to show.
           <>
-            <h2 id="rewind-empty">Ta première session est là</h2>
+            <h2 id="rewind-empty">{readMs > 0 ? "Ton Rewind est prêt" : "Ta première session est là"}</h2>
             <p>Ton bilan et ton empreinte viennent de commencer.</p>
             <button type="button" id="rewind-start" className="button primary" onClick={props.onAgain}>
               Voir mon Rewind
             </button>
+          </>
+        ) : readMs > 0 ? (
+          <>
+            <h2 id="rewind-empty">Tes heures sont datées d’une année à venir</h2>
+            <p>
+              L’horloge de Windows a changé depuis. Tes heures sont gardées, et ton Rewind les montrera
+              quand cette année arrivera. D’ici là, il commencera avec ta prochaine session.
+            </p>
           </>
         ) : (
           <>

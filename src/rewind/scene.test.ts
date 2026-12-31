@@ -47,6 +47,20 @@ test.each(YEARS)("%s: the names of the months are whole, apart from the lines an
   }
 });
 
+test("the names of a finished drawing are looked for once a size", () => {
+  const { figures } = CARDS["year"] as CardCase;
+  const print = prepare(figures);
+  const [small, large] = [placeOf(717, 648), placeOf(977, 928)];
+  const labels = labelsOf(print, figures, small);
+  expect(labelsOf(print, figures, { ...small })).toBe(labels);
+  const others = labelsOf(print, figures, large);
+  expect(others).not.toEqual(labels);
+  expect(labelsOf(print, figures, large)).toBe(others);
+  expect(labelsOf(print, figures, small)).toEqual(labels);
+  // While it draws itself, they move.
+  expect(labelsOf(print, figures, small, 0.4)).not.toEqual(labels);
+});
+
 test("a game lights the months where it was played, an anecdote its own", () => {
   const { figures } = CARDS["year"] as CardCase;
   const months = figures.zones.flatMap(({ games }, month) => ((games[1] ?? 0) > 0 ? [month] : []));

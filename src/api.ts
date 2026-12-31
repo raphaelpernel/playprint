@@ -215,6 +215,9 @@ export interface OpenCard {
 export interface Rewind {
   /** The local day of the reading. */
   today: string;
+  /** All that counts, also in a year after today, which cannot be shown: the clock of
+   *  Windows went back. */
+  totalMs: number;
   /** The years with some play, oldest first, with every game that counts. */
   years: ShareFigures[];
   /** What the shared card leaves out, of any period. */

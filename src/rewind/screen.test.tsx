@@ -11,6 +11,7 @@ import { figuresOf } from "../preview/figures";
 import { daysOf, idOf, overviewOf, statsOf, TODAY, type Played } from "../preview/history";
 import { STATES } from "../preview/states";
 import type { ShareFigures } from "../share/figures";
+import { Scene } from "./scene";
 
 const usual = STATES["rewindUsual"] as (typeof STATES)[string];
 const twoDays = STATES["rewindTwoDays"] as (typeof STATES)[string];
@@ -34,14 +35,18 @@ const figures = (period: Period, without: number[] = []): ShareFigures => {
     history.map(({ game }) => game).filter((game) => without.includes(idOf(game))),
   );
 };
+/** A year after today is not one that can be shown. */
 const yearsOf = () =>
-  [2025, 2026].map((year) => figures({ kind: "year", year })).filter(({ totalMs }) => totalMs > 0);
+  [2025, 2026]
+    .filter((year) => year <= Number(today.slice(0, 4)))
+    .map((year) => figures({ kind: "year", year }))
+    .filter(({ totalMs }) => totalMs > 0);
 const rust: typeof answers = {
   overview: () => structuredClone(overview),
   stats: ({ period }) => statsOf(history, period as Period, usual.since),
   covers: () => [],
   settings: () => ({ theme: "light", coverDownload: false, version: "0.0.0" }),
-  rewind: () => ({ today, years: yearsOf(), hidden: [...hidden], choice: { ...choice } }),
+  rewind: () => ({ today, totalMs: overviewOf(history).totalMs, years: yearsOf(), hidden: [...hidden], choice: { ...choice } }),
   open_card: ({ period }) => ({
     takenUtcMs: Date.parse(`${TODAY}T21:05:00`),
     totalMs: overview.totalMs,
@@ -138,6 +143,7 @@ afterEach(async () => {
   document.body.innerHTML = "";
   clearMocks();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 test("the menu opens the current year, Fermer gives back the page and the focus", async () => {
@@ -367,9 +373,109 @@ test("the other games open in a list, that Échap closes before leaving", async 
   expect(find(".rewind")).toBeNull();
 });
 
+/** The mouse, over a button: "move" only when it really moves, as in the browser. */
+const mouse = async (name: "over" | "move" | "out", selector: string) => {
+  const target = need(selector);
+  await act(async () => {
+    target.dispatchEvent(new MouseEvent(`pointer${name}`, { bubbles: true }));
+    if (name === "move") return;
+    target.dispatchEvent(new MouseEvent(name === "over" ? "pointerenter" : "pointerleave"));
+  });
+  await settle();
+};
+/** The game that the drawing was last asked to light. */
+const watchLight = () => {
+  const light = vi.spyOn(Scene.prototype, "light");
+  return () => {
+    const focus = light.mock.lastCall?.[0];
+    return focus && "game" in focus ? focus.game : undefined;
+  };
+};
+
+test("keyboard or mouse, the last action says which months are lit", async () => {
+  const lit = watchLight();
+  await open();
+  await click("#rewind-step-podium");
+  await mouse("over", "#rewind-game-0");
+  // The page came under a mouse that did not move.
+  expect(lit()).toBeUndefined();
+  await mouse("move", "#rewind-game-0");
+  expect(lit()).toBe(0);
+  await click("#rewind-game-0");
+  await click("#rewind-game-1");
+  expect(text(".podium-said")).toContain(B);
+  expect(lit()).toBe(1);
+  await mouse("move", "#rewind-game-0");
+  expect(lit()).toBe(0);
+  await mouse("out", "#rewind-game-0");
+  expect(lit()).toBe(1);
+  // Let go by the keyboard, with the mouse still over another one.
+  await mouse("move", "#rewind-game-0");
+  await click("#rewind-game-1");
+  expect(text(".podium-said")).toContain("Choisis un jeu");
+  expect(lit()).toBeUndefined();
+});
+
+test("in the open list too, scrolling under a still mouse lights nothing", async () => {
+  const lit = watchLight();
+  await open();
+  await click("#rewind-step-podium");
+  await click("#rewind-others");
+  await mouse("move", "#rewind-tail li:nth-child(2) button");
+  expect(lit()).toBe(4);
+  await click("#rewind-tail li:nth-child(6) button");
+  expect(lit()).toBe(8);
+  await mouse("out", "#rewind-tail li:nth-child(2) button");
+  await mouse("over", "#rewind-tail li:nth-child(5) button");
+  expect(lit()).toBe(8);
+});
+
+test("the hidden drawing does nothing on the last view, and is right after it", async () => {
+  still = false;
+  const painted: unknown[] = [];
+  const nothing = () => ({ addColorStop() {} });
+  HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement) {
+    const scene = this.closest<HTMLElement>(".rewind-scene");
+    if (!scene) return null;
+    return new Proxy({}, {
+      get: (_, name) => (name === "fillRect" ? () => painted.push(scene.hidden) : nothing),
+      set: () => true,
+    });
+  } as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  vi.stubGlobal("Path2D", class { moveTo() {} lineTo() {} closePath() {} });
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(700);
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+  const show = vi.spyOn(Scene.prototype, "show");
+  await open();
+  await click("#rewind-step-fact");
+  await settle(300);
+  expect(painted).not.toHaveLength(0);
+  for (const from of ["fact", "year"]) {
+    await click(`#rewind-step-${from}`);
+    // Also in the middle of what moves.
+    painted.length = 0;
+    show.mockClear();
+    await click("#rewind-step-print");
+    await chooseYear(from === "fact" ? "0" : "1");
+    await settle(300);
+    expect(painted).toEqual([]);
+    expect(show).not.toHaveBeenCalled();
+  }
+  await click("#rewind-step-podium");
+  expect(painted).not.toHaveLength(0);
+  expect(painted).not.toContain(true);
+  expect(show.mock.lastCall?.[0]).toMatchObject({ from: "2026-01-01" });
+});
+
+test("a click on the background goes on, over the whole window", async () => {
+  await open();
+  await click(".rewind");
+  expect(view()).toBe("podium");
+});
+
 test.each([
-  [[A], "1 jeu masqué ne sera pas sur l’image à partager : le total y sera plus bas."],
-  [[A, B], "2 jeux masqués ne seront pas sur l’image à partager : le total y sera plus bas."],
+  [[A], "1 jeu masqué ne sera pas sur l’image à partager, ni ses heures."],
+  [[A, B], "2 jeux masqués ne seront pas sur l’image à partager, ni leurs heures."],
   [
     [...new Set(usual.history.map(({ game }) => game))],
     "Tous ces jeux sont masqués au partage : affiches-en un pour créer ton image.",
@@ -415,6 +521,25 @@ test("without any play, the page says how to get one, then offers it", async () 
   expect(text("h1")).toBe("Ton année · 2026");
   expect(text(".rewind-counts")).toBe("1 jour joué1 jeu");
   expect(document.activeElement).toBe(find(".rewind-stage"));
+});
+
+test("hours of a year to come are said as such, until one can be shown", async () => {
+  play([{ day: "2026-01-01", game: A, minutes: 90 }]);
+  today = "2025-12-31";
+  await open();
+  expect(text(".rewind-empty")).toContain("Tes heures sont datées d’une année à venir");
+  expect(text(".rewind-empty")).not.toContain("première session");
+  expect(find(".rewind-empty button")).toBeNull();
+  await act(() => emit("overview-changed"));
+  await settle();
+  expect(find(".rewind-empty button")).toBeNull();
+  // Played since, at the corrected date.
+  play([...history, { day: "2025-12-31", game: A, minutes: 47 }]);
+  await act(() => emit("overview-changed"));
+  await settle();
+  expect(text(".rewind-empty h2")).toBe("Ton Rewind est prêt");
+  await click("#rewind-start");
+  expect(text("h1")).toBe("Ton année · 2025");
 });
 
 test("without the tracking, the page offers to activate it", async () => {

@@ -69,34 +69,57 @@ function middlesOf(print: Print): number[] {
   return known;
 }
 
+/** Of a finished drawing: they no longer move, whatever stands out in it. */
+const settled = new WeakMap<Print, { shape: string; labels: Label[] }>();
+
 /** The names of the months, each as close to the last line as it can be without
  *  touching it: it slides away from the centre until its room is free. */
-export function labelsOf(print: Print, year: Hours, { x, y, scale }: Place, progress = 1): Label[] {
+export function labelsOf(print: Print, year: Hours, place: Place, progress = 1): Label[] {
+  if (progress < 1) return lookFor(print, year, place, progress);
+  const shape = `${place.x} ${place.y} ${place.scale}`;
+  const known = settled.get(print);
+  if (known?.shape === shape) return known.labels;
+  const labels = lookFor(print, year, place, 1);
+  settled.set(print, { shape, labels });
+  return labels;
+}
+
+function lookFor(print: Print, year: Hours, { x, y, scale }: Place, progress: number): Label[] {
   const moment = momentOf(print, shownOf(print, progress));
   const line = print.points.map((point, at) => {
     const out = growth(LINES - 1, print.height, flowOf(moment, print.spots[at] as Spot)) * scale;
     return { x: point.x * out, y: point.y * out };
   });
   return middlesOf(print).map((middle, zone) => {
-    const text = barLabel(year.zones[zone]?.start ?? "", year.unit, print.zones);
+    const text = namesOf(year)[zone] ?? "";
     const halfWidth = (text.length * LETTERS * 0.62) / 2 + ASIDE;
     const halfHeight = LETTERS / 2 + ASIDE;
     const point = line[middle] ?? { x: 1, y: 0 };
     const far = Math.hypot(point.x, point.y);
     const [towardsX, towardsY] = [point.x / far, point.y / far];
-    // Between these two distances, the room of the name holds a point of the line.
-    const holds = (at: number, towards: number, half: number) =>
-      Math.abs(towards) < 1e-6
-        ? Math.abs(at) < half ? [-Infinity, Infinity] : [Infinity, -Infinity]
-        : [at / towards - half / Math.abs(towards), at / towards + half / Math.abs(towards)];
-    const away = line.reduce((most, one) => {
-      const [fromX = 0, toX = 0] = holds(one.x, towardsX, halfWidth);
-      const [fromY = 0, toY = 0] = holds(one.y, towardsY, halfHeight);
-      const to = Math.min(toX, toY);
-      return to > Math.max(fromX, fromY) ? Math.max(most, to) : most;
-    }, far);
+    // How far aside of the way of the name a point can be and still be in its room.
+    const wide = halfWidth * Math.abs(towardsY) + halfHeight * Math.abs(towardsX);
+    let away = far;
+    for (const one of line) {
+      // Most points are far from that way: this runs for each of them, twelve times.
+      if (Math.abs(one.x * towardsY - one.y * towardsX) >= wide) continue;
+      if (one.x * towardsX + one.y * towardsY <= 0) continue;
+      // Up to there, the room of the name holds this point of the line.
+      away = Math.max(away, Math.min(until(one.x, towardsX, halfWidth), until(one.y, towardsY, halfHeight)));
+    }
     return { text, zone, x: x + towardsX * away, y: y + towardsY * away, halfWidth, halfHeight };
   });
+}
+
+const until = (at: number, towards: number, half: number) =>
+  Math.abs(towards) < 1e-6 ? Infinity : at / towards + half / Math.abs(towards);
+
+const names = new WeakMap<Hours, string[]>();
+function namesOf(year: Hours): string[] {
+  const known =
+    names.get(year) ?? year.zones.map(({ start }) => barLabel(start, year.unit, year.zones.length));
+  names.set(year, known);
+  return known;
 }
 
 export interface Painted {
@@ -149,7 +172,7 @@ export function paintScene(ctx: CanvasRenderingContext2D, painted: Painted) {
 
 /** A frame costs what it paints: a large or very sharp drawing gives up a little of its
  *  sharpness while it moves, and has it all once still. */
-const MOVING_PIXELS = 700_000;
+const MOVING_PIXELS = 550_000;
 export const movingRatio = (width: number, height: number, ratio: number) =>
   Math.min(ratio, Math.sqrt(MOVING_PIXELS / (width * height)));
 
@@ -161,11 +184,19 @@ export class Scene {
   private drawn: Pick<Painted, "year" | "print" | "colours"> | undefined;
   private size = { width: 0, height: 0, ratio: 1 };
   private progress = 1;
+  /** Out of sight. */
+  private away = false;
   private focus: (Focus & { strength: number }) | undefined;
 
   attach(canvas: HTMLCanvasElement | null) {
     this.canvas = canvas;
     if (!canvas) this.settle();
+  }
+
+  /** Out of sight, until `show`: what moved stops there, and nothing more is painted. */
+  leave() {
+    this.away = true;
+    this.settle();
   }
 
   private settle() {
@@ -177,6 +208,7 @@ export class Scene {
 
   /** Another year starts whole: `grow` draws it little by little. */
   show(year: Hours, colours: CardColours) {
+    this.away = false;
     if (this.drawn?.year !== year) this.settle();
     const print = this.drawn?.year === year ? this.drawn.print : prepare(year);
     this.drawn = { year, print, colours };
@@ -215,7 +247,7 @@ export class Scene {
   paint() {
     const { canvas, drawn, size } = this;
     const ctx = canvas?.getContext("2d");
-    if (!canvas || !ctx || !drawn || size.width === 0) return;
+    if (this.away || !canvas || !ctx || !drawn || size.width === 0) return;
     const { width, height } = size;
     const moves = this.growing.running || this.lighting.running;
     const ratio = moves ? movingRatio(width, height, size.ratio) : size.ratio;

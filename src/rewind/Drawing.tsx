@@ -22,6 +22,7 @@ export function Drawing({
   focus,
   still,
   grows = false,
+  away = false,
   ref,
 }: {
   year: Hours;
@@ -30,6 +31,8 @@ export function Drawing({
   still: boolean;
   /** Draws itself month by month when it appears, and for each other year. */
   grows?: boolean;
+  /** Out of sight: nothing is computed nor painted until it is back. */
+  away?: boolean;
   ref?: Ref<Growing>;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -58,16 +61,21 @@ export function Drawing({
     };
   }, [scene]);
 
-  useLayoutEffect(() => scene.show(year, cardColours(theme)), [scene, year, theme]);
   useLayoutEffect(() => {
-    if (!grows || grown.current === year) return;
+    if (away) scene.leave();
+    else scene.show(year, cardColours(theme));
+  }, [scene, year, theme, away]);
+  useLayoutEffect(() => {
+    if (away || !grows || grown.current === year) return;
     grown.current = year;
     scene.grow(still);
-  }, [scene, year, grows, still]);
+  }, [scene, year, grows, still, away]);
   useEffect(() => {
     if (still) scene.finish();
   }, [scene, still]);
-  useLayoutEffect(() => scene.light(focus, still), [scene, year, focus, still]);
+  useLayoutEffect(() => {
+    if (!away) scene.light(focus, still);
+  }, [scene, year, focus, still, away]);
 
   return (
     <div className="rewind-drawing" aria-hidden="true">

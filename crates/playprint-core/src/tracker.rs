@@ -837,8 +837,8 @@ impl Tracker {
         let today = self.today(timezone);
         let mut sessions = self.store.sessions()?;
         self.include_unsaved_time(&mut sessions);
-        let months = report(&sessions, timezone).by_month;
-        let played: BTreeSet<i32> = months.keys().map(|(year, _)| *year).collect();
+        let all = report(&sessions, timezone);
+        let played: BTreeSet<i32> = all.by_month.keys().map(|(year, _)| *year).collect();
         let reading = Reading {
             opening: 0,
             sessions,
@@ -852,6 +852,7 @@ impl Tracker {
         });
         Ok(Rewind {
             today,
+            total_ms: all.total_ms,
             years: years.collect::<Result<_, _>>()?,
             hidden: self.store.hidden_games()?,
             choice: self.store.card_choice()?,
@@ -1378,6 +1379,29 @@ mod tests {
         let sent = serde_json::to_value(&rewind).unwrap();
         assert_eq!(sent["years"][0]["games"][0]["name"], "Lune Rousse");
         assert_eq!(sent["choice"]["withNickname"], true);
+    }
+
+    #[test]
+    fn hours_of_a_year_to_come_are_counted_but_not_shown() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.tracker.rewind(&Utc).unwrap().total_ms, 0);
+        let one = bench.exe("one.exe");
+        bench.add("Lune Rousse", &one);
+        bench.show(Some(&one), 100);
+        bench.show(None, 200);
+        // The clock of Windows is corrected, more than a year back.
+        bench.computer.0.lock().unwrap().now.utc_ms -= 2 * 366 * 24 * 3_600_000;
+        bench.show(None, 60);
+        let rewind = bench.tracker.rewind(&Utc).unwrap();
+        assert_eq!(rewind.years, []);
+        let total = bench.tracker.overview(&Utc).unwrap().total_ms;
+        assert!(total > 0);
+        assert_eq!(rewind.total_ms, total);
+        // Played since, at the corrected date.
+        bench.show(Some(&one), 100);
+        let rewind = bench.tracker.rewind(&Utc).unwrap();
+        assert_eq!(rewind.years.len(), 1);
+        assert!(rewind.total_ms > total);
     }
 
     #[test]

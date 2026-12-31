@@ -58,7 +58,7 @@ test("no view speaks of an hour of connection nor judges the player", () => {
   for (const name of ["year", "two", "one", "thousands", "forty"]) {
     const figures = of(name);
     for (const view of viewsOf(figures)) {
-      const said = plain(spoken(view, figures, { today: TODAY, years: [figures], hidden: [], choice }));
+      const said = plain(spoken(view, figures, { today: TODAY, totalMs: figures.totalMs, years: [figures], hidden: [], choice }));
       expect(said).not.toMatch(/\d{1,2}:\d\d|nuit|matin|soir|joueur|accro/i);
       expect(said).not.toMatch(/undefined|NaN/);
     }

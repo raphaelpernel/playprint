@@ -85,7 +85,8 @@ export function choiceText(rank: number | undefined, { games, zones }: ShareFigu
   return `${game.name} : tu y as joué ${monthsText(months)}.`;
 }
 
-/** The card to share leaves games out that the Rewind counts: its total is lower. */
+/** The card to share leaves games out that the Rewind counts. Nothing about its total:
+ *  it is read later, and what is played meanwhile may even make it larger. */
 export function hiddenText(figures: ShareFigures, hidden: Rewind["hidden"]): string {
   const out = figures.games.filter(({ id }) => hidden.includes(id)).length;
   if (out === 0) return "";
@@ -95,8 +96,8 @@ export function hiddenText(figures: ShareFigures, hidden: Rewind["hidden"]): str
       : "Tous ces jeux sont masqués au partage : affiches-en un pour créer ton image.";
   }
   return out === 1
-    ? "1 jeu masqué ne sera pas sur l’image à partager : le total y sera plus bas."
-    : `${count(out, "jeu masqué", "jeux masqués")} ne seront pas sur l’image à partager : le total y sera plus bas.`;
+    ? "1 jeu masqué ne sera pas sur l’image à partager, ni ses heures."
+    : `${count(out, "jeu masqué", "jeux masqués")} ne seront pas sur l’image à partager, ni leurs heures.`;
 }
 
 /** All that a view says, for those who do not see it. */
