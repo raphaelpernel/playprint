@@ -20,6 +20,7 @@
 //! 4. `Covers::writing`. No lock is held while a cover is looked for.
 //! 5. The tracker.
 //! 6. `Gallery::cancel`, `rows` and `asked`, for one line each.
+//! 7. `Updates::state`, never held while something else is asked.
 //!
 //! The thread of the window and the tracking thread never enter: they would
 //! wait for a whole replacement. The plan lists what they write, and why it is

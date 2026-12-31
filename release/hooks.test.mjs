@@ -7,29 +7,38 @@ const source = readFileSync("src-tauri/installer/hooks.nsh", "utf8").split(/\r?\
 const PROGRAM = "playprint.exe";
 const OLD = `${PROGRAM}.old`;
 
-const macro = (name) => {
-  const from = source.indexOf(`!macro ${name}`);
-  const lines = source.slice(from + 1, source.indexOf("!macroend", from));
+const between = (start, end) => {
+  const lines = source.map((line) => line.trim());
+  const from = lines.indexOf(start);
+  expect(from, start).toBeGreaterThan(-1);
   return lines
-    .map((line) => line.trim())
-    .filter((line) => line && !/^(;|Function|AllowSkipFiles)/.test(line));
+    .slice(from + 1, lines.indexOf(end, from))
+    .filter((line) => line && !/^(;|AllowSkipFiles)/.test(line));
 };
+const steps = (name) =>
+  name.startsWith(".") ? between(`Function ${name}`, "FunctionEnd") : between(`!macro ${name}`, "!macroend");
 
-/** `fails` says which steps do: "Rename playprint.exe.old". */
-function setup(disk, fails = [], variables = { $UpdateMode: "1" }) {
-  const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables };
+/** `fails` says which steps do: "Rename playprint.exe.old". `waits` is the event of
+ *  the Playprint that started the setup, `keys` what Windows says of each product. */
+function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { waits, keys = {} } = {}) {
+  const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables, signs: 0 };
+  const stack = [];
+  const names = { NO_ROOM: "3", NOT_OURS: "4", NOBODY_WAITS: "5", PRODUCTNAME: "Playprint" };
+  Object.assign(names, { OTHER_PRODUCT: "Playprint Test", OTHER_PROGRAM: "playprint-test.exe" });
   const words = (line) =>
-    [...line.matchAll(/"([^"]*)"|(\S+)/g)].map(([, quoted, word]) =>
-      (quoted ?? word)
+    [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(([, quoted, single, word]) =>
+      (quoted ?? single ?? word)
         .replaceAll("${PROGRAM}", "$INSTDIR\\${MAINBINARYNAME}.exe")
-        .replaceAll("$INSTDIR\\${MAINBINARYNAME}", "playprint"),
+        .replaceAll("$INSTDIR\\${MAINBINARYNAME}", "playprint")
+        .replaceAll("$INSTDIR\\", "")
+        .replace(/\$\{(\w+)\}/g, (whole, name) => names[name] ?? whole),
     );
   const holds = ([what, sign, value]) => {
     if (what === "${Errors}") return pc.errors;
     if (what === "${FileExists}") return sign in pc.disk;
     const is = (variables[what] ?? "") === value;
-    if (sign === "=") return is;
-    if (sign === "<>") return !is;
+    if (sign === "=" || sign === "==") return is;
+    if (sign === "<>" || sign === "!=") return !is;
     throw new Error(`Unknown test: ${what} ${sign}`);
   };
   const works = (step, file) => {
@@ -40,7 +49,7 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }) {
   const run = (name) => {
     // For each block still open: whether its lines are read.
     const open = [];
-    for (const line of macro(name)) {
+    for (const line of steps(name)) {
       const [step, ...rest] = words(line);
       if (step === "${EndIf}") {
         open.pop();
@@ -54,8 +63,6 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }) {
       if (!isRead) continue;
       const files = rest.filter((word) => !word.startsWith("/"));
       switch (step) {
-        case "FunctionEnd":
-          break;
         case "ClearErrors":
           pc.errors = false;
           break;
@@ -81,22 +88,51 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }) {
         case "MessageBox":
           pc.said.push(files[1]);
           break;
+        case "${GetOptions}":
+          variables[rest[2]] = waits ?? "";
+          break;
+        case "ReadRegStr": {
+          const of = rest[2].split("\\").pop();
+          variables[rest[0]] = keys[of] ?? "";
+          break;
+        }
+        case "System::Call":
+          if (rest[0].includes("OpenEventW")) stack.push(pc.isGone ? "0" : "7");
+          else if (rest[0].includes("SetEvent")) pc.signs++;
+          else expect(rest[0]).toContain("CloseHandle");
+          break;
+        case "Pop":
+          variables[rest[0]] = stack.pop();
+          break;
+        case "SetErrorLevel":
+          pc.code = rest[0];
+          break;
         case "Return":
           return true;
         case "Abort":
           return false;
+        case "Quit":
+          // Nothing else runs, `.onInstFailed` included.
+          throw pc;
         default:
           throw new Error(`Unknown step: ${step}`);
       }
     }
     return true;
   };
-  // As in Tauri's template: the hook, the file, the other hook.
-  if (run("NSIS_HOOK_PREINSTALL")) {
-    pc.disk[PROGRAM] = fails.includes("File") ? "half" : "new";
-    if (!fails.includes("File")) return run("NSIS_HOOK_POSTINSTALL"), pc;
+  pc.isGone = fails.includes("wait");
+  // As in Tauri's template: our section, the hook, the file, the other hook.
+  try {
+    run("REFUSE_FOLDER_OF_OTHERS");
+    if (run("NSIS_HOOK_PREINSTALL")) {
+      pc.signsBefore = pc.signs;
+      pc.disk[PROGRAM] = fails.includes("File") ? "half" : "new";
+      if (!fails.includes("File")) return run("NSIS_HOOK_POSTINSTALL"), pc;
+    }
+    run(".onInstFailed");
+  } catch (quit) {
+    if (quit !== pc) throw quit;
   }
-  run("NSIS_HOOK_PREFINISHPAGE");
   return pc;
 }
 
@@ -136,4 +172,48 @@ test("without a whole copy, the program is not touched", () => {
 test("a setup run by hand opens nothing after a failure", () => {
   const pc = setup({ [PROGRAM]: "old" }, ["File"], {});
   expect([pc.ran, pc.said]).toEqual([[], []]);
+});
+
+const waited = { $UpdateMode: "1" };
+
+test("Playprint is told to close once everything that can refuse is behind", () => {
+  const pc = setup({ [PROGRAM]: "old" }, [], { ...waited }, { waits: "e" });
+  expect([pc.signs, pc.signsBefore, pc.code]).toEqual([1, 1, undefined]);
+  expect(pc.disk).toEqual({ [PROGRAM]: "new", [OLD]: "old" });
+  // Later, it is closed: the setup opens it again.
+  const late = setup({ [PROGRAM]: "old" }, ["File"], { ...waited }, { waits: "e" });
+  expect([late.disk, late.ran, late.signs]).toEqual([{ [PROGRAM]: "old" }, ["old"], 1]);
+});
+
+test("a setup that stops before that opens nothing: Playprint never closed", () => {
+  for (const [fails, code] of [
+    [`CopyFiles ${PROGRAM}`, "3"],
+    [`Rename ${OLD}.part`, "3"],
+    ["wait", "5"],
+  ]) {
+    const pc = setup({ [PROGRAM]: "old" }, [fails], { ...waited }, { waits: "e" });
+    expect([pc.disk, pc.ran, pc.said, pc.signs, pc.code], fails).toEqual([{ [PROGRAM]: "old" }, [], [], 0, code]);
+  }
+});
+
+test("the folder of the other identity is refused before anything is written", () => {
+  const uninstaller = "uninstall.exe";
+  const here = '"uninstall.exe"';
+  const refused = [
+    [{ "playprint-test.exe": "other" }, {}],
+    [{ "playprint-test.exe": "other", [PROGRAM]: "old", [uninstaller]: "x" }, { Playprint: here }],
+    [{ [uninstaller]: "x" }, {}],
+    [{ [uninstaller]: "x", [PROGRAM]: "old" }, { "Playprint Test": here }],
+  ];
+  for (const [disk, keys] of refused) {
+    for (const variables of [{}, { $UpdateMode: "1" }]) {
+      const pc = setup(disk, [], variables, { keys });
+      expect([pc.disk, pc.ran, pc.said.length, pc.code]).toEqual([disk, [], 1, "4"]);
+      // Playprint says it itself.
+      const update = setup(disk, [], variables, { keys, waits: "e" });
+      expect([update.disk, update.said, update.signs]).toEqual([disk, [], 0]);
+    }
+  }
+  const ours = setup({ [uninstaller]: "x" }, [], {}, { keys: { Playprint: here } });
+  expect(ours.disk[PROGRAM]).toBe("new");
 });

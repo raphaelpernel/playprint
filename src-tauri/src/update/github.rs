@@ -21,7 +21,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Runtime, Url, async_runtime};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-use super::held::Held;
+use super::held::{Held, Start};
 use super::{Cancel, Launch, Problem, Release, Source};
 use crate::tray;
 
@@ -40,6 +40,13 @@ const MAX_ANSWER: usize = 64 << 10;
 /// again. The arguments of this start stay out: "--hidden" would hide the window
 /// that the player waits for.
 const ARGUMENTS: [&str; 3] = ["/P", "/UPDATE", "/R"];
+/// Followed by the name of the event that the setup sets once it is under way:
+/// see `installer/hooks.nsh`, which ends with one of these codes otherwise.
+const SIGN: &str = "/WAITED=";
+const NO_ROOM: i32 = 3;
+const NOT_OURS: i32 = 4;
+/// Until that sign. Windows may look at the whole file before it lets it start.
+const SIGN_PATIENCE: Duration = Duration::from_mins(1);
 /// For the whole answer about the last version.
 const CHECK_PATIENCE: Duration = Duration::from_secs(30);
 const CONNECT_PATIENCE: Duration = Duration::from_secs(10);
@@ -238,15 +245,16 @@ impl<R: Runtime> Release for Found<R> {
             return Err(Problem::Forged);
         }
         Ok(Box::new(move || {
-            // Else it stays near the clock until the mouse goes over it.
-            tray::set_visible(&self.app, false);
-            match held.start(&ARGUMENTS) {
-                Ok(_) => std::process::exit(0),
-                Err(error) => {
-                    tray::set_visible(&self.app, true);
-                    of_disk(&error)
-                }
+            let started = held.start(SIGN_PATIENCE, |sign| {
+                let own = ARGUMENTS.map(str::to_owned).into_iter();
+                own.chain([format!("{SIGN}{sign}")]).collect()
+            });
+            if let Ok(Start::UnderWay(_)) = started {
+                // Else it stays near the clock until the mouse goes over it.
+                tray::set_visible(&self.app, false);
+                std::process::exit(0);
             }
+            of_start(&started)
         }))
     }
 }
@@ -273,6 +281,16 @@ fn of_download(error: &Error) -> Problem {
         | Error::SignedVersionMismatch { .. }
         | Error::MissingSignedVersion => Problem::Forged,
         _ => Problem::Cut,
+    }
+}
+
+/// Why this Playprint stays.
+fn of_start(started: &io::Result<Start>) -> Problem {
+    match started {
+        Err(error) => of_disk(error),
+        Ok(Start::Ended(Some(NO_ROOM))) => Problem::Full,
+        Ok(Start::Ended(Some(NOT_OURS))) => Problem::Elsewhere,
+        Ok(_) => Problem::Stopped,
     }
 }
 

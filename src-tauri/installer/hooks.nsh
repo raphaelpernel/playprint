@@ -31,7 +31,70 @@ Var StartupCommand
 ; 1 as soon as the program may no longer be whole.
 Var Replacing
 
+; Playprint starts the setup of an update, and only closes once that setup has set
+; the event of Windows named here: a setup that ends before leaves it open. Until
+; then a refusal is a code, which Playprint says in its own words (github.rs), and
+; the setup leaves no window. Empty when the setup was started by hand.
+Var WaitedBy
+Var Sign
+!define NO_ROOM 3
+!define NOT_OURS 4
+!define NOBODY_WAITS 5
+
+; The real Playprint and the one of the tests never share a folder, whether it
+; comes from an earlier installation, from /D or from the page of the folder. The
+; program or the uninstaller of the other one is enough to refuse, and so is an
+; uninstaller that nothing links to this product. Looked at before the first page,
+; which could run that uninstaller, then before anything is written.
+Var IsOfOthers
+Var Uninstaller
+!define MUI_CUSTOMFUNCTION_GUIINIT RefuseFolderOfOthers
+
+!macro REFUSE_FOLDER_OF_OTHERS
+  ${GetOptions} $InstallerArgs "/WAITED=" $WaitedBy
+  StrCpy $IsOfOthers 0
+  ${If} ${FileExists} "$INSTDIR\${OTHER_PROGRAM}"
+    StrCpy $IsOfOthers 1
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\uninstall.exe"
+    ReadRegStr $Uninstaller HKCU "${WINDOWSUNINSTKEY}\${OTHER_PRODUCT}" "UninstallString"
+    ${If} $Uninstaller == '"$INSTDIR\uninstall.exe"'
+      StrCpy $IsOfOthers 1
+    ${EndIf}
+    ${IfNot} ${FileExists} "${PROGRAM}"
+      ReadRegStr $Uninstaller HKCU "${WINDOWSUNINSTKEY}\${PRODUCTNAME}" "UninstallString"
+      ${If} $Uninstaller != '"$INSTDIR\uninstall.exe"'
+        StrCpy $IsOfOthers 1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $IsOfOthers = 1
+    ${If} $WaitedBy == ""
+      MessageBox MB_OK|MB_ICONSTOP "Ce dossier contient d${U+00E9}j${U+00E0} un autre programme, ${PRODUCTNAME} ne s'y installe pas. Rien n'a ${U+00E9}t${U+00E9} ${U+00E9}crit." /SD IDOK
+    ${EndIf}
+    SetErrorLevel ${NOT_OURS}
+    Quit
+  ${EndIf}
+!macroend
+
+; Inserted once the names are known, and before every section of Tauri's template.
 !macro NSIS_HOOK_PREFINISHPAGE
+  !if "${PRODUCTNAME}" == "Playprint"
+    !define OTHER_PRODUCT "Playprint Test"
+    !define OTHER_PROGRAM "playprint-test.exe"
+  !else
+    !define OTHER_PRODUCT "Playprint"
+    !define OTHER_PROGRAM "playprint.exe"
+  !endif
+
+  Function RefuseFolderOfOthers
+    !insertmacro REFUSE_FOLDER_OF_OTHERS
+  FunctionEnd
+
+  Section "-OwnFolder"
+    !insertmacro REFUSE_FOLDER_OF_OTHERS
+  SectionEnd
+
   Function .onInstFailed
     ${If} $UpdateMode = 1
       ${If} $Replacing = 1
@@ -62,10 +125,28 @@ Var Replacing
       ${EndIf}
       ${If} ${Errors}
         Delete "${PROGRAM}.old.part"
+        ${If} $WaitedBy != ""
+          SetErrorLevel ${NO_ROOM}
+          Quit
+        ${EndIf}
         Abort "Playprint garde sa version actuelle : ce disque est peut-${U+00EA}tre plein."
       ${EndIf}
     ${EndIf}
     StrCpy $Replacing 1
+  ${EndIf}
+  ; Everything that could refuse is behind: Playprint may close. Tauri's template
+  ; waits for its end right after, then writes the new program.
+  ${If} $WaitedBy != ""
+    System::Call 'kernel32::OpenEventW(i 2, i 0, w "$WaitedBy") p .s'
+    Pop $Sign
+    ${If} $Sign = 0
+      ; It gave up, or was closed: nothing changes any more.
+      Delete "${PROGRAM}.old"
+      SetErrorLevel ${NOBODY_WAITS}
+      Quit
+    ${EndIf}
+    System::Call 'kernel32::SetEvent(p $Sign)'
+    System::Call 'kernel32::CloseHandle(p $Sign)'
   ${EndIf}
 !macroend
 

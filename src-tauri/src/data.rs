@@ -1607,8 +1607,13 @@ mod tests {
         let whole = pc.whole();
         let old = pc.tracking.data().ok();
         replacements()[0](&pc, &|| ());
-        let refused =
-            whole.replace_app(&whole.close(), old, "9.1.0", (1, SAID), &mut || unreachable!());
+        let refused = whole.replace_app(
+            &whole.close(),
+            old,
+            "9.1.0",
+            (1, SAID),
+            &mut || unreachable!(),
+        );
         assert_eq!(refused, Problem::Data(CHANGED.into()));
     }
 

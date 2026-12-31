@@ -396,6 +396,23 @@ fn a_full_disk_is_said() {
 }
 
 #[test]
+fn a_setup_that_stops_says_why() {
+    let of = |code| of_start(&Ok(Start::Ended(code)));
+    assert_eq!(of(Some(NO_ROOM)), Problem::Full);
+    assert_eq!(of(Some(NOT_OURS)), Problem::Elsewhere);
+    // Done without a word, crashed, or never answered.
+    for code in [Some(0), Some(1), Some(-1_073_741_819), None] {
+        assert_eq!(of(code), Problem::Stopped);
+    }
+    assert_eq!(of_start(&Ok(Start::Silent)), Problem::Stopped);
+    // The two codes are those of the setup.
+    let hooks = include_str!("../../../installer/hooks.nsh");
+    assert!(hooks.contains(&format!("!define NO_ROOM {NO_ROOM}")));
+    assert!(hooks.contains(&format!("!define NOT_OURS {NOT_OURS}")));
+    assert!(hooks.contains(&format!("\"{SIGN}\" $WaitedBy")));
+}
+
+#[test]
 fn a_request_says_nothing_about_the_player() {
     let server = Server::with(|root| latest(root, "9.1.0", SIGNED), whole);
     let release = offered(&server);

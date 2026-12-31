@@ -114,12 +114,7 @@ impl Host for FakeHost {
         }
         is_same
     }
-    fn replace(
-        &self,
-        data: Option<u64>,
-        _: &str,
-        launch: &mut dyn FnMut() -> Problem,
-    ) -> Problem {
+    fn replace(&self, data: Option<u64>, _: &str, launch: &mut dyn FnMut() -> Problem) -> Problem {
         if data != self.data() {
             return Problem::Data("d'autres données".into());
         }
