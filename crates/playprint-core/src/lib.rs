@@ -13,6 +13,7 @@ pub mod path;
 mod registry;
 pub mod report;
 pub mod rules;
+pub mod share;
 pub mod sources;
 pub mod stats;
 pub mod store;

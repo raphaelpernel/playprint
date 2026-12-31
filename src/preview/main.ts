@@ -4,6 +4,7 @@
  *  /preview.html?state=playing&theme=dark&screen=games&period=year&bar=off
  *  /preview.html?state=playing&screen=game&game=2&file=slow
  *  /preview.html?state=startupRefused&screen=settings
+ *  /preview.html?screen=card&card=year&theme=dark&width=1600&view=card
  *  `game` is a place in the list of the state, `file` what choosing a file gives. */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -19,6 +20,7 @@ import {
 import { lengthOf, LONGEST } from "../nickname";
 import { version } from "../../package.json";
 import { artOf, drawnAddress } from "./art";
+import { CARDS } from "./cards";
 import { historyOf, idOf, isLive, statsOf } from "./history";
 import { DRAWN, STATES, type DataState } from "./states";
 import "./selector.css";
@@ -387,7 +389,14 @@ setInterval(() => {
 }, 1000);
 
 await setTheme(chosen("theme", "system") as Theme);
-await import("../main");
+const screen = chosen("screen", "overview");
+if (screen === "card") {
+  // Not a screen of the app yet: the drawing alone, on its own page.
+  await import("../styles/tokens.css");
+  await import("../styles/base.css");
+  const { showCard } = await import("./card");
+  showCard(chosen("card", "year"), chosen("width", "1600"), chosen("view", "card"), theme);
+} else await import("../main");
 
 /** Once the page has drawn what it needs. */
 function press(selector: string) {
@@ -395,8 +404,9 @@ function press(selector: string) {
   if (target) target.click();
   else requestAnimationFrame(() => press(selector));
 }
-const screen = chosen("screen", "overview");
-if (screen === "settings") press("#nav-settings");
+if (screen === "card") {
+  // Nothing to open.
+} else if (screen === "settings") press("#nav-settings");
 else if (screen !== "overview") press("#nav-games");
 if (screen === "game") {
   const place = address.get("game");
@@ -425,7 +435,7 @@ if (state.data && (screen === "settings" || state.unreadable)) {
   }
 }
 const period = ["week", "month", "year"].indexOf(chosen("period", "week"));
-if (period > 0) press(`.picker label:nth-of-type(${period + 1}) input`);
+if (period > 0 && screen !== "card") press(`.picker label:nth-of-type(${period + 1}) input`);
 
 if (chosen("bar", "on") !== "off") addSelector();
 
@@ -440,10 +450,14 @@ function addSelector() {
     select.value = chosen(name, fallback);
     bar.append(select);
   };
-  add("state", Object.entries(STATES).map(([key, { name }]) => [key, name]), "playing");
+  if (screen === "card") {
+    add("card", Object.entries(CARDS).map(([key, { name }]) => [key, name]), "year");
+    add("width", [["1600", "1600 px"], ["400", "400 px"], ["both", "Les deux"]], "1600");
+    add("view", [["card", "Carte"], ["motion", "Mouvement"], ["file", "Fichier"]], "card");
+  } else add("state", Object.entries(STATES).map(([key, { name }]) => [key, name]), "playing");
   add("theme", [["system", "Système"], ["light", "Clair"], ["dark", "Sombre"]], "system");
-  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"], ["settings", "Réglages"]], "overview");
-  add(
+  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"], ["settings", "Réglages"], ["card", "Carte"]], "overview");
+  if (screen !== "card") add(
     "file",
     [
       ["found", "Fichier trouvé"],

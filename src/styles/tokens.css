@@ -44,6 +44,20 @@
   --series-3: light-dark(#e4315f, #ff7c8d);
   --series-others: light-dark(#7a869b, #78859c);
 
+  /* The shared card: porcelain, then cobalt. It is an image of its own, whose
+     theme can differ from the one of the app. */
+  --card: light-dark(#f2f4f7, #0a2ed0);
+  --card-text: light-dark(#101932, #ffffff);
+  --card-muted: light-dark(#4a566d, #d3deff);
+  --card-unit: light-dark(#0b3fd9, #bfe6ff);
+  --card-symbol: light-dark(#073bf1, #ffffff);
+  --card-tile: light-dark(#263fa8, #071f93);
+  --card-1: light-dark(#1453ee, #a9f4ff);
+  --card-2: light-dark(#c2410c, #ffbf1f);
+  --card-3: light-dark(#00765a, #35ff8a);
+  --card-others: light-dark(#686d79, #c3b9bd);
+  --card-quiet: light-dark(#7485ad, #b4c8ff);
+
   /* On a game picture: the same in both themes. */
   --art: #263fa8;
   --art-panel: #0c1623;

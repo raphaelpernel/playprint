@@ -1,6 +1,6 @@
 //! Local SQLite storage.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -662,6 +662,28 @@ impl Store {
         )?)
     }
 
+    /// The same as if the hidden games had never been there: what is shared must
+    /// not say when one of them was added or played.
+    pub fn tracking_since_without(
+        &self,
+        hidden: &BTreeSet<GameId>,
+    ) -> Result<Option<i64>, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, created_utc_ms FROM games
+             UNION ALL SELECT game_id, min(start_utc_ms)
+                 FROM segments JOIN sessions ON sessions.id = session_id GROUP BY game_id",
+        )?;
+        let mut first = None;
+        let traces = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        for trace in traces {
+            let (game, at): (GameId, i64) = trace?;
+            if !hidden.contains(&game) {
+                first = Some(first.map_or(at, |first: i64| first.min(at)));
+            }
+        }
+        Ok(first)
+    }
+
     pub fn games(&self) -> Result<Vec<Game>, StoreError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT id, name, path, ignored, source, source_id, folder, file, installed, confirmed
@@ -1229,6 +1251,30 @@ mod tests {
         assert_eq!(store.tracking_since().unwrap(), Some(5_000));
         store.apply(&play(added.unwrap().game)).unwrap();
         assert_eq!(store.tracking_since().unwrap(), Some(1_000));
+    }
+
+    #[test]
+    fn a_hidden_game_does_not_say_when_the_tracking_started() {
+        let folder = TempDir::new().unwrap();
+        let mut store = open(&folder);
+        let mut add = |name: &str, at| {
+            let key = format!(r"c:\{name}.exe");
+            let added = store.add_game(name, &key, std::slice::from_ref(&key), at);
+            added.unwrap().game
+        };
+        let (secret, shown) = (add("A", 500), add("B", 9_000));
+        // Its session starts at 1 000, before the other game was known.
+        store.apply(&play(secret)).unwrap();
+        let without = |hidden: &[GameId]| {
+            let hidden = hidden.iter().copied().collect();
+            store.tracking_since_without(&hidden).unwrap()
+        };
+        assert_eq!(without(&[]), store.tracking_since().unwrap());
+        assert_eq!(without(&[]), Some(500));
+        assert_eq!(without(&[shown]), Some(500));
+        // As if A had never been there.
+        assert_eq!(without(&[secret]), Some(9_000));
+        assert_eq!(without(&[secret, shown]), None);
     }
 
     fn add_session(store: &mut Store, game: GameId) -> i64 {
