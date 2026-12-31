@@ -15,6 +15,7 @@ export default defineConfig(
         Buffer: "readonly",
         WebSocket: "readonly",
         console: "readonly",
+        clearTimeout: "readonly",
         fetch: "readonly",
         process: "readonly",
         setTimeout: "readonly",

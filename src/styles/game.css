@@ -182,6 +182,7 @@
 .figures dd {
   color: var(--text);
   font: 700 35px/40px var(--headline);
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.05em;
   white-space: nowrap;
 }
@@ -228,6 +229,7 @@
 .band .band-time {
   color: var(--text);
   font: 700 32px/40px var(--headline);
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
 }
 
@@ -348,7 +350,7 @@
 }
 
 .uncounted {
-  white-space: nowrap;
+  display: block;
   color: var(--text-muted);
   font-size: 13px;
   line-height: 16px;

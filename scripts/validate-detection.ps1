@@ -188,7 +188,7 @@ Initialize-Test
 try {
   switch ($Scenario) { 'stores' { Test-Stores } 'open' { Test-Open } }
 } finally {
-  Get-Process | Where-Object { $_.Path -like "$stores\*" } | Stop-Process -Force
+  Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$stores\", 'OrdinalIgnoreCase') } | Stop-Process -Force
   Stop-Test
   Start-Sleep 2
   Remove-TestData

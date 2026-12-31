@@ -20,7 +20,29 @@
   color: var(--text-body);
   background: var(--canvas);
   font: 15px/1.5 var(--ui);
+}
+
+/* Digits of one width, only where they change or stand in columns: Inter then
+   also widens the hyphen, which would cut words in two everywhere else, names
+   of games included. `font` resets this: the rules that use it say it again. */
+.card-timer,
+.total,
+.counts,
+.card-bottom b,
+.columns .section-top p,
+.scale span,
+.bar-value,
+.bar-names,
+.bubble li > :last-child,
+.rank-text > :not(.cut),
+.found-top > p,
+.history-foot p,
+.history table {
   font-variant-numeric: tabular-nums;
+}
+
+.history .parts {
+  font-variant-numeric: normal;
 }
 
 * {
@@ -75,7 +97,6 @@ input,
 select {
   color: inherit;
   font: inherit;
-  font-variant-numeric: inherit;
 }
 
 button {

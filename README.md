@@ -69,11 +69,8 @@ When a new version changes the structure of the database, it first copies it nex
 
 ## More
 
-- [Lot 3, part D: check the first launch, the settings and the start with Windows, in French](docs/lot-3d-verification.md)
-- [Lot 3, part C: check the games, their pages and the covers, in French](docs/lot-3c-verification.md)
-- [Lot 3, part A: check the window step by step, in French](docs/lot-3a-verification.md)
+- [Update from 0.1.0 and try lots 2 and 3 step by step, in French](docs/lot-3-verification.md)
 - [Lot 2: how a game is recognised, what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)
-- [Update and try lot 2 step by step, in French](docs/lot-2-verification.md)
 - [Lot 1: what was checked on real Windows, and the known limits](docs/lot-1-validation.md)
 - [Try lot 1 step by step, in French](docs/lot-1-verification.md)
 
