@@ -7,7 +7,7 @@ use chrono::{Datelike, Days, Months, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::GameId;
-use crate::report::{Report, SessionRecord, report, report_between};
+use crate::report::{GameTotal, Report, SessionRecord, report, report_between};
 
 const TOP: usize = 3;
 
@@ -61,7 +61,7 @@ pub struct TopGame {
     pub name: String,
     pub duration_ms: u64,
     pub sessions: usize,
-    /// Of the full total, rounded.
+    /// Of the full total: see `shares`.
     pub percent: u64,
 }
 
@@ -95,28 +95,27 @@ pub fn period_stats<Tz: TimeZone>(
     let days = days_of(period, today);
     let (from, to) = (*days.start(), *days.end());
     let report = report_between(sessions, timezone, days);
-    let percent = |ms: u64| (ms * 100 + report.total_ms / 2) / report.total_ms.max(1);
-
-    let mut ranking: Vec<_> = report.by_game.iter().collect();
-    ranking.sort_by_key(|(game, total)| (Reverse(total.duration_ms), **game));
+    let ranking = ranking(&report);
     let (first, rest) = ranking.split_at(ranking.len().min(TOP));
+    let rest_ms = rest.iter().map(|(_, total)| total.duration_ms).sum();
+    let mut parts: Vec<_> = first.iter().map(|(_, total)| total.duration_ms).collect();
+    parts.push(rest_ms);
+    let percents = shares(&parts);
     let top: Vec<_> = first
         .iter()
-        .map(|(game, total)| TopGame {
-            id: **game,
-            name: name(**game),
+        .zip(&percents)
+        .map(|((game, total), percent)| TopGame {
+            id: *game,
+            name: name(*game),
             duration_ms: total.duration_ms,
             sessions: total.sessions,
-            percent: percent(total.duration_ms),
+            percent: *percent,
         })
         .collect();
-    let others = (!rest.is_empty()).then(|| {
-        let duration_ms = rest.iter().map(|(_, total)| total.duration_ms).sum();
-        Others {
-            games: rest.len(),
-            duration_ms,
-            percent: percent(duration_ms),
-        }
+    let others = (!rest.is_empty()).then(|| Others {
+        games: rest.len(),
+        duration_ms: rest_ms,
+        percent: percents[first.len()],
     });
 
     let unit = match period {
@@ -140,6 +139,55 @@ pub fn period_stats<Tz: TimeZone>(
         others,
         unit,
         ever_played: report.total_ms > 0 || self::report(sessions, timezone).total_ms > 0,
+    }
+}
+
+/// The most played first. The older game wins a tie.
+pub(crate) fn ranking(report: &Report) -> Vec<(GameId, GameTotal)> {
+    let mut ranking: Vec<_> = report.by_game.iter().map(|(id, all)| (*id, *all)).collect();
+    ranking.sort_by_key(|(game, total)| (Reverse(total.duration_ms), *game));
+    ranking
+}
+
+/// What each part is of their sum, in whole percents that never contradict each
+/// other. Each one is rounded down, then the points left to reach 100 go to those
+/// that lost the most. Equal parts get the same share: when there is not a point
+/// for each of them, the rest is not given and the sum stays under 100. A part is
+/// only 100 when it is alone.
+pub(crate) fn shares(parts: &[u64]) -> Vec<u64> {
+    let total: u128 = parts.iter().map(|part| u128::from(*part)).sum();
+    if total == 0 {
+        return vec![0; parts.len()];
+    }
+    let hundredfold = |index: usize| u128::from(parts[index]) * 100;
+    let mut shares: Vec<_> = (0..parts.len())
+        .map(|index| (hundredfold(index) / total) as u64)
+        .collect();
+    let mut spare = 100 - shares.iter().sum::<u64>();
+    let mut order: Vec<_> = (0..parts.len()).collect();
+    order.sort_by_key(|index| (Reverse(hundredfold(*index) % total), Reverse(parts[*index])));
+    for equals in order.chunk_by(|one, other| parts[*one] == parts[*other]) {
+        if equals.len() as u64 > spare {
+            break;
+        }
+        spare -= equals.len() as u64;
+        for index in equals {
+            shares[*index] += 1;
+        }
+    }
+    if parts.iter().filter(|part| **part > 0).count() > 1 {
+        for share in &mut shares {
+            *share = (*share).min(99);
+        }
+    }
+    shares
+}
+
+/// The place of a day among the bars of its period.
+pub(crate) fn bar_of(day: NaiveDate, from: NaiveDate, unit: Unit) -> usize {
+    match unit {
+        Unit::Day => (day - from).num_days() as usize,
+        Unit::Month => day.month0() as usize,
     }
 }
 
@@ -183,15 +231,11 @@ fn bars(
         })
         .collect();
     for ((day, game), ms) in &report.by_day_game {
-        let index = match unit {
-            Unit::Day => (*day - *days.start()).num_days() as usize,
-            Unit::Month => day.month0() as usize,
-        };
         let part = top
             .iter()
             .position(|ranked| ranked.id == *game)
             .unwrap_or(top.len());
-        if let Some(bar) = bars.get_mut(index) {
+        if let Some(bar) = bars.get_mut(bar_of(*day, *days.start(), unit)) {
             bar.total_ms += ms;
             bar.parts[part] += ms;
         }
@@ -279,6 +323,31 @@ mod tests {
         assert_eq!((others.games, others.duration_ms), (2, 3 * HOUR));
         assert_eq!(others.percent, 20);
         assert_eq!(week.bars[5].parts, [5 * HOUR, 4 * HOUR, 3 * HOUR, 3 * HOUR]);
+    }
+
+    #[test]
+    fn shares_never_contradict_each_other() {
+        assert_eq!(shares(&[505, 495]), [51, 49]);
+        assert_eq!(shares(&[1, 1, 1]), [33, 33, 33]);
+        assert_eq!(shares(&[997, 3]), [99, 0]);
+        assert_eq!(shares(&[5, 0]), [100, 0]);
+        assert_eq!(shares(&[0, 0]), [0, 0]);
+        let mut seed = 7_u64;
+        for size in (1..=5).cycle().take(2_000) {
+            let parts: Vec<_> = (0..size)
+                .map(|_| {
+                    seed = seed * 16_807 % 2_147_483_647;
+                    seed % 1_000
+                })
+                .collect();
+            let shares = shares(&parts);
+            assert!(shares.iter().sum::<u64>() <= 100, "{parts:?}");
+            for (one, other) in (0..size).flat_map(|one| (0..size).map(move |other| (one, other))) {
+                if parts[one] >= parts[other] {
+                    assert!(shares[one] >= shares[other], "{parts:?} {shares:?}");
+                }
+            }
+        }
     }
 
     #[test]
