@@ -1,0 +1,226 @@
+/* One calm column: the subject on the left, its choices on the right. */
+
+.settings h1:focus,
+.settings h2:focus {
+  outline: none;
+}
+
+.settings > h1 {
+  position: relative;
+  margin-bottom: 20px;
+}
+
+.settings > .notice {
+  position: relative;
+  margin-top: 16px;
+}
+
+.settings section {
+  position: relative;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 680px);
+  gap: 0 32px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+
+.settings section > h2 {
+  padding-top: 12px;
+  font-size: 18px;
+  line-height: 24px;
+}
+
+.setting {
+  display: flex;
+  gap: 32px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+}
+
+.setting-words {
+  flex: 1;
+  min-width: 0;
+}
+
+.setting-title {
+  display: flex;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 700;
+}
+
+.setting-about {
+  color: var(--text-muted);
+  font-size: 14px;
+  text-wrap: pretty;
+}
+
+.setting-check {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-body);
+}
+
+.setting-text {
+  display: grid;
+  gap: 10px;
+  padding: 12px 0;
+}
+
+.setting > .button,
+.setting > .picker {
+  flex: none;
+}
+
+.setting .failure-text {
+  margin-top: 6px;
+}
+
+.saved {
+  color: var(--playing);
+  font-size: 14px;
+}
+
+.nickname .field {
+  flex: none;
+  width: 260px;
+}
+
+.settings .announce {
+  padding-top: 12px;
+}
+
+.settings .more {
+  min-height: 44px;
+}
+
+.tracking-now {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tracking-now[data-state="waiting"] svg {
+  color: var(--waiting);
+}
+
+.tracking-now[data-state="playing"] svg {
+  color: var(--playing);
+}
+
+.tracking-now[data-state="paused"] svg,
+.tracking-now[data-state="check"] svg {
+  color: var(--paused);
+}
+
+.tracking-now[data-state="error"] svg {
+  color: var(--error);
+}
+
+@container content (max-width: 860px) {
+  .settings section {
+    grid-template-columns: minmax(0, 680px);
+  }
+}
+
+@container content (max-width: 620px) {
+  .setting:not(:has(> .switch)) {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .setting:not(:has(> .switch)) .setting-words {
+    flex-basis: 100%;
+  }
+}
+
+/* On or off. The knob moves and the fill changes: never the colour alone. */
+
+.switch {
+  position: relative;
+  flex: none;
+  width: 46px;
+  height: 28px;
+  margin: 0;
+  border: 2px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--canvas);
+  appearance: none;
+  cursor: pointer;
+  transition:
+    background-color var(--quick),
+    border-color var(--quick);
+}
+
+.switch::before {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  content: "";
+  transition: translate var(--quick);
+}
+
+/* A 44 px target around it. */
+.switch::after {
+  position: absolute;
+  inset: -10px -4px;
+  content: "";
+}
+
+.switch:checked {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.switch:checked::before {
+  background: var(--on-primary);
+  translate: 18px;
+}
+
+.licences {
+  max-height: min(420px, 50vh);
+  padding: 4px 16px 16px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.licences h3 {
+  margin: 16px 0 8px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.licences pre {
+  margin: 0;
+  font: 13px/1.5 var(--ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (forced-colors: active) {
+  .switch {
+    border-color: ButtonText;
+  }
+
+  .switch::before {
+    background: ButtonText;
+    forced-color-adjust: none;
+  }
+
+  .switch:checked {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .switch:checked::before {
+    background: HighlightText;
+  }
+}

@@ -3,10 +3,21 @@
  *
  *  /preview.html?state=playing&theme=dark&screen=games&period=year&bar=off
  *  /preview.html?state=playing&screen=game&game=2&file=slow
+ *  /preview.html?state=startupRefused&screen=settings
  *  `game` is a place in the list of the state, `file` what choosing a file gives. */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import { setTheme, type Period, type Span, type Theme } from "../api";
+import {
+  setTheme,
+  type GamesChoice,
+  type Period,
+  type Span,
+  type StartupState,
+  type Step,
+  type Theme,
+} from "../api";
+import { lengthOf, LONGEST } from "../nickname";
+import { version } from "../../package.json";
 import { artOf, drawnAddress } from "./art";
 import { historyOf, idOf, isLive, statsOf } from "./history";
 import { DRAWN, STATES } from "./states";
@@ -66,6 +77,29 @@ window.matchMedia = (query) =>
     ? (theme as unknown as MediaQueryList)
     : realMatchMedia(query);
 
+let coverDownload = true;
+let startup: StartupState = state.startup ?? "off";
+const openWithWindows = (on: boolean) => {
+  if (state.startupRefused) throw state.startupRefused;
+  if (startup === "blocked" && on) {
+    throw "Windows empêche Playprint de s'ouvrir au démarrage. Pour l'autoriser : Paramètres de Windows, Applications, Démarrage.";
+  }
+  if (startup !== "blocked") startup = on ? "on" : "off";
+};
+const keep = (choice: GamesChoice) => {
+  coverDownload = choice.pictures;
+  overview = {
+    ...overview,
+    games: overview.games.map((game) => ({
+      ...game,
+      ignored: choice.leftOut.includes(game.id) || (game.ignored && !choice.kept.includes(game.id)),
+    })),
+  };
+};
+const start = () => {
+  overview = { ...overview, active: true, status: { kind: "waiting", suspended: null } };
+};
+
 let maximized = false;
 const changed = () => void emit("overview-changed");
 
@@ -111,6 +145,52 @@ mockIPC(
         changed();
         return;
       }
+      case "settings":
+        return { theme: wanted, coverDownload, version };
+      case "startup":
+        return startup;
+      case "set_startup":
+        await wait(150);
+        openWithWindows(sent["on"] === true);
+        return;
+      case "set_cover_download":
+        coverDownload = sent["allowed"] === true;
+        return;
+      case "delete_covers":
+        await wait(400);
+        own.clear();
+        void emit("covers-changed");
+        return;
+      case "set_nickname": {
+        const name = String(sent["name"]).trim();
+        if (state.nicknameRefused) throw state.nicknameRefused;
+        if (lengthOf(name) > LONGEST) throw `${LONGEST} caractères au maximum.`;
+        overview = { ...overview, nickname: name || null };
+        changed();
+        return;
+      }
+      case "activate":
+        start();
+        changed();
+        return;
+      case "first_launch_step":
+        overview = { ...overview, firstLaunch: sent["step"] as Step };
+        changed();
+        return;
+      case "first_launch_games":
+        keep(sent["choice"] as GamesChoice);
+        overview = { ...overview, firstLaunch: "background" };
+        changed();
+        return;
+      case "finish_first_launch":
+        if (typeof sent["openWithWindows"] === "boolean" && sent["openWithWindows"] !== (startup === "on")) {
+          openWithWindows(sent["openWithWindows"]);
+        }
+        if (sent["choice"]) keep(sent["choice"] as GamesChoice);
+        if (sent["activate"] === true) start();
+        overview = { ...overview, firstLaunch: null };
+        changed();
+        return;
       case "set_ignored":
         change(sent["game"], { ignored: sent["ignored"] === true });
         return;
@@ -237,7 +317,8 @@ function press(selector: string) {
   else requestAnimationFrame(() => press(selector));
 }
 const screen = chosen("screen", "overview");
-if (screen !== "overview") press("#nav-games");
+if (screen === "settings") press("#nav-settings");
+else if (screen !== "overview") press("#nav-games");
 if (screen === "game") {
   const place = address.get("game");
   const game =
@@ -265,7 +346,7 @@ function addSelector() {
   };
   add("state", Object.entries(STATES).map(([key, { name }]) => [key, name]), "playing");
   add("theme", [["system", "Système"], ["light", "Clair"], ["dark", "Sombre"]], "system");
-  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"]], "overview");
+  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"], ["settings", "Réglages"]], "overview");
   add(
     "file",
     [

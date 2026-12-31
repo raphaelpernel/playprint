@@ -66,11 +66,23 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (game_id, path_key)
     ) STRICT;
 ",
+    "
+    ALTER TABLE games ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1));
+",
 ];
+
+/// Only in a database that did not exist: an earlier one has neither row, which
+/// is how someone who already plays is never asked anything.
+const NEW_PLAYER: &str = "
+    INSERT INTO preferences (key, value) VALUES ('first_launch', 'welcome'), ('tracking', '0');
+";
 
 const PAUSED: &str = "paused";
 const THEME: &str = "theme";
 const COVER_DOWNLOAD: &str = "cover_download";
+const FIRST_LAUNCH: &str = "first_launch";
+const TRACKING: &str = "tracking";
+const NICKNAME: &str = "nickname";
 
 /// Short, so that a locked database cannot delay the observations.
 const WRITE_PATIENCE: Duration = Duration::from_millis(250);
@@ -93,6 +105,35 @@ impl Theme {
             Self::Dark => "dark",
         }
     }
+}
+
+/// Where a new player is in the first launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Step {
+    Welcome,
+    Games,
+    Background,
+}
+
+impl Step {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Welcome => "welcome",
+            Self::Games => "games",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// What the player decided on the games step, about the games it showed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamesChoice {
+    pub kept: Vec<GameId>,
+    pub left_out: Vec<GameId>,
+    /// Whether missing pictures may be asked of Steam.
+    pub pictures: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -132,6 +173,8 @@ pub struct Game {
     /// File the player chose. Empty for a detected game without an answer.
     pub path: String,
     pub ignored: bool,
+    /// Kept in the list of the first launch.
+    pub confirmed: bool,
     /// The store title behind this game, installed or not.
     pub title: Option<TitleRecord>,
 }
@@ -194,7 +237,23 @@ impl Store {
             back_up(&connection, path, version)
                 .map_err(|error| StoreError::Backup(error.to_string()))?;
         }
-        for (index, migration) in MIGRATIONS.iter().enumerate().skip(version) {
+        if version == 0 {
+            // All at once: stopped halfway, a new database would look like the
+            // one of someone who already agreed to the tracking.
+            let transaction = connection.transaction()?;
+            for migration in MIGRATIONS {
+                transaction.execute_batch(migration)?;
+            }
+            transaction.execute_batch(NEW_PLAYER)?;
+            transaction.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
+            transaction.commit()?;
+        }
+        let first = if version == 0 {
+            MIGRATIONS.len()
+        } else {
+            version
+        };
+        for (index, migration) in MIGRATIONS.iter().enumerate().skip(first) {
             let transaction = connection.transaction()?;
             transaction.execute_batch(migration)?;
             transaction.pragma_update(None, "user_version", index as i64 + 1)?;
@@ -398,6 +457,64 @@ impl Store {
         self.set_preference(PAUSED, if paused { "1" } else { "0" })
     }
 
+    /// Whether the player agreed to the tracking. A database from before this
+    /// question says nothing, and was already tracking.
+    pub fn is_active(&self) -> Result<bool, StoreError> {
+        Ok(self.preference(TRACKING)?.is_none_or(|saved| saved == "1"))
+    }
+
+    pub fn activate(&mut self) -> Result<(), StoreError> {
+        self.set_preference(TRACKING, "1")
+    }
+
+    /// `None` once it is over, and for everyone who played before it existed.
+    pub fn first_launch(&self) -> Result<Option<Step>, StoreError> {
+        let saved = self.preference(FIRST_LAUNCH)?;
+        Ok([Step::Welcome, Step::Games, Step::Background]
+            .into_iter()
+            .find(|step| saved.as_deref() == Some(step.key())))
+    }
+
+    pub fn set_step(&mut self, step: Step) -> Result<(), StoreError> {
+        self.set_preference(FIRST_LAUNCH, step.key())
+    }
+
+    /// Records the games step and goes on to the next one, or does nothing.
+    pub fn keep_games(&mut self, choice: &GamesChoice) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        apply_choice(&transaction, choice)?;
+        save_preference(&transaction, FIRST_LAUNCH, Step::Background.key())?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Ends the first launch, or does nothing.
+    pub fn finish_first_launch(
+        &mut self,
+        activate: bool,
+        choice: Option<&GamesChoice>,
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        if let Some(choice) = choice {
+            apply_choice(&transaction, choice)?;
+        }
+        if activate {
+            save_preference(&transaction, TRACKING, "1")?;
+        }
+        save_preference(&transaction, FIRST_LAUNCH, "done")?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn nickname(&self) -> Result<Option<String>, StoreError> {
+        let saved = self.preference(NICKNAME)?;
+        Ok(saved.filter(|name| !name.is_empty()))
+    }
+
+    pub fn set_nickname(&mut self, name: Option<&str>) -> Result<(), StoreError> {
+        self.set_preference(NICKNAME, name.unwrap_or_default())
+    }
+
     pub fn theme(&self) -> Result<Theme, StoreError> {
         let saved = self.preference(THEME)?;
         let known = [Theme::Light, Theme::Dark]
@@ -422,12 +539,7 @@ impl Store {
     }
 
     fn set_preference(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
-        self.connection.execute(
-            "INSERT INTO preferences (key, value) VALUES (?1, ?2)
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            [key, value],
-        )?;
-        Ok(())
+        Ok(save_preference(&self.connection, key, value)?)
     }
 
     /// The first trace of Playprint on this PC: a game it knew, or a session.
@@ -444,7 +556,7 @@ impl Store {
 
     pub fn games(&self) -> Result<Vec<Game>, StoreError> {
         let mut statement = self.connection.prepare_cached(
-            "SELECT id, name, path, ignored, source, source_id, folder, file, installed
+            "SELECT id, name, path, ignored, source, source_id, folder, file, installed, confirmed
              FROM games LEFT JOIN titles ON game_id = id
              ORDER BY name COLLATE NOCASE, id",
         )?;
@@ -465,6 +577,7 @@ impl Store {
                 name: row.get(1)?,
                 path: row.get(2)?,
                 ignored: row.get(3)?,
+                confirmed: row.get(9)?,
                 title,
             })
         })?;
@@ -582,6 +695,30 @@ fn back_up(connection: &Connection, path: &Path, version: usize) -> Result<(), S
         .sync_all()?;
     std::fs::rename(&partial, &copy)?;
     Ok(())
+}
+
+fn save_preference(connection: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    connection.execute(
+        "INSERT INTO preferences (key, value) VALUES (?1, ?2)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
+/// A game found while the list was on the screen is in neither part of the
+/// choice, and stays as it is.
+fn apply_choice(transaction: &Transaction, choice: &GamesChoice) -> rusqlite::Result<()> {
+    for (games, ignored) in [(&choice.kept, false), (&choice.left_out, true)] {
+        for game in games {
+            transaction.execute(
+                "UPDATE games SET ignored = ?1, confirmed = ?2 WHERE id = ?3",
+                params![ignored, !ignored, game],
+            )?;
+        }
+    }
+    let pictures = if choice.pictures { "1" } else { "0" };
+    save_preference(transaction, COVER_DOWNLOAD, pictures)
 }
 
 fn insert_game(
@@ -859,6 +996,25 @@ mod tests {
         assert_eq!(sessions[0].duration_ms(), 60_000);
         assert_eq!(store.games().unwrap()[0].name, "A");
         assert_eq!(version(&store.connection).unwrap(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn a_new_database_is_whole_or_does_not_exist() {
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("playprint.db");
+        // Refuses the fourth step of the creation, after the tables.
+        let obstacle = Connection::open(&path).unwrap();
+        obstacle
+            .execute_batch("CREATE TABLE title_files (game_id INTEGER)")
+            .unwrap();
+        assert!(Store::open(&path).is_err());
+        assert_eq!(version(&obstacle).unwrap(), 0);
+        let games = obstacle.prepare("SELECT * FROM games").map(|_| ());
+        assert!(games.is_err(), "no table is left behind");
+        obstacle.execute_batch("DROP TABLE title_files").unwrap();
+        let store = Store::open(&path).unwrap();
+        assert!(!store.is_active().unwrap());
+        assert_eq!(store.first_launch().unwrap(), Some(Step::Welcome));
     }
 
     #[test]

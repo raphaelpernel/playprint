@@ -2,11 +2,12 @@ import type { ReactNode } from "react";
 import { Icon } from "../icons";
 import { Logo } from "./Logo";
 
-export type Screen = "overview" | "games";
+export type Screen = "overview" | "games" | "settings";
 
 const ENTRIES = [
   { screen: "overview", name: "Aperçu", icon: "grid", selected: "gridFilled" },
   { screen: "games", name: "Jeux", icon: "gamepad", selected: "gamepadFilled" },
+  { screen: "settings", name: "Réglages", icon: "settings", selected: "settingsFilled" },
 ] as const;
 
 export function Sidebar(props: {

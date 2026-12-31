@@ -16,6 +16,8 @@ import { useTask } from "../ui/useTask";
 /** Asks which file of a detected game is the game. */
 export function ChooseFile(props: {
   game: Game;
+  /** Whether anything is counted yet. */
+  active: boolean;
   onClose: () => void;
   /** What to announce. */
   onDone: (message: string) => void;
@@ -46,7 +48,11 @@ export function ChooseFile(props: {
   }, [game.id]);
 
   const done = () => {
-    onDone(`${game.name} est suivi à partir de maintenant.`);
+    onDone(
+      props.active
+        ? `${game.name} est suivi à partir de maintenant.`
+        : `${game.name} sera compté une fois le suivi activé.`,
+    );
     onClose();
   };
   const confirm = () =>

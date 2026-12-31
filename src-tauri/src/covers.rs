@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -56,8 +57,13 @@ struct Picture {
 
 pub struct Gallery {
     engine: Arc<Covers>,
-    cancel: Cancel,
+    /// Stops the requests allowed so far. A new one follows each halt.
+    cancel: Mutex<Cancel>,
+    quitting: AtomicBool,
     wake: SyncSender<()>,
+    /// Held while a cover is looked for and shown, so that a deletion comes
+    /// before or after it, never in the middle.
+    looking: Mutex<()>,
     rows: Mutex<HashMap<GameId, Row>>,
     /// What was already looked for, with the answer to try again later or not.
     asked: Mutex<HashMap<GameId, (Question, bool)>>,
@@ -85,13 +91,7 @@ pub fn prepare(app: &AppHandle, folder: PathBuf) {
         None => Covers::new(folder, Caches::of_this_pc(), Box::new(WinHttp)),
     };
     let (wake, wakes) = mpsc::sync_channel(1);
-    app.manage(Gallery {
-        engine: Arc::new(engine),
-        cancel: Cancel::default(),
-        wake,
-        rows: Mutex::default(),
-        asked: Mutex::default(),
-    });
+    app.manage(Gallery::new(engine, wake));
     let app = app.clone();
     thread::spawn(move || work(&app, &wakes));
 }
@@ -104,10 +104,21 @@ pub fn wake(app: &AppHandle) {
     }
 }
 
+/// A permission changed: the requests it allowed stop now, those that wait
+/// included, and what is still allowed starts again. Call it once the change is
+/// recorded.
+pub fn permission_changed(app: &AppHandle) {
+    if let Some(gallery) = app.try_state::<Gallery>() {
+        gallery.halt();
+    }
+    wake(app);
+}
+
 /// Files are only ever complete, so nobody waits for the thread.
 pub fn stop(app: &AppHandle) {
     if let Some(gallery) = app.try_state::<Gallery>() {
-        gallery.cancel.cancel();
+        gallery.quitting.store(true, Ordering::Release);
+        gallery.halt();
     }
 }
 
@@ -124,26 +135,14 @@ fn work(app: &AppHandle, wakes: &Receiver<()>) {
         window::tell_covers(app);
     }
     loop {
-        let mut list = questions(app).unwrap_or_default();
-        while window::is_seen(app)
-            && let Some(question) = gallery.next(&list)
-        {
-            let art = gallery.fetch(&question);
-            if gallery.cancel.is_cancelled() {
-                return;
-            }
-            let later = matches!(
-                art.missing,
-                Some(Missing::Unreachable | Missing::NotSaved | Missing::Cancelled)
-            );
-            let changed = gallery.show(question.game.id, &art);
-            gallery.asked().insert(question.game.id, (question, later));
-            if changed {
-                window::tell_covers(app);
-            }
-            if wakes.try_recv().is_ok() {
-                list = questions(app).unwrap_or(list);
-            }
+        gallery.look(
+            || window::is_seen(app),
+            || questions(app),
+            || wakes.try_recv().is_ok(),
+            || window::tell_covers(app),
+        );
+        if gallery.quitting.load(Ordering::Acquire) {
+            return;
         }
         let retry = gallery.asked().values().any(|(_, later)| *later);
         let woken = if retry && window::is_seen(app) {
@@ -170,6 +169,84 @@ fn questions(app: &AppHandle) -> Option<Vec<Question>> {
 }
 
 impl Gallery {
+    fn new(engine: Covers, wake: SyncSender<()>) -> Self {
+        Self {
+            engine: Arc::new(engine),
+            cancel: Mutex::default(),
+            quitting: AtomicBool::new(false),
+            wake,
+            looking: Mutex::new(()),
+            rows: Mutex::default(),
+            asked: Mutex::default(),
+        }
+    }
+
+    fn halt(&self) {
+        std::mem::take(&mut *self.cancel()).cancel();
+    }
+
+    /// Answers every question in turn. The way to stop is taken before the
+    /// permissions are read: a no recorded after that stops this turn, and one
+    /// recorded before is read. No request can leave between the two.
+    fn look(
+        &self,
+        seen: impl Fn() -> bool,
+        questions: impl Fn() -> Option<Vec<Question>>,
+        changed: impl Fn() -> bool,
+        tell: impl Fn(),
+    ) {
+        let read = || {
+            let cancel = self.cancel().clone();
+            // Without an answer nothing is known to be allowed.
+            (cancel, questions().unwrap_or_default())
+        };
+        let (mut cancel, mut list) = read();
+        while seen()
+            && let Some(question) = self.next(&list)
+        {
+            let new = {
+                let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+                let art = self.fetch(&question, &cancel);
+                let later = matches!(
+                    art.missing,
+                    Some(Missing::Unreachable | Missing::NotSaved | Missing::Cancelled)
+                );
+                let id = question.game.id;
+                self.asked().insert(id, (question, later));
+                self.show(id, &art)
+            };
+            if self.quitting.load(Ordering::Acquire) {
+                return;
+            }
+            if new {
+                tell();
+            }
+            if changed() || cancel.is_cancelled() {
+                if cancel.is_cancelled() {
+                    // What was stopped is asked again, if it is still allowed.
+                    self.asked().retain(|_, (_, later)| !*later);
+                }
+                (cancel, list) = read();
+            }
+        }
+    }
+
+    /// Deletes every picture, the player's own included. The rows then say what
+    /// is really left, even if some file could not be deleted.
+    pub fn delete_all(&self) -> Result<(), String> {
+        self.halt();
+        let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        let deleted = self.engine.delete_all();
+        self.asked().clear();
+        let games: Vec<GameId> = self.known().keys().copied().collect();
+        for game in games {
+            self.show(game, &self.engine.kept(game));
+        }
+        deleted.map_err(|_| {
+            "Certaines images n'ont pas pu être supprimées. Réessaie dans un instant.".into()
+        })
+    }
+
     pub fn rows(&self) -> Vec<Row> {
         self.known().values().cloned().collect()
     }
@@ -209,7 +286,7 @@ impl Gallery {
         questions.iter().find(is_new).cloned()
     }
 
-    fn fetch(&self, question: &Question) -> Art {
+    fn fetch(&self, question: &Question, cancel: &Cancel) -> Art {
         let CoverGame {
             id,
             name,
@@ -225,7 +302,7 @@ impl Gallery {
                 confirmed: *confirmed,
             },
         };
-        self.engine.fetch(&game, now_utc_ms(), &self.cancel)
+        self.engine.fetch(&game, now_utc_ms(), cancel)
     }
 
     /// Whether the page has something new to read.
@@ -243,6 +320,10 @@ impl Gallery {
             return known.remove(&game).is_some();
         }
         known.insert(game, row.clone()) != Some(row)
+    }
+
+    fn cancel(&self) -> MutexGuard<'_, Cancel> {
+        self.cancel.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn known(&self) -> MutexGuard<'_, HashMap<GameId, Row>> {
@@ -323,17 +404,13 @@ mod tests {
     use super::*;
 
     fn gallery(folder: &Path) -> Gallery {
-        Gallery {
-            engine: Arc::new(Covers::new(
-                folder.join("covers"),
-                Caches::under(folder),
-                Box::new(NoNetwork),
-            )),
-            cancel: Cancel::default(),
-            wake: mpsc::sync_channel(1).0,
-            rows: Mutex::default(),
-            asked: Mutex::default(),
-        }
+        with_network(folder, NoNetwork)
+    }
+
+    fn with_network(folder: &Path, network: impl Transport + 'static) -> Gallery {
+        let folders = (folder.join("covers"), Caches::under(folder));
+        let engine = Covers::new(folders.0, folders.1, Box::new(network));
+        Gallery::new(engine, mpsc::sync_channel(1).0)
     }
 
     fn question(id: GameId, name: &str, confirmed: bool) -> Question {
@@ -419,5 +496,105 @@ mod tests {
             .insert(7, (question(7, "Sept", true), false));
         gallery.remove(7).unwrap();
         assert!(gallery.rows().is_empty() && gallery.asked().is_empty());
+    }
+
+    /// A server that keeps the first request waiting until it is stopped, then
+    /// answers the others with a picture.
+    struct Slow {
+        asked: Arc<Mutex<Vec<String>>>,
+        waiting: SyncSender<()>,
+    }
+
+    impl Transport for Slow {
+        fn get(&self, url: &str, _: usize, cancel: &Cancel) -> Result<Reply, Failed> {
+            let first = {
+                let mut asked = self.asked.lock().unwrap();
+                asked.push(url.to_owned());
+                asked.len() == 1
+            };
+            if first {
+                self.waiting.send(()).unwrap();
+                let limit = std::time::Instant::now() + Duration::from_secs(10);
+                while !cancel.is_cancelled() {
+                    assert!(std::time::Instant::now() < limit, "never stopped");
+                    thread::sleep(Duration::from_millis(2));
+                }
+                return Err(Failed);
+            }
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(60, 90, image::Rgb([9, 9, 9]))
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            Ok(Reply::Body(png.into_inner()))
+        }
+    }
+
+    #[test]
+    fn turning_the_download_off_stops_every_request_at_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (waiting, started) = mpsc::sync_channel(1);
+        let network = Slow {
+            asked: asked.clone(),
+            waiting,
+        };
+        let gallery = with_network(folder.path(), network);
+        let allowed = AtomicBool::new(true);
+        let questions = || {
+            let download = allowed.load(Ordering::SeqCst);
+            let games = (1..=5).map(|id| Question {
+                download,
+                ..question(id, "Jeu", true)
+            });
+            Some(games.collect())
+        };
+        let look = || gallery.look(|| true, questions, || false, || ());
+        thread::scope(|scope| {
+            let worker = scope.spawn(look);
+            started.recv().unwrap();
+            // The player says no: recorded first, then told.
+            allowed.store(false, Ordering::SeqCst);
+            gallery.halt();
+            worker.join().unwrap();
+        });
+        assert_eq!(asked.lock().unwrap().len(), 1, "no other request left");
+        assert!(gallery.rows().is_empty());
+
+        // Yes again: asked now, without the wait that follows a failure.
+        allowed.store(true, Ordering::SeqCst);
+        gallery.halt();
+        look();
+        assert_eq!(gallery.rows().len(), 5);
+        let after = asked.lock().unwrap().len();
+
+        // No again: what is kept stays shown, and nothing is asked.
+        allowed.store(false, Ordering::SeqCst);
+        gallery.halt();
+        look();
+        assert_eq!(
+            (gallery.rows().len(), asked.lock().unwrap().len()),
+            (5, after)
+        );
+    }
+
+    #[test]
+    fn deleting_the_pictures_leaves_neither_files_nor_rows() {
+        let folder = tempfile::tempdir().unwrap();
+        let gallery = gallery(folder.path());
+        let original = folder.path().join("mine.png");
+        image::RgbImage::from_pixel(30, 40, image::Rgb([1, 2, 3]))
+            .save(&original)
+            .unwrap();
+        for game in [7, 8] {
+            gallery.set(&Checks::default(), game, &original).unwrap();
+        }
+        gallery
+            .asked()
+            .insert(7, (question(7, "Sept", true), false));
+        gallery.delete_all().unwrap();
+        assert!(gallery.rows().is_empty() && gallery.asked().is_empty());
+        assert_eq!(gallery.engine.bytes(7, false), None);
+        assert_eq!(folder.path().join("covers").read_dir().unwrap().count(), 0);
+        assert!(original.exists(), "the player's file is not Playprint's");
     }
 }

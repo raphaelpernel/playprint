@@ -10,14 +10,16 @@ use playprint_core::open_windows::{self, OpenWindows};
 use playprint_core::rules::{Decision, decide};
 use playprint_core::sources::folder;
 use playprint_core::stats::{Period, PeriodStats};
-use playprint_core::store::Theme;
+use playprint_core::store::{GamesChoice, Step, Theme};
 use playprint_core::tracker::Overview;
+use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::clipboard;
 use crate::covers::{self, Gallery, Row};
 use crate::detection;
+use crate::startup::{self, Startup};
 use crate::tracking::{self, Tracking};
 use crate::window;
 
@@ -225,12 +227,131 @@ pub fn remove_cover(
     Ok(())
 }
 
-/// For the settings screen, which comes later.
+/// The choices of the settings screen that the overview does not carry.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    theme: Theme,
+    cover_download: bool,
+    version: String,
+}
+
 #[tauri::command(async)]
-pub fn cover_download(tracking: State<'_, Tracking>) -> Result<bool, String> {
+pub fn settings(app: AppHandle, tracking: State<'_, Tracking>) -> Result<Settings, String> {
+    tracking.with(|tracker| {
+        let read = || {
+            Ok(Settings {
+                theme: tracker.theme()?,
+                cover_download: tracker.cover_download()?,
+                version: app.package_info().version.to_string(),
+            })
+        };
+        read().map_err(|error: playprint_core::store::StoreError| error.to_string())
+    })?
+}
+
+#[tauri::command(async)]
+pub fn startup(startup: State<'_, Startup>) -> Result<startup::State, String> {
+    startup.state()
+}
+
+#[tauri::command(async)]
+pub fn set_startup(startup: State<'_, Startup>, on: bool) -> Result<(), String> {
+    startup.set(on)
+}
+
+#[tauri::command(async)]
+pub fn set_nickname(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    name: String,
+) -> Result<(), String> {
     tracking
-        .with(|tracker| tracker.cover_download())?
-        .map_err(|error| error.to_string())
+        .with(|tracker| tracker.set_nickname(&name))?
+        .map_err(|error| error.to_string())?;
+    tracking::refresh(&app);
+    Ok(())
+}
+
+/// The player agrees to the tracking, after having explored without it.
+#[tauri::command(async)]
+pub fn activate(app: AppHandle, tracking: State<'_, Tracking>) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.activate())?
+        .map_err(|error| error.to_string())?;
+    tracking::refresh(&app);
+    Ok(())
+}
+
+/// Goes to a step without recording anything else.
+#[tauri::command(async)]
+pub fn first_launch_step(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    step: Step,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.set_step(step))?
+        .map_err(|error| error.to_string())?;
+    after_first_launch_step(&app);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn first_launch_games(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    choice: GamesChoice,
+) -> Result<(), String> {
+    tracking
+        .with(|tracker| tracker.keep_games(&choice))?
+        .map_err(|error| error.to_string())?;
+    after_first_launch_step(&app);
+    Ok(())
+}
+
+/// Windows is asked first: if it refuses, nothing is recorded and the player
+/// is still on the last step.
+#[tauri::command(async)]
+pub fn finish_first_launch(
+    app: AppHandle,
+    tracking: State<'_, Tracking>,
+    startup: State<'_, Startup>,
+    activate: bool,
+    open_with_windows: Option<bool>,
+    choice: Option<GamesChoice>,
+) -> Result<(), String> {
+    let record = || {
+        tracking
+            .with(|tracker| tracker.finish_first_launch(activate, choice.as_ref()))?
+            .map_err(|error| error.to_string())
+    };
+    match open_with_windows {
+        Some(on) => startup.set_with(on, record)?,
+        None => record()?,
+    }
+    after_first_launch_step(&app);
+    Ok(())
+}
+
+fn after_first_launch_step(app: &AppHandle) {
+    tracking::refresh(app);
+    covers::permission_changed(app);
+    // The stores are not read while the player is on the first page.
+    let first = app
+        .state::<Tracking>()
+        .with(|tracker| tracker.first_launch());
+    if first != Ok(Some(Step::Welcome)) {
+        detection::start_once(app);
+    }
+}
+
+#[tauri::command(async)]
+pub fn delete_covers(app: AppHandle, gallery: State<'_, Gallery>) -> Result<(), String> {
+    let deleted = gallery.delete_all();
+    window::tell_covers(&app);
+    covers::wake(&app);
+    deleted
 }
 
 #[tauri::command(async)]
@@ -242,7 +363,7 @@ pub fn set_cover_download(
     tracking
         .with(|tracker| tracker.set_cover_download(allowed))?
         .map_err(|error| error.to_string())?;
-    covers::wake(&app);
+    covers::permission_changed(&app);
     Ok(())
 }
 

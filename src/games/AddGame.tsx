@@ -17,6 +17,8 @@ import { useTask } from "../ui/useTask";
 /** Which program, then which name, then "Ajouter". */
 export function AddGame(props: {
   games: Game[];
+  /** Whether anything is counted yet. */
+  active: boolean;
   onClose: () => void;
   /** What to announce. */
   onDone: (message: string) => void;
@@ -75,7 +77,7 @@ export function AddGame(props: {
         props.onDone(
           detected
             ? `${name.trim()} était déjà détecté : ce fichier est maintenant le sien.`
-            : `${name.trim()} est ajouté. Son temps se compte dès que tu y joues.`,
+            : `${name.trim()} est ajouté. Son temps se compte dès que tu y joues${props.active ? "" : ", une fois le suivi activé"}.`,
         );
         props.onClose();
       },

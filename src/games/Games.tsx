@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useRef, useState } from "react";
 import { setIgnored, type Game, type Overview } from "../api";
+import { ActivateButton } from "../ActivateButton";
 import { count, hourText } from "../format";
 import { question, type Origin } from "../gameText";
 import { Icon } from "../icons";
@@ -102,6 +103,7 @@ export function Games(props: {
       {props.adding && readable && (
         <AddGame
           games={overview.games}
+          active={overview.active}
           onClose={() => props.onAdding(false)}
           onDone={setDone}
         />
@@ -154,7 +156,7 @@ function Content(props: {
       await setIgnored(game.id, !game.ignored);
       onDone(
         game.ignored
-          ? `${game.name} est de nouveau suivi.`
+          ? `${game.name} ${overview.active ? "est de nouveau suivi" : "n’est plus ignoré"}.`
           : `${game.name} est ignoré. Ses heures sont conservées.`,
       );
     } catch (reason) {
@@ -167,6 +169,12 @@ function Content(props: {
 
   return (
     <>
+      {status.kind === "inactive" && (
+        <Notice icon="radarOff" action={<ActivateButton />}>
+          <strong>Le suivi n’est pas activé.</strong> Tu peux préparer ta liste. Rien n’est
+          compté pour l’instant.
+        </Notice>
+      )}
       {status.kind === "error" && (
         <Notice tone="error">
           <strong>Le suivi a un problème.</strong> {status.message}
@@ -377,6 +385,7 @@ function Content(props: {
       {asked && (
         <ChooseFile
           game={asked}
+          active={overview.active}
           onClose={() => {
             moving.current = true;
             setAsking(undefined);

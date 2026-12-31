@@ -31,10 +31,11 @@ struct Shown {
 }
 
 /// Creates the window hidden, so that it is only ever seen with its theme and
-/// entirely on the screen.
-pub fn prepare(app: &AppHandle) -> tauri::Result<()> {
+/// entirely on the screen. `stays_hidden` when Windows started Playprint: the
+/// window then waits for the player, and takes the focus from nobody.
+pub fn prepare(app: &AppHandle, stays_hidden: bool) -> tauri::Result<()> {
     app.manage(Shown {
-        open: AtomicBool::new(true),
+        open: AtomicBool::new(!stays_hidden),
         minimized: AtomicBool::new(false),
     });
     let Some(config) = app.config().app.windows.first() else {
@@ -44,6 +45,7 @@ pub fn prepare(app: &AppHandle) -> tauri::Result<()> {
     let theme = app.state::<Tracking>().with(|tracker| tracker.theme());
     let window = WebviewWindowBuilder::from_config(app, config)?
         .title(product_name(app))
+        .focused(!stays_hidden)
         .theme(forced(theme.ok().and_then(Result::ok).unwrap_or_default()))
         .build()?;
     window.set_background_color(Some(background(window.theme()?)))?;
@@ -65,6 +67,9 @@ pub fn prepare(app: &AppHandle) -> tauri::Result<()> {
         }
         // The button of the page still works, only without the snap layouts.
         Err(error) => eprintln!("No snap layouts ({:#010x})", error.code().0),
+    }
+    if stays_hidden {
+        return Ok(());
     }
     window.show()
 }

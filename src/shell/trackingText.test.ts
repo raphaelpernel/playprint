@@ -3,6 +3,7 @@ import type { Status } from "../api";
 import { cardText } from "./trackingText";
 
 const every: [Status, string, string, string][] = [
+  [{ kind: "inactive" }, "inactive", "Non activé", "Le suivi n’a pas commencé"],
   [{ kind: "waiting", suspended: null }, "waiting", "En attente", "Aucun jeu actif"],
   [{ kind: "waiting", suspended: "Comète Zéro" }, "waiting", "En attente", "Comète Zéro"],
   [{ kind: "inGame", game: "Comète Zéro" }, "playing", "En jeu", "Comète Zéro"],

@@ -1,4 +1,5 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { ActivateButton } from "../ActivateButton";
 import { readStats, type Overview as Data, type Period, type Stats } from "../api";
 import {
   count,
@@ -9,6 +10,7 @@ import {
   shortDuration,
 } from "../format";
 import { Icon } from "../icons";
+import { statusDetail } from "../status";
 import { Chart } from "./Chart";
 import { PeriodPicker } from "./PeriodPicker";
 import { Ranking } from "./Ranking";
@@ -177,6 +179,22 @@ function Total({ ms }: { ms: number }) {
 
 function FirstVisit({ overview, onAddGame, onGames }: Props & { overview: Data }) {
   const known = overview.games.filter((game) => !game.ignored).length;
+  if (overview.status.kind === "inactive") {
+    return (
+      <Hero>
+        <div className="message">
+          <h2>Le suivi n’est pas activé</h2>
+          <p>{statusDetail(overview.status)}</p>
+          <ActivateButton />
+          <p>
+            <button type="button" className="link" onClick={onGames}>
+              {known > 0 ? "Voir les jeux trouvés" : "Voir l’écran Jeux"}
+            </button>
+          </p>
+        </div>
+      </Hero>
+    );
+  }
   return (
     <Hero>
       <div className="message">

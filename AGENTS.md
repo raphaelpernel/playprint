@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 part C (shell, light and dark themes, overview, games, page of a game, covers). First launch and settings come next.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 part D (shell, light and dark themes, first launch, overview, games, page of a game, covers, settings). Rewind, sharing, backup and data erasure come in lot 4.
 
 ## Stack
 
@@ -10,7 +10,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 - Main folders:
   - `crates/playprint-core`: tracking engine, store, totals, Windows observation and game covers (`covers/`). No window, no Tauri.
   - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
-  - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `games`, `game` (page of one), `ui` (dialog, menu, select), `styles`, and `preview` (invented data, never built).
+  - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `games`, `game` (page of one), `first` (first launch), `settings`, `ui` (dialog, menu, select, switch), `styles`, and `preview` (invented data, never built).
   - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
   - `scripts`: real Windows validations.
 
@@ -34,7 +34,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 ## How to see the result
 
-- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. The page of a game is `screen=game&game=2` (its place in the list of the state), and `file=slow`, `unreachable`, `missing` or `used` is what choosing a file gives. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
+- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. The page of a game is `screen=game&game=2` (its place in the list of the state), and `file=slow`, `unreachable`, `missing` or `used` is what choosing a file gives. `screen=settings` is Réglages. The steps of the first launch are states (`welcome`, `welcomeGames`, `welcomeBackground`), as is `inactive`. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
 - The real window is only needed for what a browser cannot show (snap layouts, edges, notification icon, first paint): `docs/lot-3a-verification.md`.
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
 - Validation on real Windows (takes the foreground, mouse and clipboard for about a minute): `npm run app:build:test`, `cargo build --release -p playprint-test-window`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate-windows.ps1`. Screenshots go to `.validation/`. Never start one of these scripts while the owner is playing, even after minutes without input: check that no game is running first.
@@ -62,9 +62,11 @@ Install the tools listed in `README.md`, then `npm ci`.
 ### Privacy and safety
 
 - Local data only: no account, server, telemetry or remote collection. The app works offline once installed.
-- The only network requests allowed fetch a cover from Steam (`covers/online.rs`), and only when downloading is allowed (a preference, on by default) and the player has confirmed that game: file chosen by hand, or a session that counts. A detected game is not confirmed. The engine itself defaults both to no (`Consent`): the shell gives them. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
+- The only network requests allowed fetch a cover from Steam (`covers/online.rs`), and only when downloading is allowed (a preference, on by default) and the player has confirmed that game: kept in the first launch, file chosen by hand, or a session that counts. A detected game is not confirmed. The engine itself defaults both to no (`Consent`): the shell gives them. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
 - Game images are never committed: tests make their own.
 - The app publishes nothing, to Discord or anywhere else. The player shares images themselves.
+- Nothing is observed before the player activates the tracking: `tick` in `tracker.rs` returns before any look. Not activated is never shown as a pause.
+- Never write a startup entry in a test or a script: `startup.rs` has a replaceable `Entries`. Windows' own "off" is never overridden.
 - No injection into games, no driver, no memory reading, no screen capture, no keyboard or mouse input collection. Never bypass game protection.
 - Never store or log unknown applications or window titles. The list of open windows is read on demand, for the screen only.
 - Store files are read only, at start and on demand. Never list a whole drive. Every path found in them goes through `Place::of` (`sources/place.rs`) before anything touches the disk: a network location is never opened. Under a store's cache, links are not followed.
@@ -105,6 +107,9 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Which file stands for which game is decided in `rules.rs` only, ignored games first. The readers in `sources/` only say what is installed, each on its own.
 - `src-tauri/src/covers.rs` owns the covers engine on a thread of its own, never the tracking one: `Covers::fetch` may wait for the network. The page gets pictures from `cover:` addresses (`<game>-<cover or wide>-<version>`), never a path. The rules are at the top of `covers/mod.rs`.
 - A file the player chooses is checked in `chosen.rs`, outside the tracking thread, with a time limit. `add_game` and `change_file` only take a checked `GameFile`.
+- The first launch and the consent are rows of `preferences`, written only when a database is created: without them, Playprint was already in use and tracks as before. `Store::keep_games` and `finish_first_launch` record a step whole or not at all.
+- `src-tauri/src/startup.rs` opens Playprint with Windows (`--hidden`). `installer/hooks.nsh` keeps the entry through an update; the uninstaller removes it.
+- What Réglages says about the network is `src/settings/leaves.ts`, compared with the code by its test: change them together.
 - The history of a game is `history.rs`. Deleting a session is `Store::delete_session`, one transaction, never the running one.
 - A detected title and its game record are linked in `store.rs` (`apply_titles`): a refresh never renames, duplicates, resets or un-ignores a game.
-- Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db` and `lot-2a.db` were created by the code of those lots: never regenerate them.
+- Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db` and `lot-3c.db` were created by the code of those lots: never regenerate them.

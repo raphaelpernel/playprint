@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 
 export type Status =
+  | { kind: "inactive" }
   | { kind: "waiting"; suspended: string | null }
   | { kind: "inGame"; game: string }
   | { kind: "paused" }
@@ -51,6 +52,11 @@ export interface Overview {
   status: Status;
   /** The local day, as "2026-12-31". */
   today: string;
+  /** The player agreed to the tracking. Nothing is looked at before. */
+  active: boolean;
+  /** The step to show, null once the first launch is over. */
+  firstLaunch: Step | null;
+  nickname: string | null;
   paused: boolean;
   deniedUtcMs: number | null;
   totalMs: number;
@@ -145,11 +151,59 @@ export interface Art {
 
 export type Theme = "system" | "light" | "dark";
 
+export type Step = "welcome" | "games" | "background";
+
+/** What the games step says about the games it showed. */
+export interface GamesChoice {
+  kept: number[];
+  leftOut: number[];
+  /** Missing pictures may be asked of Steam. */
+  pictures: boolean;
+}
+
+export interface Settings {
+  theme: Theme;
+  coverDownload: boolean;
+  version: string;
+}
+
+/** What Windows does when the session opens. Blocked: turned off in Windows'
+ *  own settings, which Playprint does not override. */
+export type StartupState = "on" | "off" | "blocked";
+
 export const readOverview = () => invoke<Overview>("overview");
 
 export const readStats = (period: Period) => invoke<Stats>("stats", { period });
 
-/** For the settings screen, which comes later. Rust keeps the choice. */
+export const activate = () => invoke("activate");
+
+export const goToStep = (step: Step) => invoke("first_launch_step", { step });
+
+export const keepGames = (choice: GamesChoice) =>
+  invoke("first_launch_games", { choice });
+
+/** `openWithWindows` and `choice` are null when their step says nothing. */
+export const finishFirstLaunch = (
+  activate: boolean,
+  openWithWindows: boolean | null,
+  choice: GamesChoice | null,
+) => invoke("finish_first_launch", { activate, openWithWindows, choice });
+
+export const readSettings = () => invoke<Settings>("settings");
+
+export const setCoverDownload = (allowed: boolean) =>
+  invoke("set_cover_download", { allowed });
+
+export const deleteCovers = () => invoke("delete_covers");
+
+export const readStartup = () => invoke<StartupState>("startup");
+
+/** Fails unless Windows now does what was asked. */
+export const setStartup = (on: boolean) => invoke("set_startup", { on });
+
+export const setNickname = (name: string) => invoke("set_nickname", { name });
+
+/** Rust keeps the choice. */
 export const setTheme = (theme: Theme) => invoke("set_theme", { theme });
 
 /** Refuses a file that is not there, or whose drive does not answer. */

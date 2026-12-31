@@ -48,7 +48,7 @@ impl Tracking {
         match &*self.lock() {
             Ok(tracker) => State {
                 status: tracker.status(),
-                paused: Some(tracker.is_paused()),
+                paused: tracker.is_active().then(|| tracker.is_paused()),
             },
             Err(message) => State {
                 status: Status::Error {
@@ -73,7 +73,8 @@ impl Tracking {
 #[derive(Clone, PartialEq, Eq)]
 pub struct State {
     pub status: Status,
-    /// Nothing can be paused without the local data.
+    /// Nothing can be paused without the local data, nor before the player
+    /// agreed to the tracking.
     pub paused: Option<bool>,
 }
 

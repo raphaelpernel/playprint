@@ -225,6 +225,9 @@ export function overviewOf(
   return {
     today: TODAY,
     status: { kind: "waiting", suspended: null },
+    active: true,
+    firstLaunch: null,
+    nickname: null,
     paused: false,
     deniedUtcMs: null,
     totalMs: games.reduce((sum, game) => sum + game.totalMs, 0),

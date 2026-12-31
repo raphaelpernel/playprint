@@ -30,6 +30,16 @@ pub fn start(app: &AppHandle) {
     );
 }
 
+/// The first time only: "Actualiser" does it again on demand.
+pub fn start_once(app: &AppHandle) {
+    let known = app
+        .state::<Tracking>()
+        .with(|tracker| tracker.has_looked_for_games());
+    if known == Ok(false) {
+        start(app);
+    }
+}
+
 fn tell(app: &AppHandle, detecting: bool) {
     let _ = app
         .state::<Tracking>()

@@ -2,6 +2,8 @@ import type { Status } from "./api";
 
 export function statusDetail(status: Status): string {
   switch (status.kind) {
+    case "inactive":
+      return "Playprint ne regarde rien et ne compte rien. Une fois activé, il vérifie quelle application est au premier plan et garde seulement le temps de tes jeux.";
     case "waiting":
       return status.suspended
         ? `${status.suspended} est suspendu. La session continue si tu y reviens dans les 2 minutes.`

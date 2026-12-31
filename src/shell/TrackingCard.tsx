@@ -58,7 +58,8 @@ export function TrackingCard(props: {
           )}
         </div>
       </div>
-      {overview && !props.pausedElsewhere && (
+      {/* Before the tracking is activated, each screen offers to do it. */}
+      {overview?.active && !props.pausedElsewhere && (
         <button
           type="button"
           id="pause"

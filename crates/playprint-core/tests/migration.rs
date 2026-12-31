@@ -5,15 +5,21 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use playprint_core::engine::Change;
+use playprint_core::observe::{Clock, Foreground, Moment, Observer, ProcessId};
 use playprint_core::report::report;
 use playprint_core::rules::Rules;
-use playprint_core::store::{Store, StoreError};
+use playprint_core::store::{Step, Store, StoreError, Theme};
+use playprint_core::tracker::{Status, Tracker};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
 const LOT_1: &[u8] = include_bytes!("data/lot-1.db");
 /// Written by the code of commit 4cbc7ac, also with fictional games.
 const LOT_2A: &[u8] = include_bytes!("data/lot-2a.db");
+/// Written by the code of commit b7c3ae7, also with fictional games: two found by
+/// Steam, one of them played, one added and played, one ignored.
+const LOT_3C: &[u8] = include_bytes!("data/lot-3c.db");
+const CURRENT: i64 = 4;
 
 fn lot_1() -> (TempDir, PathBuf) {
     saved(LOT_1)
@@ -99,7 +105,7 @@ fn the_database_is_copied_before_its_schema_changes() {
     std::fs::write(&partial, "half a copy").unwrap();
 
     drop(Store::open(&path).unwrap());
-    assert_eq!((version(&path), version(&copy)), (3, 1));
+    assert_eq!((version(&path), version(&copy)), (CURRENT, 1));
     assert_eq!(rows(&copy), before);
     assert!(!partial.exists());
 
@@ -162,7 +168,7 @@ fn lot_2a_data_opens_with_the_same_games_sessions_pause_and_ignored_games() {
     assert_eq!(rules.find(r"d:\jeux\donjon\donjon.exe"), None);
     drop(store);
     let copy = folder.path().join("playprint.v2.bak");
-    assert_eq!((version(&path), version(&copy)), (3, 2));
+    assert_eq!((version(&path), version(&copy)), (CURRENT, 2));
     assert_eq!((rows(&path), rows(&copy)), (before.clone(), before));
 }
 
@@ -173,4 +179,132 @@ fn without_a_copy_lot_2a_data_stays_as_it_was() {
     std::fs::create_dir(folder.path().join("playprint.v2.bak.tmp")).unwrap();
     assert!(matches!(Store::open(&path), Err(StoreError::Backup(_))));
     assert_eq!((version(&path), rows(&path)), (2, before));
+}
+
+#[test]
+fn lot_3c_data_opens_with_the_same_games_sessions_and_choices() {
+    let (folder, path) = saved(LOT_3C);
+    assert_eq!(version(&path), 3);
+    let before = rows(&path);
+    assert_eq!(before.len(), 4 + 2 + 2 + 2);
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.theme().unwrap(), Theme::Dark);
+    assert!(!store.cover_download().unwrap());
+    assert_eq!(store.nickname().unwrap(), None);
+    let games = store.games().unwrap();
+    // Nobody confirmed anything there: a detected game is not asked of Steam.
+    assert!(games.iter().all(|game| !game.confirmed));
+    assert_eq!(games.iter().filter(|game| game.ignored).count(), 1);
+    assert_eq!(games.iter().filter(|game| game.title.is_some()).count(), 2);
+    let report = report(&store.sessions().unwrap(), &Utc);
+    assert_eq!((report.total_ms, report.sessions), (2_554_321, 2));
+    drop(store);
+    let copy = folder.path().join("playprint.v3.bak");
+    assert_eq!((version(&path), version(&copy)), (CURRENT, 3));
+    assert_eq!((rows(&path), rows(&copy)), (before.clone(), before));
+}
+
+#[test]
+fn without_a_copy_lot_3c_data_stays_as_it_was() {
+    let (folder, path) = saved(LOT_3C);
+    let before = rows(&path);
+    std::fs::create_dir(folder.path().join("playprint.v3.bak.tmp")).unwrap();
+    assert!(matches!(Store::open(&path), Err(StoreError::Backup(_))));
+    assert_eq!((version(&path), rows(&path)), (3, before));
+}
+
+/// A PC where one program stays in front, two seconds later at each look.
+struct Playing {
+    now: std::sync::atomic::AtomicU64,
+    path: &'static str,
+}
+
+struct Shared(std::sync::Arc<Playing>);
+
+impl Clock for Shared {
+    fn now(&self) -> Moment {
+        let mono_ms = self.0.now.load(std::sync::atomic::Ordering::Relaxed);
+        Moment {
+            mono_ms,
+            utc_ms: 1_800_000_000_000 + mono_ms as i64,
+        }
+    }
+}
+
+impl Observer for Shared {
+    fn foreground(&mut self) -> Foreground {
+        Foreground::Process {
+            id: ProcessId { pid: 1, created: 1 },
+            path: self.0.path.into(),
+        }
+    }
+    fn is_running(&mut self, _: ProcessId) -> bool {
+        true
+    }
+    fn session_locked(&mut self) -> Option<bool> {
+        Some(false)
+    }
+}
+
+/// Total before, then after a minute of the game, and the status then.
+fn play_a_minute(path: &Path, game: &'static str, resume: bool) -> (u64, u64, Status) {
+    let pc = std::sync::Arc::new(Playing {
+        now: 0.into(),
+        path: game,
+    });
+    let mut tracker = Tracker::new(
+        Store::open(path).unwrap(),
+        Box::new(Shared(pc.clone())),
+        Box::new(Shared(pc.clone())),
+    )
+    .unwrap();
+    let overview = tracker.overview(&Utc).unwrap();
+    assert!(overview.active, "an earlier version was already tracking");
+    assert_eq!(overview.first_launch, None);
+    if resume {
+        tracker.set_paused(false);
+    }
+    for _ in 0..30 {
+        tracker.tick();
+        pc.now
+            .fetch_add(2_000, std::sync::atomic::Ordering::Relaxed);
+    }
+    let status = tracker.status();
+    tracker.stop();
+    let after = tracker.overview(&Utc).unwrap().total_ms;
+    (overview.total_ms, after, status)
+}
+
+#[test]
+fn whoever_already_played_is_asked_nothing_and_keeps_counting() {
+    for (database, game) in [
+        (LOT_1, r"E:\Hollow Quest\hollow.exe"),
+        (LOT_3C, r"D:\Jeux\Potager\potager.exe"),
+    ] {
+        let (_folder, path) = saved(database);
+        let (before, after, status) = play_a_minute(&path, game, false);
+        assert_eq!(after - before, 60_000);
+        assert!(matches!(status, Status::InGame { .. }));
+    }
+    // Paused before the update, paused after it, until the player resumes.
+    let (_folder, path) = saved(LOT_2A);
+    let etoile = r"D:\Jeux\Etoile\etoile.exe";
+    let (before, after, status) = play_a_minute(&path, etoile, false);
+    assert_eq!((after, status), (before, Status::Paused));
+    let (before, after, status) = play_a_minute(&path, etoile, true);
+    assert_eq!(after - before, 60_000);
+    assert!(matches!(status, Status::InGame { .. }));
+}
+
+#[test]
+fn only_a_new_database_starts_with_the_first_launch() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("playprint.db");
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.first_launch().unwrap(), Some(Step::Welcome));
+        assert!(!store.is_active().unwrap());
+    }
+    assert_eq!(version(&path), CURRENT);
 }

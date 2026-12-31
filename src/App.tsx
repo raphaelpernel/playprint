@@ -7,11 +7,14 @@ import {
   type Status,
 } from "./api";
 import { followCovers } from "./covers";
+import { FirstLaunch } from "./first/FirstLaunch";
 import { GamePage } from "./game/GamePage";
 import { cardId } from "./games/GameCard";
 import { Games } from "./games/Games";
 import { FIRST_VIEW, type View } from "./games/list";
 import { Overview } from "./overview/Overview";
+import { Settings } from "./settings/Settings";
+import { Profile } from "./shell/Profile";
 import { Sidebar, type Screen } from "./shell/Sidebar";
 import { TrackingCard } from "./shell/TrackingCard";
 import { WindowBar } from "./shell/WindowBar";
@@ -70,6 +73,14 @@ export function App() {
     }
   }, [visit]);
 
+  const step = error ? undefined : overview?.firstLaunch;
+  const first = useRef(false);
+  useEffect(() => {
+    // The first launch is over: the page that replaces it takes the focus.
+    if (first.current && !step) content.current?.focus({ preventScroll: true });
+    first.current = Boolean(step);
+  }, [step]);
+
   const status: Status | undefined = error
     ? { kind: "error", message: error }
     : overview?.status;
@@ -89,6 +100,15 @@ export function App() {
       ...(visit.game !== undefined && { focus: cardId(visit.game) }),
     });
 
+  // Only the first answer says whether this is a first launch.
+  if (!overview && !error) {
+    return (
+      <div className="first">
+        <WindowBar />
+      </div>
+    );
+  }
+  if (overview && step) return <FirstLaunch overview={overview} step={step} />;
   return (
     <div className="shell">
       <Sidebar
@@ -106,14 +126,19 @@ export function App() {
             status={status}
             overview={error ? undefined : overview}
             pausedElsewhere={
-              game !== undefined && openSession(overview)?.gameId === game.id
+              visit.screen === "settings" ||
+              (game !== undefined && openSession(overview)?.gameId === game.id)
             }
             onDetails={openGames}
           />
         )}
+        <Profile
+          name={(!error && overview?.nickname) || null}
+          onOpen={() => setVisit({ screen: "settings", focus: "nickname" })}
+        />
       </Sidebar>
       {/* A new element for each screen, so that it opens at its top. */}
-      <main className="content" key={`${visit.screen}-${game?.id}`} ref={content}>
+      <main className="content" key={`${visit.screen}-${game?.id}`} ref={content} tabIndex={-1}>
         {visit.screen === "overview" ? (
           <Overview
             overview={overview}
@@ -125,6 +150,12 @@ export function App() {
               openGames();
               setAdding(true);
             }}
+          />
+        ) : visit.screen === "settings" ? (
+          <Settings
+            overview={overview}
+            error={error}
+            naming={visit.focus === "nickname"}
           />
         ) : game && overview ? (
           <GamePage game={game} overview={overview} onBack={back} />
