@@ -3,9 +3,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use crate::sources::Scan;
 use crate::tracker::Detected;
+
+/// A minute: a drive that wakes up takes less.
+const TRIES: u32 = 600;
+const BETWEEN_TRIES: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct Detection(AtomicBool);
@@ -32,5 +37,17 @@ impl Detection {
             own.0.store(false, Ordering::Release);
         });
         true
+    }
+}
+
+/// Tries again until `start` could, once the detection that runs is over. It
+/// is for the data `asked_for` only: gives up as soon as `wanted` answers
+/// something else, because that data was replaced or erased, or was looked at.
+pub fn once_free(asked_for: u64, wanted: impl Fn() -> Option<u64>, start: impl Fn(u64) -> bool) {
+    for _ in 0..TRIES {
+        if wanted() != Some(asked_for) || start(asked_for) {
+            return;
+        }
+        thread::sleep(BETWEEN_TRIES);
     }
 }

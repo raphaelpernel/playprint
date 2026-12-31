@@ -22,9 +22,11 @@ import { statusDetail } from "../status";
 import { Notice } from "../ui/Notice";
 import { Setting, SwitchSetting } from "../ui/Setting";
 import { useChoice } from "../ui/useChoice";
+import { Data } from "./Data";
 import { DeleteCovers, Licences } from "./Dialogs";
 import { STAYS, whatLeaves } from "./leaves";
 import { Nickname } from "./Nickname";
+import { Part } from "./Part";
 
 const THEMES: [Theme, string][] = [
   ["system", "Système"],
@@ -39,6 +41,13 @@ export function Settings(props: {
   error: string | undefined;
   /** Opened to write the nickname. */
   naming: boolean;
+  /** Opened once a backup took the place of data that could not be read. */
+  recovered: boolean;
+  /** Offers that, beside the error. */
+  recover: ReactNode;
+  /** All the data was replaced by that of a backup. */
+  onRestored: () => void;
+  onErased: () => void;
 }) {
   const { overview, error } = props;
   const [choices, setChoices] = useState<Choices>();
@@ -58,11 +67,11 @@ export function Settings(props: {
   useEffect(() => void read(), [read]);
 
   // The field only exists once the choices are read.
-  const ready = choices !== undefined;
-  const { naming } = props;
+  const ready = choices !== undefined && overview !== undefined && !error;
+  const target = props.naming ? "nickname" : props.recovered ? "restore-data" : undefined;
   useEffect(() => {
-    if (ready && naming) document.getElementById("nickname")?.focus();
-  }, [ready, naming]);
+    if (ready && target) document.getElementById(target)?.focus();
+  }, [ready, target]);
 
   const unreadable = error ?? failure;
   return (
@@ -77,21 +86,18 @@ export function Settings(props: {
           n’a rien effacé.
         </Notice>
       )}
+      {error && props.recover}
       {overview && choices && !error && (
-        <Content overview={overview} choices={choices} read={read} />
+        <Content
+          overview={overview}
+          choices={choices}
+          read={read}
+          recovered={props.recovered}
+          onRestored={props.onRestored}
+          onErased={props.onErased}
+        />
       )}
     </div>
-  );
-}
-
-function Part(props: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={props.id}>
-      <h2 id={props.id} tabIndex={-1}>
-        {props.title}
-      </h2>
-      <div>{props.children}</div>
-    </section>
   );
 }
 
@@ -99,6 +105,9 @@ function Content(props: {
   overview: Overview;
   choices: Choices;
   read: () => Promise<void>;
+  recovered: boolean;
+  onRestored: () => void;
+  onErased: () => void;
 }) {
   const { overview, choices, read } = props;
   const [open, setOpen] = useState<"delete" | "licences">();
@@ -178,6 +187,16 @@ function Content(props: {
       </Part>
 
       <Ignored games={overview.games} active={overview.active} />
+
+      <Data
+        overview={overview}
+        recovered={props.recovered}
+        onRestored={() => {
+          props.onRestored();
+          void read();
+        }}
+        onErased={props.onErased}
+      />
 
       <Part id="part-privacy" title="Confidentialité">
         <div className="setting-text">

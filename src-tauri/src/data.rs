@@ -1,0 +1,1107 @@
+//! Saving, restoring and erasing everything, one at a time. The rules are in
+//! `playprint_core::vault`; here is only the order between the tracker, the
+//! covers and Windows.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use chrono::Local;
+use playprint_core::chosen::{Checks, PATIENCE};
+use playprint_core::store::{FIRST_COVERS, Theme};
+use playprint_core::tracker::Tracker;
+use playprint_core::vault::{Staged, Summary, Vault, VaultError};
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+use crate::covers::{self, Gallery};
+use crate::detection;
+use crate::gate::Closed;
+use crate::startup::Startup;
+use crate::tracking::{self, BUSY, Tracking, open_tracker};
+use crate::window;
+
+const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
+
+/// What a file holds, and what is there now.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inspected {
+    #[serde(flatten)]
+    summary: Summary,
+    current_unreadable: bool,
+}
+
+struct Checked {
+    staged: Staged,
+    current_unreadable: bool,
+}
+
+pub struct Data {
+    vault: Vault,
+    /// Held during each action. What was checked waits here for the player.
+    checked: Mutex<Option<Checked>>,
+}
+
+impl Data {
+    pub fn new(vault: Vault) -> Self {
+        Self {
+            vault,
+            checked: Mutex::new(None),
+        }
+    }
+
+    /// Never waits: two of these actions one after the other would surprise.
+    fn alone(&self) -> Result<MutexGuard<'_, Option<Checked>>, String> {
+        match self.checked.try_lock() {
+            Ok(checked) => Ok(checked),
+            Err(TryLockError::Poisoned(checked)) => Ok(checked.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(BUSY.into()),
+        }
+    }
+
+    pub fn forget(&self) {
+        let mut checked = self.checked.lock().unwrap_or_else(PoisonError::into_inner);
+        *checked = None;
+    }
+
+    pub fn last_copy(&self) -> Option<String> {
+        let copy = self.vault.last_copy()?;
+        Some(copy.to_string_lossy().into_owned())
+    }
+
+    pub fn last_unreadable(&self) -> Option<String> {
+        let folder = self.vault.last_unreadable()?;
+        Some(folder.to_string_lossy().into_owned())
+    }
+}
+
+/// What a replacement changes, in the order that keeps it whole. `Closed` says
+/// that nothing else writes, from the first step to the last.
+struct Whole<'a> {
+    vault: &'a Vault,
+    tracking: &'a Tracking,
+    gallery: &'a Gallery,
+}
+
+impl<'a> Whole<'a> {
+    fn of(app: &'a AppHandle, data: &'a Data) -> Self {
+        Self {
+            vault: &data.vault,
+            tracking: app.state::<Tracking>().inner(),
+            gallery: app.state::<Gallery>().inner(),
+        }
+    }
+
+    fn close(&self) -> Closed<'a> {
+        self.gallery.close(self.tracking)
+    }
+
+    /// Tries again first, if the data could not be opened. Also says whether
+    /// that worked: the app then goes on with it as after a start.
+    fn is_readable(
+        &self,
+        closed: &Closed<'_>,
+        open: impl FnOnce(&Path) -> Result<Tracker, String>,
+    ) -> (Result<bool, VaultError>, bool) {
+        let was_closed = self.tracking.with(|_| ()).is_err();
+        let readable = self.vault.is_readable(self.tracking.held(), open);
+        let name = self.tracking.with(Tracker::covers_folder);
+        let mut is_back = false;
+        if was_closed && let Ok(Ok(name)) = name {
+            let _ = self
+                .gallery
+                .replace(closed, || Ok(self.vault.covers(&name)));
+            is_back = true;
+        }
+        (readable, is_back)
+    }
+
+    fn restore(
+        &self,
+        closed: &Closed<'_>,
+        staged: Staged,
+        now: (i64, &str),
+    ) -> Result<PathBuf, VaultError> {
+        let held = self.tracking.held();
+        let engine = self.gallery.engine();
+        self.vault.restore(held, engine, staged, now, |replace| {
+            self.gallery.replace(closed, replace)
+        })
+    }
+
+    fn recover(
+        &self,
+        closed: &Closed<'_>,
+        staged: Staged,
+        now_said: &str,
+        open: impl FnOnce(&Path) -> Result<Tracker, String>,
+    ) -> Result<PathBuf, VaultError> {
+        let held = self.tracking.held();
+        self.vault.recover(held, staged, now_said, open, |replace| {
+            self.gallery.replace(closed, replace)
+        })
+    }
+
+    fn erase(
+        &self,
+        closed: &Closed<'_>,
+        open: impl FnOnce(&Path) -> Result<Tracker, String>,
+    ) -> Result<(), VaultError> {
+        self.gallery.replace(closed, || {
+            self.vault.erase(self.tracking.held(), open)?;
+            Ok(self.vault.covers(FIRST_COVERS))
+        })
+    }
+}
+
+fn now_utc_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+fn said(error: VaultError) -> String {
+    error.to_string()
+}
+
+/// A drive that never answers is given up before anything starts.
+fn answers(app: &AppHandle, ask: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    let checks = app.state::<Checks>();
+    checks.within(PATIENCE, ask).ok_or_else(|| SILENT.into())
+}
+
+pub fn save(app: &AppHandle, target: &Path) -> Result<Summary, String> {
+    let data = app.state::<Data>();
+    let _alone = data.alone()?;
+    let folder = target.parent().map(Path::to_path_buf).unwrap_or_default();
+    answers(app, move || drop(folder.metadata()))?;
+    let gallery = app.state::<Gallery>();
+    data.vault
+        .save(gallery.engine(), target, now_utc_ms())
+        .map_err(said)
+}
+
+pub fn inspect(app: &AppHandle, source: &Path) -> Result<Inspected, String> {
+    let data = app.state::<Data>();
+    let mut checked = data.alone()?;
+    // Leaves its folder before the next one takes it.
+    *checked = None;
+    let file = source.to_path_buf();
+    answers(app, move || drop(File::open(file)))?;
+    let current_unreadable = {
+        let whole = Whole::of(app, &data);
+        let closed = whole.close();
+        !is_readable(app, &whole, closed)?.0
+    };
+    let staged = data.vault.inspect(source).map_err(said)?;
+    let summary = staged.summary.clone();
+    *checked = Some(Checked {
+        staged,
+        current_unreadable,
+    });
+    Ok(Inspected {
+        summary,
+        current_unreadable,
+    })
+}
+
+/// Opens the gate again if the data came back, and the app follows it. Else the
+/// gate is handed back, still closed.
+fn is_readable<'a>(
+    app: &AppHandle,
+    whole: &Whole<'a>,
+    closed: Closed<'a>,
+) -> Result<(bool, Option<Closed<'a>>), String> {
+    let (readable, is_back) = whole.is_readable(&closed, open_tracker);
+    let closed = if is_back {
+        drop(closed);
+        follow_new_data(app);
+        detection::start_once(app);
+        None
+    } else {
+        Some(closed)
+    };
+    tracking::refresh(app);
+    Ok((readable.map_err(said)?, closed))
+}
+
+pub fn restore(app: &AppHandle) -> Result<String, String> {
+    let data = app.state::<Data>();
+    let mut checked = data.alone()?;
+    let Checked {
+        staged,
+        current_unreadable,
+    } = checked
+        .take()
+        .ok_or("Cette sauvegarde n'est plus prête. Choisis à nouveau le fichier.")?;
+    let now_said = Local::now().format("%Y-%m-%d %Hh%Mm%S").to_string();
+    let whole = Whole::of(app, &data);
+    let mut closed = whole.close();
+    // The answer the player saw may be old: the data can be back since.
+    if current_unreadable {
+        closed = match is_readable(app, &whole, closed)? {
+            (false, Some(closed)) => closed,
+            _ => return Err(said(VaultError::Readable)),
+        };
+    }
+    let restored = if current_unreadable {
+        whole.recover(&closed, staged, &now_said, open_tracker)
+    } else {
+        whole.restore(&closed, staged, (now_utc_ms(), &now_said))
+    };
+    drop(closed);
+    if restored.is_ok() {
+        follow_new_data(app);
+        detection::start_once(app);
+    }
+    // The session ended, even if the rest failed.
+    tracking::refresh(app);
+    let copy = restored.map_err(said)?;
+    Ok(copy.to_string_lossy().into_owned())
+}
+
+/// Windows is asked first: if it refuses, nothing is erased. Once the mark is
+/// on the disk the erasure is always finished, now or at the next start.
+pub fn erase(app: &AppHandle) -> Result<(), String> {
+    let data = app.state::<Data>();
+    let mut checked = data.alone()?;
+    *checked = None;
+    let whole = Whole::of(app, &data);
+    let closed = whole.close();
+    let startup = app.state::<Startup>();
+    startup.set_with(false, || data.vault.mark_erasing().map_err(said))?;
+    // Also an entry that Windows was already told not to follow.
+    let _ = startup.set(false);
+    let erased = whole.erase(&closed, open_tracker);
+    drop(closed);
+    window::forget_page(app);
+    follow_new_data(app);
+    tracking::refresh(app);
+    erased.map_err(said)
+}
+
+/// What the other parts of the app keep in memory comes from the new data.
+fn follow_new_data(app: &AppHandle) {
+    let theme = app.state::<Tracking>().with(|tracker| tracker.theme());
+    let theme = theme.ok().and_then(Result::ok);
+    window::set_theme(app, theme.unwrap_or(Theme::System));
+    covers::show_kept(app);
+    window::tell_covers(app);
+    covers::wake(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use playprint_core::covers::{Cancel, Failed, PlayerImage, Reply, Transport};
+
+    use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+    use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+    use windows::Win32::System::Ioctl::FSCTL_REQUEST_BATCH_OPLOCK;
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    use super::*;
+    use crate::covers::tests::{question, with_network};
+    use crate::covers::{Question, questions_of};
+    use crate::tracking::CHANGED;
+
+    const SAID: &str = "2027-01-15 09h00m00";
+
+    /// The real order of a replacement, on invented data.
+    struct Pc {
+        folder: tempfile::TempDir,
+        vault: Vault,
+        tracking: Tracking,
+        gallery: Gallery,
+        image: PlayerImage,
+    }
+
+    impl Pc {
+        /// One game, number 1, with a picture that the player chose.
+        fn new() -> Arc<Self> {
+            Self::with(NoServer)
+        }
+
+        fn with(network: impl Transport + 'static) -> Arc<Self> {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path().join("data");
+            let original = folder.path().join("mine.png");
+            image::RgbImage::new(30, 40).save(&original).unwrap();
+            let image = PlayerImage::read(&original).unwrap();
+            let vault = Vault::new(root.clone());
+            let tracking = Tracking::open(&vault);
+            let gallery = with_network(&root, network);
+            let pc = Self {
+                folder,
+                vault,
+                tracking,
+                gallery,
+                image,
+            };
+            pc.add("Lune Rousse");
+            let data = pc.tracking.data().unwrap();
+            pc.gallery.keep(&pc.tracking, data, 1, &pc.image).unwrap();
+            Arc::new(pc)
+        }
+
+        fn add(&self, name: &str) {
+            let exe = self.folder.path().join(format!("{name}.exe"));
+            std::fs::write(&exe, "").unwrap();
+            let file = Checks::default().game_file(&exe).unwrap();
+            let added = self.tracking.change(|tracker| {
+                tracker.finish_first_launch(false, None).unwrap();
+                tracker.add_game(name, &file).unwrap()
+            });
+            added.unwrap();
+        }
+
+        fn whole(&self) -> Whole<'_> {
+            Whole {
+                vault: &self.vault,
+                tracking: &self.tracking,
+                gallery: &self.gallery,
+            }
+        }
+
+        fn save(&self) -> PathBuf {
+            let target = self.folder.path().join("mine.playprint");
+            self.vault
+                .save(self.gallery.engine(), &target, 1_800_000_000_000)
+                .unwrap();
+            target
+        }
+
+        fn names(&self) -> Vec<String> {
+            let overview = self
+                .tracking
+                .with(|tracker| tracker.overview(&Local).unwrap());
+            let games = overview.unwrap().games;
+            games.into_iter().map(|game| game.name).collect()
+        }
+
+        fn has_picture(&self) -> bool {
+            self.gallery.engine().bytes(1, false).is_some()
+        }
+
+        /// Everything under the data folder but the database.
+        fn files(&self) -> Vec<PathBuf> {
+            fn add(folder: &Path, all: &mut Vec<PathBuf>) {
+                for entry in folder.read_dir().unwrap().map(Result::unwrap) {
+                    if entry.file_type().unwrap().is_dir() {
+                        add(&entry.path(), all);
+                    }
+                    if !entry.file_name().to_string_lossy().contains(".db") {
+                        all.push(entry.path());
+                    }
+                }
+            }
+            let mut all = Vec::new();
+            add(&self.folder.path().join("data"), &mut all);
+            all.sort();
+            all
+        }
+
+        /// Files of the player's pictures, wherever they are.
+        fn pictures(&self) -> usize {
+            fn count(folder: &Path) -> usize {
+                let entries = folder.read_dir().unwrap().map(Result::unwrap);
+                entries
+                    .map(|entry| match entry.file_type().unwrap().is_dir() {
+                        true => count(&entry.path()),
+                        false => {
+                            usize::from(entry.file_name().to_string_lossy().starts_with("player."))
+                        }
+                    })
+                    .sum()
+            }
+            count(&self.folder.path().join("data"))
+        }
+    }
+
+    struct NoServer;
+
+    impl Transport for NoServer {
+        fn get(&self, _: &str, _: usize, _: &Cancel) -> Result<Reply, Failed> {
+            Err(Failed)
+        }
+    }
+
+    /// A server that never looks at `cancel`, like a call of Windows that is
+    /// waiting: says that it is asked, and answers once it is let go.
+    struct Stalled {
+        asked: SyncSender<()>,
+        let_go: Mutex<Receiver<()>>,
+    }
+
+    impl Transport for Stalled {
+        fn get(&self, _: &str, _: usize, _: &Cancel) -> Result<Reply, Failed> {
+            let _ = self.asked.try_send(());
+            // Also once the other end has left.
+            let _ = self.let_go.lock().unwrap().recv();
+            Ok(Reply::Body(cover()))
+        }
+    }
+
+    /// Good enough to be kept.
+    fn cover() -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(60, 90)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        png.into_inner()
+    }
+
+    /// A file whose opening does not end: Windows makes whoever opens it wait
+    /// for the owner of this lock, until it is dropped.
+    struct StalledFile {
+        file: Option<File>,
+        asked: HANDLE,
+        /// Windows writes there until the lock is over.
+        waiting: Box<OVERLAPPED>,
+    }
+
+    impl StalledFile {
+        fn new(path: &Path) -> Self {
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            let mut options = File::options();
+            let options = options.read(true).custom_flags(FILE_FLAG_OVERLAPPED.0);
+            let file = options.open(path).unwrap();
+            // SAFETY: the event is closed in `drop`, after its last use.
+            let asked = unsafe { CreateEventW(None, true, false, None) }.unwrap();
+            let mut waiting = Box::new(OVERLAPPED {
+                hEvent: asked,
+                ..Default::default()
+            });
+            // SAFETY: `waiting` stays at its place until the lock is over.
+            let locked = unsafe {
+                DeviceIoControl(
+                    HANDLE(file.as_raw_handle()),
+                    FSCTL_REQUEST_BATCH_OPLOCK,
+                    None,
+                    0,
+                    None,
+                    0,
+                    None,
+                    Some(&mut *waiting),
+                )
+            };
+            assert_eq!(locked.unwrap_err().code(), ERROR_IO_PENDING.to_hresult());
+            Self {
+                file: Some(file),
+                asked,
+                waiting,
+            }
+        }
+
+        /// Until someone is stopped at the opening of the file.
+        fn wait(&self) {
+            assert!(self.waiting.hEvent == self.asked);
+            // SAFETY: the event is open.
+            let answer = unsafe { WaitForSingleObject(self.asked, 10_000) };
+            assert_eq!(answer, WAIT_OBJECT_0, "nobody opened it");
+        }
+    }
+
+    impl Drop for StalledFile {
+        fn drop(&mut self) {
+            self.file = None;
+            // SAFETY: closing the file ended the lock.
+            let _ = unsafe { CloseHandle(self.asked) };
+        }
+    }
+
+    type Late = thread::JoinHandle<Result<(), String>>;
+    type Fall = Box<dyn FnOnce(&Pc) -> Result<(), String> + Send>;
+
+    /// Starts `action` and comes back once it is over, or stopped at the gate:
+    /// this is the point where it falls, and not a delay.
+    fn in_the_middle(
+        pc: &Arc<Pc>,
+        action: impl FnOnce(&Pc) -> Result<(), String> + Send + 'static,
+    ) -> Late {
+        let before = pc.tracking.gate().waiting();
+        let own = Arc::clone(pc);
+        let late = thread::spawn(move || action(&own));
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !late.is_finished() && pc.tracking.gate().waiting() == before {
+            assert!(std::time::Instant::now() < limit, "it never got there");
+            thread::yield_now();
+        }
+        late
+    }
+
+    /// What ends in the middle, and what it was started for.
+    fn late_actions(data: u64) -> [Fall; 2] {
+        [
+            // The slow drive just gave the picture.
+            Box::new(move |pc| pc.gallery.keep(&pc.tracking, data, 1, &pc.image)),
+            // The slow drive just gave the file.
+            Box::new(move |pc| {
+                let renamed = pc
+                    .tracking
+                    .with_same(data, |tracker| tracker.rename(1, "Tard"))?;
+                renamed.map_err(|error| error.to_string())
+            }),
+        ]
+    }
+
+    /// Runs `replacement` with every late action falling where `at` says.
+    fn with_late_actions(
+        pc: &Arc<Pc>,
+        data: u64,
+        at: Point,
+        replacement: impl FnOnce(&Whole<'_>, &Closed<'_>, &dyn Fn()),
+    ) -> Vec<Result<(), String>> {
+        let late = Arc::new(Mutex::new(Vec::new()));
+        let (own, started) = (Arc::clone(pc), late.clone());
+        let fall = move || {
+            for action in late_actions(data) {
+                started.lock().unwrap().push(in_the_middle(&own, action));
+            }
+        };
+        let whole = pc.whole();
+        let closed = whole.close();
+        match at {
+            Point::BeforeSwitch => {
+                *pc.gallery.probe.lock().unwrap() = Box::new(fall);
+                replacement(&whole, &closed, &|| ());
+                *pc.gallery.probe.lock().unwrap() = Box::new(|| ());
+            }
+            Point::BeforeOpening => replacement(&whole, &closed, &fall),
+        }
+        drop(closed);
+        let late = std::mem::take(&mut *late.lock().unwrap());
+        assert_eq!(late.len(), 2, "{at:?}: it did fall there");
+        late.into_iter().map(|late| late.join().unwrap()).collect()
+    }
+
+    /// Where something slow ends.
+    #[derive(Debug, Clone, Copy)]
+    enum Point {
+        /// The safety copy is written, and nothing is replaced yet.
+        BeforeSwitch,
+        /// The earlier data is gone, and the new one is not open yet.
+        BeforeOpening,
+    }
+
+    fn changed() -> Vec<Result<(), String>> {
+        vec![Err(CHANGED.into()), Err(CHANGED.into())]
+    }
+
+    #[test]
+    fn what_ends_during_an_erasure_never_reaches_the_new_data() {
+        for at in [Point::BeforeSwitch, Point::BeforeOpening] {
+            let pc = Pc::new();
+            let data = pc.tracking.data().unwrap();
+            let late = with_late_actions(&pc, data, at, |whole, closed, fall| {
+                let open = |database: &Path| {
+                    fall();
+                    open_tracker(database)
+                };
+                pc.vault.mark_erasing().unwrap();
+                whole.erase(closed, open).unwrap();
+            });
+            assert_eq!(late, changed(), "{at:?}");
+            assert_eq!(pc.pictures(), 0, "{at:?}");
+            // The next game to receive this number has nothing of the earlier.
+            pc.add("Vieux Donjon");
+            assert_eq!(pc.names(), ["Vieux Donjon"], "{at:?}");
+            assert!(!pc.has_picture(), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn what_ends_during_a_restore_is_in_the_safety_copy_or_refused() {
+        let pc = Pc::new();
+        let source = pc.save();
+        // The player takes the picture back, and chooses one again.
+        pc.gallery.remove(&pc.tracking, 1).unwrap();
+        let data = pc.tracking.data().unwrap();
+        let staged = pc.vault.inspect(&source).unwrap();
+        let mut copy = None;
+        let late = with_late_actions(&pc, data, Point::BeforeSwitch, |whole, closed, _| {
+            copy = Some(whole.restore(closed, staged, (1, SAID)).unwrap());
+        });
+        assert_eq!(late, changed(), "said, and not lost without a word");
+        assert_eq!(pc.names(), ["Lune Rousse"]);
+        assert!(pc.has_picture(), "the one of the backup");
+        // Nor half of it anywhere: the copy has what was there before.
+        let staged = pc.vault.inspect(&copy.unwrap()).unwrap();
+        pc.whole()
+            .restore(&pc.whole().close(), staged, (2, "2027-01-15 09h00m01"))
+            .unwrap();
+        assert!(!pc.has_picture());
+        assert_eq!(pc.names(), ["Lune Rousse"]);
+    }
+
+    #[test]
+    fn what_ends_during_a_recovery_never_reaches_the_new_data() {
+        for at in [Point::BeforeSwitch, Point::BeforeOpening] {
+            let pc = Pc::new();
+            let source = pc.save();
+            let data = pc.tracking.data().unwrap();
+            let staged = pc.vault.inspect(&source).unwrap();
+            let closed = Err("not a database".to_owned());
+            drop(std::mem::replace(
+                &mut *pc.tracking.held().lock().unwrap(),
+                closed,
+            ));
+            std::fs::write(pc.vault.database(), "what is left of a database").unwrap();
+            let late = with_late_actions(&pc, data, at, |whole, closed, fall| {
+                let open = |database: &Path| {
+                    fall();
+                    open_tracker(database)
+                };
+                whole.recover(closed, staged, SAID, open).unwrap();
+            });
+            assert_eq!(late, changed(), "{at:?}");
+            assert_eq!(pc.names(), ["Lune Rousse"], "{at:?}");
+            // The one kept aside, and the one of the backup.
+            assert!(pc.has_picture() && pc.pictures() == 2, "{at:?}");
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Slow {
+        Download,
+        Cache,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Action {
+        Inspect,
+        Restore,
+        Recover,
+        Erase,
+        DeletePictures,
+    }
+
+    impl Action {
+        fn run(self, pc: &Pc, source: &Path) {
+            let whole = pc.whole();
+            let staged = || pc.vault.inspect(source).unwrap();
+            match self {
+                Self::Inspect => {
+                    let closed = whole.close();
+                    assert!(whole.is_readable(&closed, open_tracker).0.unwrap());
+                }
+                Self::Restore => {
+                    let now = (1, SAID);
+                    whole.restore(&whole.close(), staged(), now).unwrap();
+                }
+                Self::Recover => {
+                    let staged = staged();
+                    *pc.tracking.held().lock().unwrap() = Err("broken".into());
+                    std::fs::write(pc.vault.database(), "no database").unwrap();
+                    let closed = whole.close();
+                    whole.recover(&closed, staged, SAID, open_tracker).unwrap();
+                }
+                Self::Erase => {
+                    let closed = whole.close();
+                    pc.vault.mark_erasing().unwrap();
+                    whole.erase(&closed, open_tracker).unwrap();
+                }
+                Self::DeletePictures => pc.gallery.delete_all(&pc.tracking).unwrap(),
+            }
+            // The player goes on, too.
+            let changed = pc
+                .tracking
+                .change(|tracker| tracker.set_nickname("Zoé").is_ok());
+            assert_eq!(changed, Ok(true));
+        }
+    }
+
+    /// The reviewer's case: a cover is being looked for on a server or a disk
+    /// that does not answer, and never notices that it should stop.
+    #[test]
+    fn nothing_waits_for_a_cover_that_never_comes() {
+        for slow in [Slow::Download, Slow::Cache] {
+            for action in [
+                Action::Inspect,
+                Action::Restore,
+                Action::Recover,
+                Action::Erase,
+                Action::DeletePictures,
+            ] {
+                let when = format!("{slow:?}, {action:?}");
+                let (asked, is_asked) = mpsc::sync_channel(1);
+                let (let_go, wait) = mpsc::channel();
+                let let_go: Sender<()> = let_go;
+                let pc = Pc::with(Stalled {
+                    asked,
+                    let_go: Mutex::new(wait),
+                });
+                let source = pc.save();
+                let cache = pc.folder.path().join(r"data\Steam\appcache\librarycache\2");
+                let stalled = matches!(slow, Slow::Cache).then(|| {
+                    std::fs::create_dir_all(&cache).unwrap();
+                    let file = cache.join("library_600x900.jpg");
+                    std::fs::write(&file, cover()).unwrap();
+                    StalledFile::new(&file)
+                });
+                let (own, first) = (Arc::clone(&pc), AtomicBool::new(true));
+                let worker = thread::spawn(move || {
+                    // One turn: what is written after comes from there. The
+                    // question itself stays the same.
+                    let seen = || first.swap(false, Ordering::SeqCst);
+                    let questions = || Some(vec![question(2, "Jeu", true)]);
+                    own.gallery
+                        .look(&own.tracking, seen, questions, || false, || ());
+                });
+                match &stalled {
+                    Some(stalled) => stalled.wait(),
+                    None => is_asked.recv().unwrap(),
+                }
+
+                let (own, from) = (Arc::clone(&pc), source.clone());
+                let (done, is_done) = mpsc::channel();
+                let running = thread::spawn(move || {
+                    action.run(&own, &from);
+                    done.send(()).unwrap();
+                });
+                let in_time = is_done.recv_timeout(Duration::from_secs(20));
+                assert!(!worker.is_finished(), "{when}: the cover is still awaited");
+                assert!(in_time.is_ok(), "{when}: stopped behind the cover");
+                running.join().unwrap();
+
+                let (before, rows) = (pc.files(), pc.gallery.rows());
+                drop((stalled, let_go));
+                worker.join().unwrap();
+                assert_eq!(pc.files(), before, "{when}: it came too late");
+                assert_eq!(pc.gallery.rows(), rows, "{when}");
+            }
+        }
+    }
+
+    /// The same cover, when it comes while the data is being replaced.
+    #[test]
+    fn a_cover_that_comes_during_a_replacement_is_dropped() {
+        let (asked, is_asked) = mpsc::sync_channel(1);
+        let (let_go, wait) = mpsc::channel::<()>();
+        let pc = Pc::with(Stalled {
+            asked,
+            let_go: Mutex::new(wait),
+        });
+        let source = pc.save();
+        let (own, first) = (Arc::clone(&pc), AtomicBool::new(true));
+        let worker = thread::spawn(move || {
+            let seen = || first.swap(false, Ordering::SeqCst);
+            let questions = || Some(vec![question(2, "Jeu", true)]);
+            let look = &own.gallery;
+            look.look(&own.tracking, seen, questions, || false, || ());
+        });
+        is_asked.recv().unwrap();
+        let whole = pc.whole();
+        let closed = whole.close();
+        drop(let_go);
+        let limit = Instant::now() + Duration::from_secs(10);
+        while pc.tracking.gate().waiting() == 0 {
+            assert!(Instant::now() < limit, "it never got to the gate");
+            thread::yield_now();
+        }
+        let staged = pc.vault.inspect(&source).unwrap();
+        whole.restore(&closed, staged, (1, SAID)).unwrap();
+        let before = pc.files();
+        drop(closed);
+        worker.join().unwrap();
+        assert_eq!(pc.files(), before);
+        assert!(pc.gallery.rows().is_empty());
+    }
+
+    /// Steam, for titles it knows by their first letter. One request waits until
+    /// it is let go, whatever was cancelled.
+    struct Steam {
+        /// 1 for the first request.
+        waits_at: usize,
+        asked: Arc<Mutex<Vec<String>>>,
+        stalled: Stalled,
+    }
+
+    impl Transport for Steam {
+        fn get(&self, url: &str, limit: usize, cancel: &Cancel) -> Result<Reply, Failed> {
+            let waits = {
+                let mut asked = self.asked.lock().unwrap();
+                asked.push(
+                    url.rsplit(['=', '/'])
+                        .nth(usize::from(!url.contains("term=")))
+                        .unwrap()
+                        .to_owned(),
+                );
+                asked.len() == self.waits_at
+            };
+            let image = if waits {
+                self.stalled.get(url, limit, cancel)?
+            } else {
+                Reply::Body(cover())
+            };
+            let Some((_, name)) = url.split_once("term=") else {
+                return Ok(image);
+            };
+            let id = u32::from(name.as_bytes()[0]);
+            let item = serde_json::json!({ "type": "app", "name": name, "id": id });
+            let answer = serde_json::json!({ "items": [item] });
+            Ok(Reply::Body(answer.to_string().into_bytes()))
+        }
+    }
+
+    /// A covers thread that is waiting for its first answer.
+    struct Search {
+        pc: Arc<Pc>,
+        /// What was asked of Steam: a title, or the number of a game.
+        asked: Arc<Mutex<Vec<String>>>,
+        is_asked: Receiver<()>,
+        let_go: Sender<()>,
+    }
+
+    impl Search {
+        fn new() -> Self {
+            Self::waiting_at(1)
+        }
+
+        fn waiting_at(waits_at: usize) -> Self {
+            let asked = Arc::default();
+            let (started, is_asked) = mpsc::sync_channel(1);
+            let (let_go, wait) = mpsc::channel();
+            let pc = Pc::with(Steam {
+                waits_at,
+                asked: Arc::clone(&asked),
+                stalled: Stalled {
+                    asked: started,
+                    let_go: Mutex::new(wait),
+                },
+            });
+            Self {
+                pc,
+                asked,
+                is_asked,
+                let_go,
+            }
+        }
+
+        fn start(
+            &self,
+            questions: impl Fn(&Tracking) -> Option<Vec<Question>> + Send + 'static,
+        ) -> thread::JoinHandle<()> {
+            let own = Arc::clone(&self.pc);
+            thread::spawn(move || {
+                let questions = || questions(&own.tracking);
+                own.gallery
+                    .look(&own.tracking, || true, questions, || false, || ());
+            })
+        }
+
+        /// The games other than the first one that have a cover.
+        fn covers(&self) -> Vec<i64> {
+            let engine = self.pc.gallery.engine();
+            let has = |game: &i64| engine.kept(*game).cover.is_some();
+            (2..=4).filter(has).collect()
+        }
+    }
+
+    /// Both ways: the search is stopped by the command, or the choice is only
+    /// recorded, as when it is lost without one.
+    #[test]
+    fn a_game_ignored_during_its_title_search_asks_nothing_more() {
+        for is_told in [true, false] {
+            let search = Search::new();
+            let pc = &search.pc;
+            for name in ["Jeu", "Voisin", "Zone"] {
+                pc.add(name);
+            }
+            let worker = search.start(questions_of);
+            search.is_asked.recv().unwrap();
+            let first = search.asked.lock().unwrap()[0].clone();
+            let names = ["Jeu", "Voisin", "Zone"];
+            let place = names.iter().position(|name| *name == first).unwrap();
+            let game = place as i64 + 2;
+            let ignored = pc
+                .tracking
+                .change(|tracker| tracker.set_ignored(game, true).is_ok());
+            assert_eq!(ignored, Ok(true));
+            if is_told {
+                pc.gallery.halt();
+            }
+            search.let_go.send(()).unwrap();
+            worker.join().unwrap();
+            // The others are served, each with one search and one picture.
+            let asked = search.asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 5, "{asked:?}");
+            assert_eq!(asked.iter().filter(|one| **one == first).count(), 1);
+            let number = first.as_bytes()[0].to_string();
+            assert!(!asked.contains(&number), "{asked:?}");
+            let others: Vec<i64> = (2..=4).filter(|one| *one != game).collect();
+            assert_eq!(search.covers(), others);
+        }
+    }
+
+    #[test]
+    fn a_picture_on_its_way_for_an_ignored_game_is_not_kept() {
+        for is_told in [true, false] {
+            // After the search of its title.
+            let search = Search::waiting_at(2);
+            let pc = &search.pc;
+            pc.add("Jeu");
+            let worker = search.start(questions_of);
+            search.is_asked.recv().unwrap();
+            let ignored = pc
+                .tracking
+                .change(|tracker| tracker.set_ignored(2, true).is_ok());
+            assert_eq!(ignored, Ok(true));
+            if is_told {
+                pc.gallery.halt();
+            }
+            search.let_go.send(()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(*search.asked.lock().unwrap(), ["Jeu", "74"]);
+            assert!(search.covers().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_game_ignored_while_a_cache_is_read_asks_nothing() {
+        for is_told in [true, false] {
+            let search = Search::new();
+            let pc = &search.pc;
+            search.let_go.send(()).unwrap();
+            let cache = pc.folder.path().join(r"data\Steam\appcache\librarycache\2");
+            std::fs::create_dir_all(&cache).unwrap();
+            let file = cache.join("library_600x900.jpg");
+            std::fs::write(&file, "no image").unwrap();
+            let stalled = StalledFile::new(&file);
+            let is_followed = Arc::new(AtomicBool::new(true));
+            let own = Arc::clone(&is_followed);
+            let worker = search.start(move |_| {
+                let confirmed = own.load(Ordering::SeqCst);
+                Some(vec![
+                    question(2, "Jeu", confirmed),
+                    question(3, "Voisin", true),
+                ])
+            });
+            stalled.wait();
+            is_followed.store(false, Ordering::SeqCst);
+            if is_told {
+                pc.gallery.halt();
+            }
+            drop(stalled);
+            worker.join().unwrap();
+            // The cover and the wide picture of the other one.
+            assert_eq!(*search.asked.lock().unwrap(), ["3", "3"]);
+            assert_eq!(search.covers(), [3]);
+        }
+    }
+
+    #[test]
+    fn a_game_renamed_during_its_title_search_is_searched_by_its_new_title() {
+        for is_told in [true, false] {
+            let search = Search::new();
+            let pc = &search.pc;
+            pc.add("Jeu");
+            let worker = search.start(questions_of);
+            search.is_asked.recv().unwrap();
+            let renamed = pc
+                .tracking
+                .change(|tracker| tracker.rename(2, "Autre").is_ok());
+            assert_eq!(renamed, Ok(true));
+            if is_told {
+                pc.gallery.halt();
+            }
+            search.let_go.send(()).unwrap();
+            worker.join().unwrap();
+            assert_eq!(*search.asked.lock().unwrap(), ["Jeu", "Autre", "65"]);
+            assert_eq!(search.covers(), [2]);
+        }
+    }
+
+    /// The icon never waits, so the pause is not held by the gate: it belongs to
+    /// this PC, and no replacement takes it from a backup.
+    #[test]
+    fn a_pause_during_a_restore_is_kept() {
+        let pc = Pc::new();
+        let source = pc.save();
+        let activated = pc.tracking.change(|tracker| tracker.activate().is_ok());
+        assert_eq!(activated, Ok(true));
+        let own = Arc::clone(&pc);
+        *pc.gallery.probe.lock().unwrap() = Box::new(move || {
+            let paused = own.tracking.follow(|tracker| tracker.set_paused(true));
+            paused.unwrap();
+        });
+        let staged = pc.vault.inspect(&source).unwrap();
+        let whole = pc.whole();
+        whole.restore(&whole.close(), staged, (1, SAID)).unwrap();
+        *pc.gallery.probe.lock().unwrap() = Box::new(|| ());
+        assert_eq!(pc.tracking.with(Tracker::is_paused), Ok(true));
+        // Also written, and not only in memory.
+        let mut held = pc.tracking.held().lock().unwrap();
+        *held = Err(String::new());
+        *held = open_tracker(&pc.vault.database());
+        assert!(held.as_ref().unwrap().is_paused());
+    }
+
+    #[test]
+    fn a_replacement_that_fails_lets_what_waited_go_on() {
+        let pc = Pc::new();
+        pc.gallery.remove(&pc.tracking, 1).unwrap();
+        let data = pc.tracking.data().unwrap();
+        let closed = pc.whole().close();
+        let late = late_actions(data).map(|action| in_the_middle(&pc, action));
+        assert!(!pc.has_picture() && pc.names() == ["Lune Rousse"]);
+        let failed = pc.gallery.replace(&closed, || Err(VaultError::Damaged));
+        assert!(failed.is_err());
+        drop(closed);
+        for late in late {
+            assert_eq!(late.join().unwrap(), Ok(()));
+        }
+        assert!(pc.has_picture());
+        assert_eq!(pc.names(), ["Tard"]);
+    }
+
+    #[test]
+    fn nothing_new_starts_while_the_data_is_replaced() {
+        let pc = Pc::new();
+        let closed = pc.whole().close();
+        let busy = || Err(BUSY.to_owned());
+        let renamed = pc
+            .tracking
+            .change(|tracker| tracker.rename(1, "Autre").is_ok());
+        assert_eq!(renamed.map(drop), busy());
+        assert_eq!(pc.tracking.data().map(drop), busy());
+        assert_eq!(pc.gallery.remove(&pc.tracking, 1), busy());
+        assert_eq!(pc.gallery.delete_all(&pc.tracking), busy());
+        let original = pc.folder.path().join("mine.png");
+        let set = pc
+            .gallery
+            .set(&pc.tracking, &Checks::default(), 1, &original);
+        assert_eq!(set, busy());
+        assert!(pc.has_picture() && pc.names() == ["Lune Rousse"]);
+        drop(closed);
+        pc.gallery.remove(&pc.tracking, 1).unwrap();
+        assert!(!pc.has_picture());
+    }
+
+    #[test]
+    fn a_replacement_waits_for_what_is_being_written() {
+        let pc = Pc::new();
+        let inside = pc.tracking.enter().unwrap();
+        let (own, order) = (Arc::clone(&pc), Arc::new(AtomicU64::new(0)));
+        let (seen, stopped) = (order.clone(), std::sync::mpsc::channel());
+        let replacement = thread::spawn(move || {
+            let closing = || stopped.0.send(()).unwrap();
+            let _closed = own.tracking.gate().close(closing);
+            seen.load(Ordering::SeqCst)
+        });
+        // What is slow inside is told to stop before it is waited for.
+        stopped.1.recv().unwrap();
+        assert!(pc.tracking.enter().is_err());
+        order.store(1, Ordering::SeqCst);
+        drop(inside);
+        assert_eq!(replacement.join().unwrap(), 1);
+    }
+}

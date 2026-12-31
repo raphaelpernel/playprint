@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useRef, useState, type ReactNode } from "react";
 import { setIgnored, type Game, type Overview } from "../api";
 import { ActivateButton } from "../ActivateButton";
 import { count, hourText } from "../format";
@@ -34,6 +34,8 @@ const FIRST_QUESTIONS = 3;
 export function Games(props: {
   overview: Overview | undefined;
   error: string | undefined;
+  /** Offers a backup when the data cannot be read. */
+  recover: ReactNode;
   view: View;
   onView: (view: View) => void;
   adding: boolean;
@@ -96,6 +98,7 @@ export function Games(props: {
           compté pour l’instant. Playprint n’a rien effacé.
         </Notice>
       )}
+      {error && props.recover}
       {readable && (
         <Content {...props} overview={overview} done={done} onDone={setDone} />
       )}

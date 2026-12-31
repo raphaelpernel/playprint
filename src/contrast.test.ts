@@ -40,6 +40,7 @@ const TEXT: [string, string[]][] = [
   ["text", ["nav-active"]],
   ["text-body", ["nav-active"]],
   ["on-danger", ["danger", "danger-hover"]],
+  ["danger", ["canvas", "hover"]],
   ["art-muted", ["art-panel"]],
   ["action", ["canvas", "panel", "tracking", "nav-active"]],
   ["nav-active-text", ["nav-active"]],

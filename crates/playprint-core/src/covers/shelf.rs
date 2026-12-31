@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, Cursor, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{PoisonError, RwLock};
 
 use image::ImageReader;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::picture::{Clean, MAX_ENCODED};
 use super::{Image, Kind, Origin};
 use crate::engine::GameId;
+use crate::path::is_link;
 
 pub(super) const PLAYER: &str = "player";
 const NAMES: [&str; 3] = ["cover", "wide", PLAYER];
@@ -91,11 +93,25 @@ pub(super) struct Found {
     pub app: u32,
 }
 
-pub(super) struct Shelf(pub PathBuf);
+pub(super) struct Shelf(RwLock<PathBuf>);
 
 impl Shelf {
+    pub fn new(folder: PathBuf) -> Self {
+        Self(RwLock::new(folder))
+    }
+
+    /// Every picture is read and written there from now on.
+    pub fn move_to(&self, folder: PathBuf) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = folder;
+    }
+
+    pub fn root(&self) -> PathBuf {
+        let folder = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        folder.clone()
+    }
+
     fn folder(&self, game: GameId) -> PathBuf {
-        self.0.join(game.to_string())
+        self.root().join(game.to_string())
     }
 
     /// Fails when nothing could be kept for this game.
@@ -156,6 +172,27 @@ impl Shelf {
         })
     }
 
+    /// `None` only when there is no such image: one that is there and cannot be
+    /// read, or is not what was written, is an error.
+    pub fn whole(&self, game: GameId, name: &str) -> io::Result<Option<Vec<u8>>> {
+        let mut found = Ok(None);
+        for extension in EXTENSIONS {
+            let path = self.folder(game).join(format!("{name}.{extension}"));
+            match kept_bytes(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => found = Err(error),
+                Ok(mut bytes) => match sealed(&bytes).map(<[u8]>::len) {
+                    Some(length) => {
+                        bytes.truncate(length);
+                        return Ok(Some(bytes));
+                    }
+                    None => found = Err(ErrorKind::InvalidData.into()),
+                },
+            }
+        }
+        found
+    }
+
     pub fn keep(
         &self,
         game: GameId,
@@ -193,9 +230,14 @@ impl Shelf {
         Ok(())
     }
 
-    /// Removes what Playprint wrote, and nothing else found there.
+    /// Removes what Playprint wrote, and nothing else found there. Fails if the
+    /// folder is a link: what is in it is somewhere else.
     pub fn delete_all(&self) -> io::Result<()> {
-        let games = match self.0.read_dir() {
+        let root = self.root();
+        if is_link(&root)? {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        let games = match root.read_dir() {
             Ok(games) => games,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
@@ -209,7 +251,8 @@ impl Shelf {
             }
             for file in game.path().read_dir()? {
                 let file = file?;
-                if is_ours(&file.file_name().to_string_lossy()) {
+                let is_file = file.file_type()?.is_file();
+                if is_file && is_ours(&file.file_name().to_string_lossy()) {
                     remove(&file.path())?;
                 }
             }

@@ -1,6 +1,6 @@
 //! Exact comparison of Windows paths.
 
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 /// Comparison key of an absolute Windows path: same file spelling, same key.
@@ -49,6 +49,15 @@ pub fn keys_for(path: &Path) -> io::Result<Vec<String>> {
 pub fn is_inside(key: &str, folder: &str) -> bool {
     key.strip_prefix(folder)
         .is_some_and(|rest| rest.len() > 1 && rest.starts_with('\\'))
+}
+
+/// Whether `path` is a junction or another link: what is in it is somewhere
+/// else, and a link that leads nowhere is still one.
+pub(crate) fn is_link(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        about => Ok(about?.is_symlink()),
+    }
 }
 
 fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {

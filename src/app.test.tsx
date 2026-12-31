@@ -20,6 +20,10 @@ let refreshAnswer: () => Promise<void>;
 let refreshes: number;
 /** How "stats" answers: at once, unless a test holds or refuses it. */
 let statsAnswer: (answer: () => Stats) => Stats | Promise<Stats>;
+/** What replacing or erasing all the data does. */
+let dataAnswer: (command: string) => unknown;
+/** Every reading fails with this. */
+let unreadable: string | undefined;
 let root: Root;
 
 const settle = () =>
@@ -84,9 +88,12 @@ beforeEach(async () => {
   refreshAnswer = () => Promise.resolve();
   refreshes = 0;
   statsAnswer = (answer) => answer();
+  dataAnswer = () => null;
+  unreadable = undefined;
   mockWindows("main");
   mockIPC(
     (command, payload) => {
+      if (unreadable && ["overview", "stats", "settings"].includes(command)) throw unreadable;
       switch (command) {
         case "overview":
           return structuredClone(overview);
@@ -102,6 +109,26 @@ beforeEach(async () => {
           return [];
         case "history":
           return { sessions: [], total: 0, months: [] };
+        case "settings":
+          return { theme: "light", coverDownload: false, version: "0.0.0" };
+        case "startup":
+          return { on: false, blockedByWindows: false };
+        case "plugin:dialog|open":
+          return "D:\\Sauvegardes\\essai.playprint";
+        case "inspect_backup":
+          return {
+            madeUtcMs: 0,
+            games: 1,
+            totalMs: 3_600_000,
+            sessions: 1,
+            lastUtcMs: 0,
+            currentUnreadable: unreadable !== undefined,
+          };
+        case "unreadable_files":
+          return "C:\\essai\\unreadable";
+        case "restore_data":
+        case "erase_data":
+          return dataAnswer(command);
       }
       return null;
     },
@@ -419,4 +446,105 @@ test("a refused read of a new period does not leave the old figures", async () =
   await stats.refuse("La base est occupée.");
   expect(total()).toBeUndefined();
   expect(find('[role="alert"]')?.textContent).toContain("La base est occupée.");
+});
+
+const chosenPeriod = () => find<HTMLInputElement>(".picker :checked")?.parentElement?.textContent;
+const tab = (shiftKey = false) =>
+  act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true }),
+    );
+  });
+
+test("a restore shows the new data without a restart, from the first period", async () => {
+  await click(period(3));
+  await click("#nav-settings");
+  await click("#restore-data");
+  expect(dialog()?.textContent).toContain("rien n’est fusionné");
+  dataAnswer = () => "C:\\copie.playprint";
+  await click("#confirm-restore");
+  await change({ nickname: "Zoé" });
+  expect(dialog()).toBeNull();
+  expect(document.body.textContent).toContain("Tes données sont restaurées.");
+  expect(find(".sidebar")?.textContent).toContain("Zoé");
+  await click("#nav-overview");
+  expect(chosenPeriod()).toBe("7 jours");
+});
+
+test("a refused restore leaves the screen and the choices as they were", async () => {
+  await click(period(2));
+  await click("#nav-settings");
+  await click("#restore-data");
+  dataAnswer = () => Promise.reject("Le disque est plein.");
+  await click("#confirm-restore");
+  expect(dialog()?.textContent).toContain("Le disque est plein. Tes données sont restées");
+  await click("[data-first]");
+  await click("#nav-overview");
+  expect(chosenPeriod()).toBe("Mois");
+});
+
+test("erasing goes back to the first launch, never from the focused button", async () => {
+  let asked = 0;
+  dataAnswer = () => void asked++;
+  await click("#nav-settings");
+  await click("#erase-data");
+  expect(document.activeElement?.textContent).toBe("Annuler");
+  await click("#confirm-erase");
+  expect(asked).toBe(1);
+  await change({ firstLaunch: "welcome", active: false, games: [], recent: [] });
+  expect(find(".first")?.dataset["step"]).toBe("welcome");
+  expect(dialog()).toBeNull();
+});
+
+test("Tab turns inside a dialog", async () => {
+  await click("#nav-settings");
+  await click("#erase-data");
+  need("#confirm-erase").focus();
+  await tab();
+  expect(document.activeElement?.id).toBe("save-first");
+  await tab(true);
+  expect(document.activeElement?.id).toBe("confirm-erase");
+});
+
+const BROKEN = "Les données locales ne sont pas accessibles (file is not a database).";
+
+test.each(["overview", "games", "settings"])(
+  "a backup can replace data that cannot be read, from %s",
+  async (screen) => {
+    await click(`#nav-${screen}`);
+    unreadable = BROKEN;
+    await change({});
+    await click("#recover-data");
+    expect(dialog()?.textContent).toContain("Tes données actuelles ne peuvent pas être lues.");
+    expect(dialog()?.textContent).toContain("gardés à part");
+    expect(document.activeElement?.textContent).toBe("Annuler");
+    dataAnswer = () => {
+      unreadable = undefined;
+      return "C:\\essai\\unreadable";
+    };
+    await click("#confirm-restore");
+    await change({ active: false, status: { kind: "inactive" } });
+    expect(dialog()).toBeNull();
+    const text = need(".settings").textContent;
+    expect(text).toContain("Tes données sont restaurées. Le suivi n’est pas activé.");
+    expect(text).toContain("C:\\essai\\unreadable");
+    expect(document.activeElement?.id).toBe("restore-data");
+  },
+);
+
+test("a recovery that a file holds back does not say that nothing changed", async () => {
+  unreadable = BROKEN;
+  await change({});
+  await click("#recover-data");
+  dataAnswer = () => Promise.reject("Un fichier : la restauration n'est pas terminée.");
+  await click("#confirm-restore");
+  expect(dialog()?.textContent).toContain("la restauration n'est pas terminée");
+  expect(dialog()?.textContent).not.toContain("restées comme avant");
+});
+
+test("the data of a newer Playprint is not offered to be replaced", async () => {
+  unreadable = "Tes données viennent d'une version plus récente de Playprint. Installe-la.";
+  await change({});
+  expect(document.body.textContent).toContain("version plus récente");
+  expect(find("#recover-data")).toBeNull();
 });
