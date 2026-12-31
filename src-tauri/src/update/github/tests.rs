@@ -79,12 +79,16 @@ impl Server {
 }
 
 fn app(endpoints: Value) -> App<MockRuntime> {
+    app_with(endpoints, &json!(KEY.trim()))
+}
+
+fn app_with(endpoints: Value, key: &Value) -> App<MockRuntime> {
     let mut context = mock_context(noop_assets());
     context.package_info_mut().version = "9.0.0".parse().unwrap();
     let mut updater = serde_json::from_str::<Value>(REAL).unwrap()["plugins"]["updater"].take();
     updater["endpoints"] = endpoints;
     updater["dangerousInsecureTransportProtocol"] = json!(true);
-    updater["pubkey"] = json!(KEY.trim());
+    updater["pubkey"] = key.clone();
     let plugins = &mut context.config_mut().plugins.0;
     plugins.insert("updater".into(), updater);
     mock_builder()
@@ -143,6 +147,7 @@ fn only_a_higher_version_that_is_not_a_trial_is_offered() {
         "9.1.0-beta.1",
         "10.0.0-rc.1",
         "9.0.0+7",
+        "9.1.0+7",
     ] {
         assert_eq!(version_of(other), Ok(None), "{other}");
     }
@@ -166,6 +171,29 @@ fn an_answer_that_is_not_the_expected_one_offers_nothing() {
     ] {
         assert_eq!(answer("200 OK", body), Some(Problem::Unreadable), "{body}");
     }
+    // Far too long, whether it says so or not.
+    let long = || latest("http://127.0.0.1", "9.1.0", &"A".repeat(MAX_ANSWER)).to_string();
+    let announced = long();
+    let server =
+        Server::new(|_| Box::new(move |_, stream| send(stream, "200 OK", announced.as_bytes())));
+    assert_eq!(problem_of(&server.app()), Some(Problem::Unreadable));
+    let sent = Arc::<AtomicU64>::default();
+    let count = sent.clone();
+    let server = Server::new(|_| {
+        Box::new(move |_, stream| {
+            let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let part = format!("{:x}\r\n{}\r\n", 1 << 20, " ".repeat(1 << 20));
+            // It never ends by itself.
+            while stream.write_all(part.as_bytes()).is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    });
+    let started = Instant::now();
+    assert_eq!(problem_of(&server.app()), Some(Problem::Unreadable));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(sent.load(Ordering::SeqCst) < 64);
     // Cut in the middle.
     let server = Server::new(|_| {
         Box::new(|_, stream| {
@@ -220,14 +248,41 @@ fn only_the_releases_of_playprint_over_https() {
         ),
         (format!("http://{ours}/v9.1.0/setup.exe"), false, false),
         (
-            "https://github.com/someone/playprint/releases/download/a.exe".into(),
+            "https://github.com/raphaelpernel/playprint/releases/latest/download/latest.json"
+                .into(),
             false,
             true,
         ),
         (
-            format!("https://{ours}/../../../../someone/a.exe"),
+            "https://objects.githubusercontent.com/a?b=1".into(),
             false,
             true,
+        ),
+        // Of GitHub, but anyone can put a file there.
+        (
+            "https://github.com/someone/playprint/releases/download/a.exe".into(),
+            false,
+            false,
+        ),
+        (
+            format!("https://{ours}/../../../../someone/a.exe"),
+            false,
+            false,
+        ),
+        (
+            format!("https://{ours}/%2e%2e/%2e%2e/raw/main/a.exe"),
+            false,
+            false,
+        ),
+        (
+            "https://raw.githubusercontent.com/someone/a/main/a.exe".into(),
+            false,
+            false,
+        ),
+        (
+            "https://release-assets.githubusercontent.com.example/a.exe".into(),
+            false,
+            false,
         ),
         (
             format!("https://{}", ours.replace(".com", ".com:8443")),
@@ -294,7 +349,13 @@ fn only_what_our_key_signed_for_this_version_is_kept() {
     let refused = release.download(&|_, _| (), &Cancel::default());
     assert_eq!(refused, Err(Problem::Forged));
     // The same just before installing, whatever is given.
-    assert_eq!(release.install(SETUP), Problem::Forged);
+    assert_eq!(release.prepare(SETUP).err(), Some(Problem::Forged));
+    assert!(!release.is_of(SETUP));
+    let server = Server::with(|root| latest(root, "9.1.0", SIGNED), whole);
+    let release = offered(&server);
+    assert!(release.is_of(SETUP) && !release.is_of(b"autre"));
+    // Really signed, but it is not a program.
+    assert_eq!(release.prepare(SETUP).err(), Some(Problem::Forged));
 }
 
 #[test]
@@ -329,11 +390,9 @@ fn a_cancelled_download_ends_at_once() {
 
 #[test]
 fn a_full_disk_is_said() {
-    let full = Error::Io(std::io::ErrorKind::StorageFull.into());
-    assert_eq!(of_download(&full), Problem::Full);
-    assert_eq!(of_install(&full), Problem::Full);
-    let refused = Error::Io(std::io::ErrorKind::PermissionDenied.into());
-    assert_eq!(of_install(&refused), Problem::Refused);
+    assert_eq!(of_disk(&ErrorKind::StorageFull.into()), Problem::Full);
+    let refused = ErrorKind::PermissionDenied.into();
+    assert_eq!(of_disk(&refused), Problem::Refused);
 }
 
 #[test]
@@ -351,13 +410,41 @@ fn a_request_says_nothing_about_the_player() {
             let (name, value) = header.split_once(": ").unwrap();
             let expected = match name.to_lowercase().as_str() {
                 "accept" => ["application/json", "application/octet-stream"].contains(&value),
-                "user-agent" => value.starts_with("tauri-plugin-updater/"),
+                "user-agent" => value == "Playprint" || value.starts_with("tauri-plugin-updater/"),
                 "host" => server.root.ends_with(value),
                 _ => false,
             };
             assert!(expected, "{header}");
         }
     }
+}
+
+/// A setup signed with our real key, which is never in the repository. On demand:
+/// PLAYPRINT_SIGNED is the folder that `npm run app:release` fills.
+#[test]
+#[ignore = "needs a real signed setup"]
+fn the_test_identity_refuses_a_real_setup() {
+    let folder = std::path::PathBuf::from(std::env::var_os("PLAYPRINT_SIGNED").unwrap());
+    let latest: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("latest.json")).unwrap()).unwrap();
+    let entry = &latest["platforms"]["windows-x86_64"];
+    let name = entry["url"].as_str().unwrap().rsplit('/').next().unwrap();
+    let setup = std::fs::read(folder.join(name)).unwrap();
+    let mut answer = latest.clone();
+    answer["platforms"]["windows-x86_64"]["url"] = json!("http://127.0.0.1:1431/setup.exe");
+    let is_accepted = |configuration: &str| {
+        let own: Value = serde_json::from_str(configuration).unwrap();
+        let app = app_with(json!([]), &own["plugins"]["updater"]["pubkey"]);
+        let updater = app
+            .updater_builder()
+            .version_comparator(|_, _| true)
+            .build()
+            .unwrap();
+        let update = updater.restore_update(answer.clone()).unwrap().unwrap();
+        update.verify(&setup).is_ok()
+    };
+    assert!(is_accepted(REAL));
+    assert!(!is_accepted(TEST));
 }
 
 /// The configuration of the real build: `tauri build` reads this file alone.
@@ -368,7 +455,6 @@ fn the_real_build_only_knows_github_and_our_key() {
     let address = "https://github.com/raphaelpernel/playprint/releases/latest/download/latest.json";
     assert_eq!(updater["endpoints"], json!([address]));
     assert_eq!(updater["requireSignedVersion"], json!(true));
-    assert_eq!(updater["windows"]["installMode"], json!("passive"));
     assert!(updater["pubkey"].as_str().unwrap().len() > 100);
     for insecure in ["dangerous", "127.0.0.1", "localhost", "allowDowngrades"] {
         assert!(!updater.to_string().contains(insecure), "{insecure}");
@@ -380,6 +466,10 @@ fn the_real_build_only_knows_github_and_our_key() {
     assert_eq!(test["identifier"], json!("fr.playprint.desktop.test"));
     let local = &test["plugins"]["updater"]["endpoints"][0];
     assert!(local.as_str().unwrap().starts_with("http://127.0.0.1:"));
+    // The key of these tests, which nobody has: a real setup is refused.
+    let own = &test["plugins"]["updater"]["pubkey"];
+    assert_ne!(*own, updater["pubkey"]);
+    assert_eq!(*own, json!(KEY.trim()));
     let development: Value = serde_json::from_str(DEVELOPMENT).unwrap();
     let none = &development["plugins"]["updater"]["endpoints"];
     assert_eq!(*none, json!([]));

@@ -36,6 +36,11 @@ impl Host for Shell {
         tracking.follow(Tracker::running_game).ok().flatten()
     }
 
+    fn open_game(&self) -> Option<String> {
+        let tracking = self.0.state::<Tracking>();
+        tracking.follow(Tracker::open_game).ok().flatten()
+    }
+
     fn checked(&self) {
         let now = Utc::now().timestamp_millis();
         // Not written while the data is replaced: the next one will be.
@@ -64,6 +69,9 @@ pub fn prepare(app: &AppHandle) {
         Ok(Ok(Some(version))) => Some(Outcome::of(version, &current)),
         _ => None,
     };
+    if matches!(outcome, Some(Outcome::Updated { .. })) {
+        data::forget_old_versions(app);
+    }
     app.manage(Arc::new(Updates::new(
         Box::new(GitHub(app.clone())),
         Box::new(Shell(app.clone())),
@@ -96,6 +104,8 @@ pub struct Shown {
     view: View,
     /// Whether Playprint asks by itself, `None` until the player was told.
     automatic: Option<bool>,
+    /// Allowed to, but not before the tracking or a first click.
+    waiting: bool,
     last_check_utc_ms: Option<i64>,
 }
 
@@ -103,9 +113,11 @@ pub fn view(app: &AppHandle) -> Result<Shown, String> {
     let view = app.state::<Arc<Updates>>().view();
     app.state::<Tracking>().with(|tracker| {
         let read = || -> Result<Shown, StoreError> {
+            let automatic = tracker.update_check()?;
             Ok(Shown {
                 view,
-                automatic: tracker.update_check()?,
+                automatic,
+                waiting: automatic == Some(true) && !tracker.may_check_updates()?,
                 last_check_utc_ms: tracker.update_checked()?,
             })
         };

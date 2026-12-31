@@ -1,34 +1,52 @@
 //! The releases of Playprint's public repository, through Tauri's updater.
 //!
 //! Nothing here says anything about the player: the address is always the same,
-//! and carries not even the version. The plugin verifies the signature, and the
-//! version written in it. What is added here is where a file may come from, how
-//! long a silence may last, and how the setup is started.
+//! and carries not even the version. The plugin compares the versions, downloads
+//! and verifies the signature, with the version written in it. What is done here:
+//! the request about the last version, whose answer is limited, where a file may
+//! come from, how long a silence may last, and how the setup is started.
 
 use std::future::Future;
+use std::io::{self, ErrorKind};
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
+use reqwest::header::ACCEPT;
 use reqwest::redirect::Policy;
+use reqwest::{Client, ClientBuilder};
+use serde_json::Value;
 use tauri::{AppHandle, Runtime, Url, async_runtime};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-use super::{Cancel, Problem, Release, Source};
+use super::held::Held;
+use super::{Cancel, Launch, Problem, Release, Source};
 use crate::tray;
 
 const HOST: &str = "github.com";
-/// Where GitHub keeps the files of the releases.
-const FILES: &str = ".githubusercontent.com";
+/// Where GitHub sends for the files of the releases: see the plan of lot 4B.
+const FILES: [&str; 2] = [
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+];
 const RELEASES: &str = "/raphaelpernel/playprint/releases/download/";
+const LATEST: &str = "/raphaelpernel/playprint/releases/latest/download/";
 const MAX_REDIRECTS: usize = 5;
+/// A version, six short notes, an address and a signature weigh about 1 KB.
+const MAX_ANSWER: usize = 64 << 10;
+/// Installs without a question, says that it is an update, and opens Playprint
+/// again. The arguments of this start stay out: "--hidden" would hide the window
+/// that the player waits for.
+const ARGUMENTS: [&str; 3] = ["/P", "/UPDATE", "/R"];
 /// For the whole answer about the last version.
 const CHECK_PATIENCE: Duration = Duration::from_secs(30);
 const CONNECT_PATIENCE: Duration = Duration::from_secs(10);
 /// Between two parts of the setup.
 const SILENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+/// How every program of Windows starts.
+const PROGRAM: &[u8] = b"MZ";
 /// Far more than a setup weighs.
 const MAX_BYTES: u64 = if cfg!(test) { 4_096 } else { 200 << 20 };
 
@@ -64,8 +82,13 @@ impl Trust {
     fn follows(&self, url: &Url) -> bool {
         match self {
             Self::GitHub => {
+                let is_ours = || {
+                    [RELEASES, LATEST]
+                        .iter()
+                        .any(|at| url.path().starts_with(at))
+                };
                 let host = url.host_str().unwrap_or_default();
-                is_plain_https(url) && (host == HOST || host.ends_with(FILES))
+                is_plain_https(url) && (FILES.contains(&host) || host == HOST && is_ours())
             }
             Self::Only(endpoint) => url.origin() == endpoint.origin(),
         }
@@ -91,38 +114,23 @@ impl<R: Runtime> GitHub<R> {
 
 impl<R: Runtime> Source for GitHub<R> {
     fn check(&self) -> Result<Option<Arc<dyn Release>>, Problem> {
-        let trust = Trust::of(&self.endpoint().ok_or(Problem::NoSource)?);
-        let (hops, app) = (trust.clone(), self.0.clone());
+        let endpoint = self.endpoint().ok_or(Problem::NoSource)?;
+        let trust = Trust::of(&endpoint);
+        let hops = trust.clone();
         let updater = self
             .0
             .updater_builder()
-            .timeout(CHECK_PATIENCE)
             .version_comparator(|current, release| {
-                release.version.pre.is_empty() && release.version.cmp_precedence(&current).is_gt()
+                let version = &release.version;
+                version.pre.is_empty() && version.build.is_empty() && *version > current
             })
-            .configure_client(move |client| {
-                let hops = hops.clone();
-                client
-                    .connect_timeout(CONNECT_PATIENCE)
-                    .read_timeout(SILENCE)
-                    .redirect(Policy::custom(move |hop| {
-                        if hop.previous().len() <= MAX_REDIRECTS && hops.follows(hop.url()) {
-                            hop.follow()
-                        } else {
-                            hop.stop()
-                        }
-                    }))
-            })
-            // The arguments of this start would come back with the app, and
-            // "--hidden" would hide the window that the player waits for.
-            .restart_after_install(false)
-            .installer_arg("/R")
-            // Else it stays near the clock until the mouse goes over it.
-            .on_before_exit(move || tray::set_visible(&app, false))
+            .configure_client(move |client| within(client, &hops))
             .build()
             .map_err(|error| of_check(&error))?;
-        let update = async_runtime::block_on(updater.check()).map_err(|error| of_check(&error))?;
-        let Some(update) = update else {
+        let answer = async_runtime::block_on(answer_of(endpoint, &trust))?;
+        // The same comparison and choice as the plugin's own request.
+        let update = updater.restore_update(answer);
+        let Some(update) = update.map_err(|error| of_check(&error))? else {
             return Ok(None);
         };
         if !trust.has_file(&update.download_url) {
@@ -133,6 +141,49 @@ impl<R: Runtime> Source for GitHub<R> {
             app: self.0.clone(),
         })))
     }
+}
+
+/// For every request: no long silence, and nowhere else.
+fn within(client: ClientBuilder, trust: &Trust) -> ClientBuilder {
+    let hops = trust.clone();
+    client
+        .connect_timeout(CONNECT_PATIENCE)
+        .read_timeout(SILENCE)
+        .redirect(Policy::custom(move |hop| {
+            if hop.previous().len() <= MAX_REDIRECTS && hops.follows(hop.url()) {
+                hop.follow()
+            } else {
+                hop.stop()
+            }
+        }))
+}
+
+/// `latest.json`. The plugin would read an answer of any size.
+async fn answer_of(endpoint: Url, trust: &Trust) -> Result<Value, Problem> {
+    let client = within(Client::builder(), trust)
+        .user_agent("Playprint")
+        .timeout(CHECK_PATIENCE)
+        .build();
+    let request = client
+        .map_err(|_| Problem::Offline)?
+        .get(endpoint)
+        .header(ACCEPT, "application/json");
+    let mut answer = request.send().await.map_err(|_| Problem::Offline)?;
+    if !answer.status().is_success() {
+        return Err(Problem::Unavailable);
+    }
+    // Announced or not, never more than this is kept.
+    if answer.content_length() > Some(MAX_ANSWER as u64) {
+        return Err(Problem::Unreadable);
+    }
+    let mut body = Vec::new();
+    while let Some(part) = answer.chunk().await.map_err(|_| Problem::Offline)? {
+        if body.len() + part.len() > MAX_ANSWER {
+            return Err(Problem::Unreadable);
+        }
+        body.extend_from_slice(&part);
+    }
+    serde_json::from_slice(&body).map_err(|_| Problem::Unreadable)
 }
 
 struct Found<R: Runtime> {
@@ -172,18 +223,36 @@ impl<R: Runtime> Release for Found<R> {
         }))
     }
 
-    fn install(&self, setup: &[u8]) -> Problem {
-        // Ends the app if the setup started.
-        let done = self.update.install(setup);
-        tray::set_visible(&self.app, true);
-        done.map_or_else(|error| of_install(&error), |()| Problem::Refused)
+    fn is_of(&self, setup: &[u8]) -> bool {
+        self.update.verify(setup).is_ok()
+    }
+
+    fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem> {
+        let name = format!("Playprint-{}-setup.exe", self.version());
+        let held = Held::write(&name, setup).map_err(|error| of_disk(&error))?;
+        // Verified where it is, now that nobody can change it.
+        let written = held.read().map_err(|error| of_disk(&error))?;
+        let verified = self.update.verify(&written);
+        verified.map_err(|error| of_download(&error))?;
+        if !written.starts_with(PROGRAM) {
+            return Err(Problem::Forged);
+        }
+        Ok(Box::new(move || {
+            // Else it stays near the clock until the mouse goes over it.
+            tray::set_visible(&self.app, false);
+            match held.start(&ARGUMENTS) {
+                Ok(_) => std::process::exit(0),
+                Err(error) => {
+                    tray::set_visible(&self.app, true);
+                    of_disk(&error)
+                }
+            }
+        }))
     }
 }
 
 fn of_check(error: &Error) -> Problem {
     match error {
-        Error::Reqwest(error) if error.is_decode() && !error.is_timeout() => Problem::Unreadable,
-        Error::Reqwest(_) => Problem::Offline,
         Error::Serialization(_)
         | Error::Semver(_)
         | Error::UrlParse(_)
@@ -198,27 +267,18 @@ fn of_download(error: &Error) -> Problem {
         Error::Reqwest(error) if error.is_connect() => Problem::Offline,
         Error::Reqwest(_) => Problem::Cut,
         Error::Network(_) => Problem::Unavailable,
-        error => of_install(error),
-    }
-}
-
-fn of_install(error: &Error) -> Problem {
-    use std::io::ErrorKind;
-    match error {
         Error::Minisign(_)
         | Error::Base64(_)
         | Error::SignatureUtf8(_)
         | Error::SignedVersionMismatch { .. }
-        | Error::MissingSignedVersion
-        | Error::InvalidUpdaterFormat => Problem::Forged,
-        Error::Io(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::StorageFull | ErrorKind::QuotaExceeded
-            ) =>
-        {
-            Problem::Full
-        }
+        | Error::MissingSignedVersion => Problem::Forged,
+        _ => Problem::Cut,
+    }
+}
+
+fn of_disk(error: &io::Error) -> Problem {
+    match error.kind() {
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => Problem::Full,
         _ => Problem::Refused,
     }
 }

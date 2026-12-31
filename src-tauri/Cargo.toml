@@ -23,11 +23,13 @@ tauri-plugin-dialog = "2"
 tauri-plugin-single-instance = "2"
 # Windows' own TLS, like the covers. The page has no right on it.
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy"] }
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_UI_Controls",
@@ -39,13 +41,11 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
-tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security",
-  "Win32_Storage_FileSystem",
   "Win32_System_IO",
   "Win32_System_Ioctl",
   "Win32_System_StationsAndDesktops",

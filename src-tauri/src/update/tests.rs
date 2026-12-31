@@ -6,6 +6,10 @@ use super::*;
 #[derive(Default)]
 struct World {
     refused: AtomicBool,
+    /// The player says no once the check has begun.
+    refuses_late: AtomicBool,
+    /// The file kept is no longer the one of its version.
+    is_stale: AtomicBool,
     game: Mutex<Option<String>>,
     checks: AtomicUsize,
     downloads: AtomicUsize,
@@ -71,15 +75,16 @@ impl Release for FakeRelease {
         let problem = self.0.download.lock().unwrap().clone();
         problem.map_or(Ok(vec![1]), Err)
     }
-    fn install(&self, setup: &[u8]) -> Problem {
+    fn is_of(&self, setup: &[u8]) -> bool {
+        setup == [1] && !self.0.is_stale.load(Ordering::Relaxed)
+    }
+    fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem> {
         assert_eq!(setup, [1]);
-        self.0.installs.fetch_add(1, Ordering::Relaxed);
-        self.0
-            .install
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(Problem::Refused)
+        Ok(Box::new(|| {
+            self.0.installs.fetch_add(1, Ordering::Relaxed);
+            let problem = self.0.install.lock().unwrap().clone();
+            problem.unwrap_or(Problem::Refused)
+        }))
     }
 }
 
@@ -88,6 +93,9 @@ impl Host for FakeHost {
         !self.0.refused.load(Ordering::Relaxed)
     }
     fn running_game(&self) -> Option<String> {
+        self.open_game()
+    }
+    fn open_game(&self) -> Option<String> {
         self.0.game.lock().unwrap().clone()
     }
     fn checked(&self) {
@@ -96,7 +104,11 @@ impl Host for FakeHost {
     fn replace(&self, _: &str, launch: &mut dyn FnMut() -> Problem) -> Problem {
         launch()
     }
-    fn changed(&self) {}
+    fn changed(&self) {
+        if self.0.refuses_late.load(Ordering::Relaxed) {
+            self.0.refused.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn world() -> (Shared, Arc<Updates>) {
@@ -283,9 +295,9 @@ fn a_game_refuses_the_download_and_the_installation() {
     // Closed: nothing starts by itself, and nothing is downloaded again.
     *world.game.lock().unwrap() = None;
     updates.tick(Instant::now() + HOUR * 48);
-    assert_eq!(world.count(), [1, 1, 0]);
+    assert_eq!(world.count(), [2, 1, 0]);
     updates.install();
-    assert_eq!(world.count(), [1, 1, 1]);
+    assert_eq!(world.count(), [2, 1, 1]);
 }
 
 #[test]
@@ -315,6 +327,86 @@ fn later_lasts_until_another_version() {
     assert_eq!(view.offer.unwrap().version, "9.2.0");
 }
 
+/// Downloaded, then left for later because of a game.
+fn ready() -> (Shared, Arc<Updates>) {
+    let (world, updates) = offered();
+    *world.during.lock().unwrap() = Some(Box::new(|world, _| {
+        *world.game.lock().unwrap() = Some("Lune Rousse".into());
+    }));
+    updates.download();
+    *world.game.lock().unwrap() = None;
+    updates.postpone();
+    let view = updates.view();
+    assert_eq!((view.phase, view.postponed), (Phase::Ready, true));
+    (world, updates)
+}
+
+#[test]
+fn a_version_that_waits_stops_no_check() {
+    let (world, updates) = ready();
+    updates.tick(Instant::now() + HOUR * 25);
+    assert_eq!(world.count(), [2, 1, 0]);
+    updates.check(true, Instant::now());
+    assert_eq!(world.count(), [3, 1, 0]);
+    // The same version: its file stays, and so does "Plus tard".
+    let view = updates.view();
+    assert_eq!((view.phase, view.postponed), (Phase::Ready, true));
+    // Without an answer, it stays too.
+    *world.found.lock().unwrap() = Some(Err(Problem::Offline));
+    updates.check(true, Instant::now());
+    assert_eq!(updates.view().phase, Phase::Ready);
+    updates.install();
+    assert_eq!(world.count(), [4, 1, 1]);
+}
+
+#[test]
+fn a_higher_version_takes_the_place_of_the_file_that_waits() {
+    for by_click in [true, false] {
+        let (world, updates) = ready();
+        *world.found.lock().unwrap() = Some(Ok("9.2.0"));
+        if by_click {
+            updates.check(true, Instant::now());
+        } else {
+            updates.tick(Instant::now() + HOUR * 25);
+        }
+        let view = updates.view();
+        assert_eq!((view.phase, view.postponed), (Phase::Available, false));
+        assert_eq!(view.offer.unwrap().version, "9.2.0");
+        updates.install();
+        assert_eq!(world.count(), [2, 1, 0], "the earlier file is gone");
+        updates.download();
+        assert_eq!(world.count(), [2, 2, 1]);
+    }
+}
+
+#[test]
+fn a_file_that_is_no_longer_the_right_one_or_was_taken_back_is_dropped() {
+    let (world, updates) = ready();
+    world.is_stale.store(true, Ordering::Relaxed);
+    updates.check(true, Instant::now());
+    assert_eq!(updates.view().phase, Phase::Available);
+
+    let (world, updates) = ready();
+    *world.found.lock().unwrap() = None;
+    updates.check(true, Instant::now());
+    assert_eq!(updates.view().phase, Phase::UpToDate);
+    updates.install();
+    assert_eq!(world.count(), [2, 1, 0]);
+}
+
+#[test]
+fn a_no_said_just_before_the_request_stops_it() {
+    let (world, updates) = world();
+    world.refuses_late.store(true, Ordering::Relaxed);
+    updates.tick(Instant::now());
+    assert_eq!(world.count(), [0, 0, 0]);
+    // Nothing was asked: a yes is followed at once.
+    world.refuses_late.store(false, Ordering::Relaxed);
+    world.refused.store(false, Ordering::Relaxed);
+    updates.tick(Instant::now());
+    assert_eq!(world.count(), [1, 0, 0]);
+}
+
 #[test]
 fn what_became_of_the_setup_is_known_at_the_next_start() {
     let of = |installing: &str| Outcome::of(installing.into(), "9.1.0");
@@ -330,4 +422,7 @@ fn notes_are_short_plain_lines() {
     let long = plain(&format!("- {}\n{}", "é".repeat(500), "a\n".repeat(50)));
     assert_eq!(long.len(), MAX_NOTES);
     assert_eq!(long[0].chars().count(), MAX_NOTE_CHARS);
+    // Little is read, whatever the size.
+    let far = format!("{}\nLoin", "\n".repeat(MAX_READ_CHARS));
+    assert!(plain(&far).is_empty());
 }

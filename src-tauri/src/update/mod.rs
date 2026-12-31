@@ -1,9 +1,10 @@
 //! New versions of Playprint: asked of GitHub, downloaded and installed only
 //! when the player says so.
 //!
-//! - Playprint only asks by itself if the player was told and did not say no
-//!   (`Host::may_check`), once after the start, then once a day. That failure is
-//!   silent, and a try that failed waits for its day like the others.
+//! - Playprint only asks by itself if the player was told, did not say no and
+//!   activated the tracking (`Host::may_check`): after the start, then once a day,
+//!   also while a version waits. That failure is silent, and a try that failed
+//!   waits for its day like the others.
 //! - Nothing is downloaded nor installed without a click, nor while a game
 //!   runs. It is looked at again just before installing.
 //! - Whatever fails, this Playprint goes on: `Host::replace` undoes what it did.
@@ -12,6 +13,7 @@
 //! and `shell.rs` for the rest of the app.
 
 mod github;
+mod held;
 mod shell;
 
 use std::fmt;
@@ -27,6 +29,8 @@ const DAY: Duration = Duration::from_hours(24);
 /// What is shown of the notes of a version.
 const MAX_NOTES: usize = 6;
 const MAX_NOTE_CHARS: usize = 160;
+/// What is read of them, before anything else is done with it.
+const MAX_READ_CHARS: usize = 2_000;
 
 /// Why there is no new version, in the player's words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,15 +121,23 @@ pub trait Release: Send + Sync {
         progress: &(dyn Fn(u64, Option<u64>) + Sync),
         cancel: &Cancel,
     ) -> Result<Vec<u8>, Problem>;
-    /// Starts the setup and ends this Playprint: only comes back if it failed.
-    fn install(&self, setup: &[u8]) -> Problem;
+    /// Whether this file, kept since its download, is the one of this version.
+    fn is_of(&self, setup: &[u8]) -> bool;
+    /// Verifies the setup again and makes it ready to run. What is returned
+    /// starts it and ends this Playprint: it only comes back if it failed.
+    fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem>;
 }
+
+pub type Launch<'a> = Box<dyn FnMut() -> Problem + 'a>;
 
 /// The rest of the app.
 pub trait Host: Send + Sync {
     /// Whether Playprint may ask by itself, read again each time.
     fn may_check(&self) -> bool;
+    /// Among the games already seen.
     fn running_game(&self) -> Option<String>;
+    /// Among all that runs: for what the player pressed.
+    fn open_game(&self) -> Option<String>;
     /// GitHub answered.
     fn checked(&self);
     /// Makes everything ready, then calls `launch`. Only comes back if this
@@ -270,7 +282,7 @@ impl Updates {
     pub fn tick(&self, now: Instant) {
         let tried = self.state().tried;
         let is_due = tried.is_none_or(|tried| now.saturating_duration_since(tried) >= DAY);
-        if is_due && self.host.may_check() && self.host.running_game().is_none() {
+        if is_due && self.host.running_game().is_none() && self.host.may_check() {
             self.check(false, now);
         }
     }
@@ -291,7 +303,7 @@ impl Updates {
             (state.check, state.tried) = (Some(asked), Some(now));
             true
         });
-        if !starts {
+        if !starts || !(asked || self.is_still_allowed()) {
             return;
         }
         let found = self.source.check();
@@ -305,7 +317,12 @@ impl Updates {
                 return;
             }
             match found {
+                // The file already there is good for this answer too.
+                Ok(Some(same)) if state.keeps_its_setup(&*same) => state.offer = Some(same),
                 Ok(offer) => {
+                    if state.setup.take().is_some() {
+                        state.failure = None;
+                    }
                     state.phase = match offer {
                         Some(_) => Phase::Available,
                         None => Phase::UpToDate,
@@ -321,6 +338,17 @@ impl Updates {
                 Err(_) => {}
             }
         });
+    }
+
+    /// Read again right before the request. A click meanwhile takes it over.
+    fn is_still_allowed(&self) -> bool {
+        self.host.may_check()
+            || self.change(|state| {
+                if state.check == Some(false) {
+                    (state.check, state.tried) = (None, None);
+                }
+                state.check.is_some()
+            })
     }
 
     /// Downloads the version on offer, then installs it.
@@ -341,7 +369,7 @@ impl Updates {
         let Some((release, cancel)) = started else {
             return;
         };
-        let downloaded = match self.host.running_game() {
+        let downloaded = match self.host.open_game() {
             Some(game) => Err(Problem::Game(game)),
             None => release.download(&|received, total| self.progress(received, total), &cancel),
         };
@@ -410,11 +438,12 @@ impl Updates {
         let Some((release, setup)) = started else {
             return;
         };
-        let problem = match self.host.running_game() {
+        let problem = match self.host.open_game() {
             Some(game) => Problem::Game(game),
-            None => self
-                .host
-                .replace(release.version(), &mut || release.install(&setup)),
+            None => match release.prepare(&setup) {
+                Ok(mut launch) => self.host.replace(release.version(), &mut *launch),
+                Err(problem) => problem,
+            },
         };
         self.change(|state| {
             // What is not authentic is dropped: another download may be.
@@ -446,13 +475,29 @@ impl Updates {
 impl Phase {
     /// Another answer of GitHub may take its place.
     fn may_change(self) -> bool {
-        matches!(self, Self::Idle | Self::UpToDate | Self::Available)
+        matches!(
+            self,
+            Self::Idle | Self::UpToDate | Self::Available | Self::Ready
+        )
+    }
+}
+
+impl State {
+    fn keeps_its_setup(&self, release: &dyn Release) -> bool {
+        let is_same = |offer: &Arc<dyn Release>| offer.version() == release.version();
+        self.phase == Phase::Ready
+            && self.offer.as_ref().is_some_and(is_same)
+            && self
+                .setup
+                .as_ref()
+                .is_some_and(|setup| release.is_of(setup))
     }
 }
 
 /// The notes come from a file on the network: short lines of plain text.
 fn plain(notes: &str) -> Vec<String> {
-    notes
+    let read = notes.char_indices().nth(MAX_READ_CHARS);
+    notes[..read.map_or(notes.len(), |(end, _)| end)]
         .lines()
         .map(|line| {
             let line: String = line.chars().filter(|c| !c.is_control()).collect();

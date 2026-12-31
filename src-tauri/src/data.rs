@@ -180,11 +180,13 @@ impl<'a> Whole<'a> {
                 .follow(|tracker| tracker.set_update_installing(version))
                 .and_then(|marked| marked.map_err(|error| error.to_string()))
         };
-        // The copy took a moment: it is looked at again at the very end.
-        let running = self.tracking.follow(Tracker::running_game);
-        let problem = match (running, mark(Some(version))) {
-            (Ok(Some(game)), _) => Problem::Game(game),
+        let marked = mark(Some(version));
+        // The copy took a moment and nothing was observed meanwhile: what is open
+        // is looked at on its own, last.
+        let open = self.tracking.follow(Tracker::open_game);
+        let problem = match (marked, open) {
             (Err(error), _) | (_, Err(error)) => Problem::Data(error),
+            (_, Ok(Some(game))) => Problem::Game(game),
             _ => launch(),
         };
         let _ = mark(None);
@@ -348,6 +350,16 @@ pub fn replace_app(app: &AppHandle, version: &str, launch: &mut dyn FnMut() -> P
     problem
 }
 
+/// This Playprint is the new version, and it started: what the one before kept
+/// in case it would not can go.
+pub fn forget_old_versions(app: &AppHandle) {
+    app.state::<Data>().vault.forget_old_copies();
+    // Kept by `installer/hooks.nsh`.
+    if let Ok(program) = std::env::current_exe() {
+        let _ = std::fs::remove_file(program.with_added_extension("old"));
+    }
+}
+
 /// What the other parts of the app keep in memory comes from the new data.
 fn follow_new_data(app: &AppHandle) {
     let theme = app.state::<Tracking>().with(|tracker| tracker.theme());
@@ -367,6 +379,8 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use playprint_core::covers::{Cancel, Failed, PlayerImage, Reply, Transport};
+    use playprint_core::observe::{Foreground, Observer, ProcessId, SystemClock};
+    use playprint_core::store::Store;
 
     use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
@@ -1176,6 +1190,81 @@ mod tests {
         let whole = pc.whole();
         let closed = whole.close();
         whole.replace_app(&closed, "9.1.0", (1_800_000_000_000, SAID), launch)
+    }
+
+    /// A game that starts right after the copy was written: never observed.
+    struct LateGame {
+        copies: PathBuf,
+        game: String,
+        looks: Arc<AtomicU64>,
+    }
+
+    impl Observer for LateGame {
+        fn foreground(&mut self) -> Foreground {
+            Foreground::None
+        }
+        fn is_running(&mut self, _: ProcessId) -> bool {
+            unreachable!("no game was ever seen")
+        }
+        fn session_locked(&mut self) -> Option<bool> {
+            Some(false)
+        }
+        fn programs(&mut self) -> Vec<String> {
+            self.looks.fetch_add(1, Ordering::SeqCst);
+            let is_copied = std::fs::read_dir(&self.copies).is_ok_and(|all| all.count() > 0);
+            is_copied.then(|| self.game.clone()).into_iter().collect()
+        }
+    }
+
+    #[test]
+    fn a_game_that_starts_during_the_copy_stops_the_setup() {
+        for (active, paused) in [(true, false), (true, true), (false, false)] {
+            let pc = Pc::new();
+            let looks = Arc::<AtomicU64>::default();
+            let late = LateGame {
+                copies: pc.folder.path().join("data").join("copies"),
+                game: pc
+                    .folder
+                    .path()
+                    .join("Lune Rousse.exe")
+                    .display()
+                    .to_string(),
+                looks: looks.clone(),
+            };
+            {
+                let mut held = pc.tracking.held().lock().unwrap();
+                *held = Err(String::new());
+                let store = Store::open(&pc.vault.database()).unwrap();
+                let clock = Box::new(SystemClock::new());
+                let mut tracker = Tracker::new(store, clock, Box::new(late)).unwrap();
+                if active {
+                    tracker.activate().unwrap();
+                    tracker.set_paused(paused);
+                }
+                tracker.tick();
+                assert_eq!(tracker.open_game(), None, "not open yet");
+                *held = Ok(tracker);
+            }
+            let mut launches = 0;
+            let problem = update(&pc, &mut || {
+                launches += 1;
+                Problem::Refused
+            });
+            if active {
+                assert_eq!(problem, Problem::Game("Lune Rousse".into()));
+                assert_eq!((launches, looks.load(Ordering::SeqCst)), (0, 2));
+            } else {
+                // The player never agreed: no program is looked at.
+                assert_eq!((launches, looks.load(Ordering::SeqCst)), (1, 0));
+            }
+            // Nothing was recorded, and all goes on.
+            let left = pc.tracking.follow(|tracker| {
+                let sessions = tracker.overview(&Local).unwrap().recent.len();
+                (sessions, tracker.take_update_installing().unwrap())
+            });
+            assert_eq!(left.unwrap(), (0, None));
+            assert!(copies(&pc).is_empty() && pc.tracking.enter().is_ok());
+        }
     }
 
     fn copies(pc: &Pc) -> Vec<PathBuf> {
