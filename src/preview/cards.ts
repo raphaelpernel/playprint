@@ -14,7 +14,7 @@ export interface CardCase {
   covers: (game: number) => string[];
 }
 
-const YEAR: Span = { from: "2026-01-01", to: "2026-12-31", unit: "month" };
+export const YEAR: Span = { from: "2026-01-01", to: "2026-12-31", unit: "month" };
 const DECEMBER: Span = { from: "2026-12-01", to: "2026-12-31", unit: "day" };
 const FEBRUARY: Span = { from: "2026-02-01", to: "2026-02-28", unit: "day" };
 const WEEK: Span = { from: "2026-12-07", to: "2026-12-13", unit: "day" };
@@ -26,7 +26,7 @@ const LONG = "La Très Longue Chronique des Royaumes Oubliés du Nord : Édition
 const SCENES: Scene[] = ["planet", "islands", "city", "garden", "rally", "fort", "tide"];
 const PLACES = ["Brume", "Sel", "Cuivre", "Craie", "Laine", "Papier", "Ardoise", "Janvier"];
 const KINDS = ["Vallée de", "Forge de", "Tour de", "Port de", "Route de"];
-const MANY = [A, B, C].concat(
+export const MANY = [A, B, C].concat(
   Array.from({ length: 37 }, (_, index) => `${KINDS[index % 5]} ${PLACES[index % 8]}`),
 );
 
@@ -34,7 +34,7 @@ const random = (seed: number) => () => (seed = (seed * 16807) % 2147483647) / 21
 
 /** `share` gives each game its chance to be the one of a session; `hours` says how
  *  much is played at a moment of the period, from 0 to 1. */
-function invented(
+export function invented(
   { from, to }: Span,
   games: string[],
   share: (rank: number) => number,
@@ -66,8 +66,8 @@ function invented(
 }
 
 /** A year with its seasons. */
-const seasons = (part: number) => 0.42 + 0.3 * Math.sin(part * 14 + 1) * Math.cos(part * 5);
-const slowly = (rank: number) => 0.58 ** rank;
+export const seasons = (part: number) => 0.42 + 0.3 * Math.sin(part * 14 + 1) * Math.cos(part * 5);
+export const slowly = (rank: number) => 0.58 ** rank;
 const at = (day: string, game: string, minutes: number): Played => ({ day, game, minutes });
 
 const week = [
@@ -106,7 +106,7 @@ const sunday = (minutes: number) => [
 const renamed = (names: string[]) =>
   week.map((one) => ({ ...one, game: names[[A, B, C].indexOf(one.game)] ?? one.game }));
 
-const drawn: Record<string, Drawn> = Object.fromEntries(
+export const drawn: Record<string, Drawn> = Object.fromEntries(
   [...MANY, LONG].map((name, index) => [
     name,
     {

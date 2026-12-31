@@ -83,6 +83,7 @@ fn main() {
             commands::install_update,
             commands::postpone_update,
             commands::dismiss_update,
+            share::rewind,
             share::open_card,
             share::share_figures,
             share::set_hidden_games,

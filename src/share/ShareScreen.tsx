@@ -27,11 +27,13 @@ const makeImages = () =>
     cancel: cancelImage,
   });
 
-/** Turns the period of Aperçu into an image. Nothing is sent: it goes to the
+/** Turns the period of Aperçu, or a year of the Rewind, into an image. Nothing is sent: it goes to the
  *  clipboard or to a file, on a click. */
 export function ShareScreen(props: {
   overview: Overview;
   period: Period;
+  /** Where the way back leads. */
+  from: "Aperçu" | "Rewind";
   onBack: () => void;
 }) {
   const { overview, period } = props;
@@ -68,7 +70,7 @@ export function ShareScreen(props: {
       <header className="share-top">
         <button type="button" id="back" className="back" onClick={props.onBack}>
           <Icon name="back" />
-          Aperçu
+          {props.from}
         </button>
         <h1>Partage</h1>
         <p className="share-private">

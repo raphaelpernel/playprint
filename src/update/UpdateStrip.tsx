@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   cancelUpdate,
   dismissUpdate,
@@ -14,18 +14,37 @@ import { Notes, Progress } from "./Progress";
 import { rereadUpdate, useUpdate } from "./updates";
 import { FIRST_NOTES, hasMoreNotes, phaseText, stripOf, type Strip } from "./updateText";
 
+/** Longer than a double click. */
+const SECOND_CLICK_MS = 700;
+
 /** Quiet, under the screens: it covers nothing and moves nothing already read. */
 export function UpdateStrip(props: {
   /** A game runs, even behind this window. */
   playing: boolean;
   /** Réglages is open: it already shows the updates. */
   settings: boolean;
+  /** The Rewind fills the window. */
+  away: boolean;
   /** Opens the part "Mises à jour" of Réglages. */
   onDetails: () => void;
 }) {
   const update = useUpdate();
   const strip = stripOf(update, props);
   const [failure, setFailure] = useState("");
+  // Its buttons come right under those of the Rewind: the end of a double click on
+  // "Partager" must not start an update.
+  const { away } = props;
+  const [wasAway, setWasAway] = useState(away);
+  const [isHeld, setIsHeld] = useState(false);
+  if (wasAway !== away) {
+    setWasAway(away);
+    setIsHeld(!away);
+  }
+  useEffect(() => {
+    if (!isHeld) return;
+    const over = setTimeout(() => setIsHeld(false), SECOND_CLICK_MS);
+    return () => clearTimeout(over);
+  }, [isHeld]);
   useKeptFocus(".update-strip", ".update-strip", ".content");
 
   const act = (action: () => Promise<unknown>) => () => {
@@ -43,6 +62,7 @@ export function UpdateStrip(props: {
           className="update-strip"
           aria-label="Mise à jour de Playprint"
           tabIndex={-1}
+          inert={isHeld}
         >
           <Content
             update={update}

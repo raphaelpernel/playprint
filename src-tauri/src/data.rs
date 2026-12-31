@@ -2115,6 +2115,55 @@ mod tests {
         pc
     }
 
+    /// The years of the Rewind, beside what Aperçu says at that instant.
+    #[test]
+    fn the_rewind_reads_the_data_that_is_there_and_never_half_of_it() {
+        let read = |pc: &Pc| {
+            pc.tracking.with(|tracker| {
+                let rewind = tracker.rewind(&Local).unwrap();
+                let years: u64 = rewind.years.iter().map(|year| year.total_ms).sum();
+                let total = tracker.overview(&Local).unwrap().total_ms;
+                assert_eq!((years, rewind.total_ms), (total, total));
+                total
+            })
+        };
+        let [erase, restore] = replacements();
+        for (replace, is_erased) in [(erase, true), (restore, false)] {
+            let pc = Pc::new();
+            let evening = Evening::on(&pc);
+            evening.play(&pc, true);
+            evening.pass(&pc, 100);
+            evening.play(&pc, false);
+            evening.pass(&pc, 200);
+            let before = read(&pc).unwrap();
+            assert!(before > 0);
+            // The gate is closed: reading waits for nothing, as Aperçu does.
+            replace(&pc, &|| assert_eq!(read(&pc), Ok(before)));
+            let after = read(&pc).unwrap();
+            assert_eq!(after, if is_erased { 0 } else { before });
+        }
+
+        // While the setup of an update holds everything, and after its refusal.
+        let pc = Pc::new();
+        let evening = Evening::on(&pc);
+        evening.play(&pc, true);
+        evening.pass(&pc, 100);
+        evening.play(&pc, false);
+        evening.pass(&pc, 200);
+        let before = read(&pc).unwrap();
+        let mut launches = 0;
+        update(&pc, &mut || {
+            launches += 1;
+            assert_eq!(read(&pc), Ok(before));
+            Problem::Refused
+        });
+        assert_eq!((launches, read(&pc)), (1, Ok(before)));
+
+        // Data that is not there gives no year at all.
+        *pc.tracking.held().lock().unwrap() = Err("closed".into());
+        assert_eq!(read(&pc), Err("closed".into()));
+    }
+
     fn date_of(pc: &Pc) -> Option<i64> {
         let date = pc.tracking.with(Tracker::update_checked);
         date.unwrap().unwrap()

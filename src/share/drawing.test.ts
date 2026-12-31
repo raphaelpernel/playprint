@@ -621,6 +621,24 @@ test("one game lights its own zones only", () => {
   }
 });
 
+test("one zone keeps its colours while the others fade", () => {
+  const figures = CARDS["year"]?.figures ?? never();
+  const print = prepare(figures);
+  const paint = (more: Partial<Parameters<typeof drawEmpreinte>[2]>) => {
+    const { ctx, stops } = recorder();
+    drawEmpreinte(ctx, print, { ...placed, ...more });
+    return stops;
+  };
+  const [plain, lit] = [paint({}), paint({ focus: { zone: 4, strength: 1 } })];
+  figures.zones.forEach((_, zone) => {
+    const middle = (zone + 0.5) / 12;
+    lit.forEach((stops, line) => {
+      if (zone === 4) expect(colourAt(stops, middle)).toEqual(colourAt(plain[line] ?? [], middle));
+      else expect(alphaAt(stops, middle)).toBeLessThan(0.3);
+    });
+  });
+});
+
 test("almost nothing played gives the strengthened drawing", () => {
   const strong = CASES.filter(([, { figures }]) => prepare(figures).strong === 1).map(([name]) => name);
   expect(strong).toEqual(["zone", "two", "sunday0", "twoMonth", "twoWeek", "seconds"]);
