@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { Card } from "../share/Card";
+import { movingRatio, paintScene } from "../rewind/scene";
 import { cardColours, type CardTheme } from "../share/colours";
 import { drawEmpreinte } from "../share/empreinte";
 import { cardFile, type CardRequest } from "../share/file";
@@ -29,6 +30,7 @@ export function showCard(name: string, width: string, view: string, theme: Event
     );
     const fact = factText(request.figures);
     if (view === "motion") return <Motion request={request} />;
+    if (view === "rewind") return <Rewind request={request} />;
     if (view === "file") return <File request={request} />;
     return (
       <main className="preview-cards" data-card={side}>
@@ -69,20 +71,23 @@ const place = (list: number[], part: number) =>
  *  animation frame. Reading a pixel waits for the pictures: once after some frames,
  *  on a new canvas each time, since a canvas that is often read leaves the graphics
  *  card. First the zones that come one after the other, then only the light. */
-function cost(request: CardRequest, print: Print): string {
+function cost(
+  { width, height }: { width: number; height: number },
+  draw: (ctx: CanvasRenderingContext2D, at: number) => void,
+): string {
   const [ROUNDS, FRAMES] = [15, 8];
   const measure = (name: string, momentOf: (part: number) => number) => {
     const [works, wholes]: [number[], number[]] = [[], []];
     for (let round = -2; round < ROUNDS; round++) {
       // One more column than what is painted: a frame that covers everything would
       // make the browser forget the ones before.
-      const canvas = Object.assign(document.createElement("canvas"), { width: 901, height: 720 });
+      const canvas = Object.assign(document.createElement("canvas"), { width: width + 1, height });
       const ctx = canvas.getContext("2d");
       if (!ctx) return "";
-      drawMoment(ctx, request, print, momentOf(0));
+      draw(ctx, momentOf(0));
       const begun = performance.now();
       for (let frame = 0; frame < FRAMES; frame++) {
-        drawMoment(ctx, request, print, momentOf((Math.max(0, round) + frame / FRAMES) / ROUNDS));
+        draw(ctx, momentOf((Math.max(0, round) + frame / FRAMES) / ROUNDS));
       }
       const worked = performance.now();
       ctx.getImageData(0, 0, 1, 1);
@@ -100,7 +105,9 @@ function cost(request: CardRequest, print: Print): string {
 function Motion({ request }: { request: CardRequest }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const print = useMemo(() => prepare(request.figures), [request]);
-  const [paid] = useState(() => cost(request, print));
+  const [paid] = useState(() =>
+    cost({ width: 900, height: 720 }, (ctx, at) => drawMoment(ctx, request, print, at)),
+  );
   const [pace, setPace] = useState("Rythme : en attente d’un écran.");
   useEffect(() => {
     const ctx = canvas.current?.getContext("2d");
@@ -130,6 +137,56 @@ function Motion({ request }: { request: CardRequest }) {
       <p id="measure">
         {paid} {pace}
       </p>
+    </main>
+  );
+}
+
+/** The place of the drawing of the Rewind in windows of 1024 x 680, 1280 x 800 and
+ *  2560 x 1080, then the second one on a screen at 200 %. */
+const PLACES = [
+  { width: 566, height: 528, ratio: 1 },
+  { width: 717, height: 648, ratio: 1 },
+  { width: 977, height: 928, ratio: 1 },
+  { width: 717, height: 648, ratio: 2 },
+];
+
+/** What a frame of the Rewind costs, with the names of its months. */
+function Rewind({ request }: { request: CardRequest }) {
+  const [paid] = useState(() => {
+    const print = prepare(request.figures);
+    const colours = cardColours(request.theme);
+    return PLACES.map((size) => {
+      const { width, height } = size;
+      const ratio = movingRatio(width, height, size.ratio);
+      const canvas = { width: Math.round(width * ratio), height: Math.round(height * ratio) };
+      const said = cost(canvas, (ctx, at) => {
+        const game = Math.floor(at - 2.4);
+        const part = (at - 2.4) % 1;
+        paintScene(ctx, {
+          year: request.figures,
+          print,
+          colours,
+          width,
+          height,
+          ratio,
+          progress: Math.min(1, at / 2),
+          // Two games, then the month of an anecdote.
+          focus:
+            game >= 0
+              ? { ...(game < 2 ? { game } : { zone: 8 }), strength: Math.min(1, part * 5, (1 - part) * 5) }
+              : undefined,
+        });
+      });
+      return `${width} × ${height} à ${size.ratio * 100} %. ${said}`;
+    });
+  });
+  return (
+    <main className="preview-cards" data-card={request.theme}>
+      <div id="measure">
+        {paid.map((line) => (
+          <p key={line}>{line}</p>
+        ))}
+      </div>
     </main>
   );
 }

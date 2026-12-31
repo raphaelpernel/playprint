@@ -5,6 +5,7 @@
  *  /preview.html?state=playing&screen=game&game=2&file=slow
  *  /preview.html?state=startupRefused&screen=settings
  *  /preview.html?state=shareCopied&screen=share&period=year
+ *  /preview.html?state=rewindUsual&screen=rewind&view=podium
  *  /preview.html?screen=card&card=year&theme=dark&width=1600&view=card
  *  `game` is a place in the list of the state, `file` what choosing a file gives. */
 import { emit } from "@tauri-apps/api/event";
@@ -80,7 +81,9 @@ const realMatchMedia = window.matchMedia.bind(window);
 window.matchMedia = (query) =>
   query.includes("prefers-color-scheme")
     ? (theme as unknown as MediaQueryList)
-    : realMatchMedia(query);
+    : query.includes("prefers-reduced-motion") && state.rewind?.still
+      ? realMatchMedia("all")
+      : realMatchMedia(query);
 
 let coverDownload = true;
 let startup: StartupState = state.startup ?? "off";
@@ -148,6 +151,8 @@ const cardOf = (period: Period, without: number[]) => {
     kept().map(({ game }) => game).filter((game) => without.includes(idOf(game))),
   );
 };
+/** One for each question, then the figures. */
+const rewindAnswers = [...(state.rewind?.answers ?? [])];
 let savedAs = "";
 
 let maximized = false;
@@ -198,6 +203,18 @@ mockIPC(
           hidden,
           choice: cardChoice,
         };
+      case "rewind": {
+        const answer = rewindAnswers.shift();
+        if (answer === "slow") await new Promise(() => undefined);
+        if (answer) throw answer;
+        const years = statsOf(kept(), { kind: "year", year: Number(TODAY.slice(0, 4)) }, state.since).years;
+        return {
+          today: TODAY,
+          years: years.map((year) => cardOf({ kind: "year", year }, [])).filter(({ totalMs }) => totalMs > 0),
+          hidden,
+          choice: cardChoice,
+        };
+      }
       case "share_figures":
         await shared("figures");
         if (isStalled && hidden.length < (sent["hidden"] as number[]).length) {
@@ -476,7 +493,11 @@ function press(selector: string) {
 if (screen === "card") {
   // Nothing to open.
 } else if (screen === "settings") press("#nav-settings");
-else if (screen !== "overview" && screen !== "share") press("#nav-games");
+else if (screen === "rewind") {
+  press("#nav-rewind");
+  const view = address.get("view");
+  if (view) press(`#rewind-step-${view}`);
+} else if (screen !== "overview" && screen !== "share") press("#nav-games");
 if (screen === "game") {
   const place = address.get("game");
   const game =
@@ -539,11 +560,13 @@ function addSelector() {
   if (screen === "card") {
     add("card", Object.entries(CARDS).map(([key, { name }]) => [key, name]), "year");
     add("width", [["1600", "1600 px"], ["400", "400 px"], ["both", "Les deux"]], "1600");
-    add("view", [["card", "Carte"], ["motion", "Mouvement"], ["file", "Fichier"]], "card");
+    add("view", [["card", "Carte"], ["motion", "Mouvement"], ["rewind", "Coût du Rewind"], ["file", "Fichier"]], "card");
   } else add("state", Object.entries(STATES).map(([key, { name }]) => [key, name]), "playing");
   add("theme", [["system", "Système"], ["light", "Clair"], ["dark", "Sombre"]], "system");
-  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"], ["settings", "Réglages"], ["share", "Partage"], ["card", "Carte"]], "overview");
-  if (screen !== "card") add(
+  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"], ["settings", "Réglages"], ["share", "Partage"], ["rewind", "Rewind"], ["card", "Carte"]], "overview");
+  if (screen === "rewind") {
+    add("view", [["year", "Ton année"], ["podium", "Ton podium"], ["fact", "Ton anecdote"], ["print", "Ton empreinte"]], "year");
+  } else if (screen !== "card") add(
     "file",
     [
       ["found", "Fichier trouvé"],
