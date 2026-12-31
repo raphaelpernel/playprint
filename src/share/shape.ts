@@ -76,7 +76,13 @@ export interface Print {
   spots: Spot[];
 }
 
-export function prepare({ zones, unit, texture, totalMs, outsideTwoDaysMs }: ShareFigures): Print {
+/** What the drawing says of a period: also of one without any play. */
+export type Hours = Pick<
+  ShareFigures,
+  "zones" | "unit" | "texture" | "totalMs" | "outsideTwoDaysMs"
+>;
+
+export function prepare({ zones, unit, texture, totalMs, outsideTwoDaysMs }: Hours): Print {
   const most = Math.max(...zones.map((zone) => zone.totalMs), 0);
   /** From nothing, 0, to long enough to matter, 1. */
   const begun = (ms: number) => eased(clamp(ms / Math.max(1, Math.min(FEW, most * OF_MOST))));

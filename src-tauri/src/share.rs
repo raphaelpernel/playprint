@@ -12,7 +12,7 @@ use chrono::Local;
 use percent_encoding::percent_decode_str;
 use playprint_core::chosen::{Checks, PATIENCE};
 use playprint_core::engine::GameId;
-use playprint_core::share::{OpenCard, ShareFigures};
+use playprint_core::share::{OpenCard, Rewind, ShareFigures};
 use playprint_core::stats::Period;
 use playprint_core::store::CardChoice;
 use playprint_core::vault::Vault;
@@ -171,6 +171,14 @@ pub fn open_card(
         .follow(|tracker| tracker.open_card(opening, period, &Local))?
         .map_err(|error| error.to_string())?
         .ok_or_else(|| CHANGED.into())
+}
+
+/// The years of the player, for them alone.
+#[tauri::command(async)]
+pub fn rewind(tracking: State<'_, Tracking>) -> Result<Rewind, String> {
+    tracking
+        .with(|tracker| tracker.rewind(&Local))?
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]

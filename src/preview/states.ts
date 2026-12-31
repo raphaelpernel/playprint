@@ -1,5 +1,6 @@
 import type { CardChoice, Overview, StartupState, Summary, Update } from "../api";
 import type { Drawn } from "./art";
+import * as cards from "./cards";
 import { idOf, overviewOf, TODAY, type Played } from "./history";
 import type { Scene } from "./pictures";
 
@@ -30,6 +31,8 @@ export interface State {
   updateRefused?: string;
   /** The share screen: what was hidden before, what to press, what answers. */
   share?: ShareState;
+  /** The Rewind: what its figures answer, one question after the other. */
+  rewind?: RewindState;
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -43,6 +46,13 @@ export interface DataState {
   erase?: "slow" | (string & {});
   backup?: Summary;
   copy?: string;
+}
+
+export interface RewindState {
+  /** Then they come. `slow` never answers, another text is a refusal. */
+  answers?: ("slow" | (string & {}))[];
+  /** Windows asks for less movement. */
+  still?: boolean;
 }
 
 /** `slow` never answers, another text is a refusal. */
@@ -368,6 +378,36 @@ const shareState = (name: string, share: ShareState, history = several, nickname
 const COPY_IMAGE = ["#copy-image"];
 const SAVE_IMAGE = ["#save-image"];
 const HIDE = [`.share-games [title="${A}"]`];
+
+/** The usual year of the shared card, until today, after a first partial one. */
+const { invented: seasonal, seasons, slowly, MANY } = cards;
+const THIS_YEAR = { ...cards.YEAR, to: TODAY };
+const yearWith = (size: number) => seasonal(THIS_YEAR, MANY.slice(0, size), slowly, seasons, 170);
+const twelve = [
+  ...seasonal({ from: since, to: "2025-12-31", unit: "month" }, MANY.slice(0, 5), slowly, seasons, 170),
+  ...yearWith(12),
+  // Each one at least once.
+  ...MANY.slice(0, 12).map((game, index): Played => ({
+    day: `2026-${String(1 + (index % 11)).padStart(2, "0")}-17`,
+    game,
+    minutes: 40 + index * 5,
+  })),
+];
+const nights = yearWith(3);
+const rewindState = (
+  name: string,
+  history: Played[],
+  more: Partial<Pick<State, "rewind" | "share" | "since" | "overview">> = {},
+): State => ({
+  name: `Rewind : ${name}`,
+  history,
+  since: history.reduce((first, { day }) => (day < first ? day : first), TODAY),
+  overview: { ...calm(history), nickname: "Zoé" },
+  drawn: { ...DRAWN, ...cards.drawn },
+  ...more,
+});
+const retitled = (titles: Record<string, string>) =>
+  nights.map((one) => ({ ...one, game: titles[one.game] ?? one.game }));
 
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
@@ -840,4 +880,52 @@ export const STATES: Record<string, State> = {
   }),
   shareLoading: shareState("chiffres en attente", { figures: "slow" }),
   shareNothing: shareState("rien sur la période", {}, older.filter(({ day }) => day < "2026-11-20")),
+  rewindUsual: rewindState("année habituelle, 12 jeux", twelve),
+  rewindPlaying: rewindState("en jeu", twelve, {
+    overview: { ...overviewOf(twelve, live, STORES), status: { kind: "inGame", game: B } },
+  }),
+  rewindForty: rewindState("40 jeux", [
+    ...seasonal(THIS_YEAR, MANY, (rank) => (rank < 3 ? 6 - rank : 0.4), seasons, 170),
+    ...MANY.map((game, index): Played => ({
+      day: `2026-${String(1 + (index % 11)).padStart(2, "0")}-15`,
+      game,
+      minutes: 30,
+    })),
+  ]),
+  rewindOne: rewindState("un seul jeu", nights.map((one) => ({ ...one, game: A }))),
+  rewindTwo: rewindState("deux jeux", nights.map((one) => (one.game === C ? { ...one, game: A } : one))),
+  rewindTwoDays: rewindState("deux jours, sans anecdote", [at(12, A, 134), at(12, B, 52), at(13, A, 167)]),
+  rewindDay: rewindState("un seul jour", [at(13, A, 47)]),
+  rewindPartial: rewindState("année partielle", yearWith(6).filter(({ day }) => day >= "2026-08-21")),
+  rewindThousands: rewindState(
+    "3 000 heures",
+    seasonal(THIS_YEAR, MANY.slice(0, 5), slowly, () => 1, 480),
+  ),
+  rewindTitles: rewindState(
+    "titres très longs",
+    retitled({ [A]: LONG, [B]: "Anticonstitutionnellementissimement", [C]: `${LONG} 2` }),
+  ),
+  rewindScripts: rewindState(
+    "emoji et autres écritures",
+    retitled({ [A]: "🚀 Fusée 🛰️ Party 🎉", [B]: "星の海を渡る長い長い旅の物語", [C]: "مدينة الضباب القديمة" }),
+  ),
+  rewindHidden: rewindState("un jeu masqué au partage", twelve, { share: { hidden: [A] } }),
+  rewindAllHidden: rewindState("tout masqué au partage", twelve, { share: { hidden: MANY.slice(0, 12) } }),
+  rewindStill: rewindState("mouvements réduits", twelve, { rewind: { still: true } }),
+  rewindEmpty: rewindState("jamais joué", []),
+  rewindUpdate: {
+    ...rewindState("nouvelle version prête, à retrouver en partant", twelve),
+    update: { ...available, phase: { kind: "ready" } },
+  },
+  rewindUpdateDone: {
+    ...rewindState("mise à jour faite, à retrouver en partant", twelve),
+    update: { phase: { kind: "idle" }, outcome: { kind: "updated", version: "9.1.0" } },
+  },
+  rewindUpdateEmpty: { ...rewindState("jamais joué, nouvelle version", []), update: available },
+  rewindAhead: rewindState("horloge corrigée, rien à montrer", [{ day: "2027-01-01", game: A, minutes: 90 }]),
+  rewindInactive: newcomer("Rewind : suivi non activé", known, null),
+  rewindRefused: rewindState("illisible, puis réessayé", twelve, {
+    rewind: { answers: ["Les données locales ne sont pas accessibles (database is locked)."] },
+  }),
+  rewindLoading: rewindState("chiffres en attente, puis réessayé", twelve, { rewind: { answers: ["slow"] } }),
 };
