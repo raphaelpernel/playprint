@@ -13,13 +13,20 @@ import { lengthOf, LONGEST } from "../nickname";
 import { useShownTheme } from "../theme";
 import { TOP, type ShareFigures } from "./figures";
 import type { CardRequest } from "./file";
-import { words } from "./maker";
+import { nextNumber, words } from "./maker";
 import { coverAddresses } from "./pictures";
 import { shelf } from "./shelf";
 import { emptyText } from "./words";
 
 /** Long enough to finish a word before it is written on the disk. */
 const PAUSE_MS = 400;
+
+/** Figures come in a few milliseconds: so long means that something holds them. */
+const PATIENCE_MS = 5_000;
+const LATE = "Les chiffres tardent à venir. Réessaie dans un instant.";
+/** A game just hidden leaves the drawing with the new figures, or without them after
+ *  this. Three images of the screen: less would make every choice blink. */
+const COVER_MS = 50;
 
 /** One write after the other, across visits: the last choice is the last one kept,
  *  and a card that opens reads what the one before wrote. */
@@ -43,41 +50,55 @@ export function useCard(period: Period, settingsName: string | null) {
   const [failure, setFailure] = useState("");
   const [unkept, setUnkept] = useState({ hidden: "", choice: "" });
   const [load, setLoad] = useState(() => shelf());
+  /** The new figures were not there in time. */
+  const [late, setLate] = useState(false);
   const theme = useShownTheme();
   const art = useAllArt();
 
   /** Of the last question: an older answer that comes late is left out. */
   const turn = useRef(0);
+  const cover = useRef<ReturnType<typeof setTimeout>>(undefined);
   const ask = useCallback(
     (question: () => Promise<ShareFigures>) => {
       const mine = ++turn.current;
       setWaiting(true);
       setFailure("");
-      question().then(
-        (figures) => {
-          if (mine !== turn.current) return;
-          setRead(figures);
-          setWaiting(false);
-        },
-        (error: unknown) => {
-          if (mine !== turn.current) return;
-          setRead(undefined);
-          setFailure(words(error));
-          setWaiting(false);
-        },
-      );
+      /** The first end is the only one. */
+      const end = (figures: ShareFigures | undefined, failed: string) => {
+        if (mine !== turn.current) return;
+        turn.current++;
+        clearTimeout(cover.current);
+        cover.current = undefined;
+        setLate(false);
+        setRead(figures);
+        setFailure(failed);
+        setWaiting(false);
+      };
+      cover.current ??= setTimeout(() => setLate(true), COVER_MS);
+      const patience = setTimeout(() => end(undefined, LATE), PATIENCE_MS);
+      question()
+        .then(
+          (figures) => end(figures, ""),
+          (error: unknown) => end(undefined, words(error)),
+        )
+        .finally(() => clearTimeout(patience));
     },
     [],
   );
 
   const last = useRef<Promise<OpenCard>>(undefined);
-  /** The figures asked after an opening are the ones of that opening. */
-  const opening = useRef<Promise<unknown>>(Promise.resolve());
+  /** The number of the last opening that worked: figures are asked of its reading. */
+  const opening = useRef(Promise.resolve(0));
   /** `keep` is what the player chose on this screen, which may not be on the disk. */
   const open = useCallback(
     (keep: ReadonlySet<number> | undefined) => {
-      const opened = writes.then(() => openCard(period));
-      opening.current = opened.catch(() => undefined);
+      const number = nextNumber();
+      const opened = writes.then(() => openCard(number, period));
+      const before = opening.current;
+      opening.current = opened.then(
+        () => number,
+        () => before,
+      );
       ask(async () => {
         const next = await opened;
         // Opened again, or left: nobody waits for this one.
@@ -87,7 +108,7 @@ export function useCard(period: Period, settingsName: string | null) {
           setHidden(new Set(next.hidden));
           setChoice(next.choice);
         }
-        return readShareFigures(period, keep ? [...keep] : next.hidden);
+        return readShareFigures(number, period, keep ? [...keep] : next.hidden);
       });
       last.current = opened;
     },
@@ -95,6 +116,8 @@ export function useCard(period: Period, settingsName: string | null) {
   );
   const forget = useCallback(() => {
     turn.current++;
+    clearTimeout(cover.current);
+    cover.current = undefined;
     last.current = undefined;
   }, []);
   useEffect(() => {
@@ -104,10 +127,7 @@ export function useCard(period: Period, settingsName: string | null) {
 
   const hide = (next: ReadonlySet<number>) => {
     setHidden(next);
-    ask(async () => {
-      await opening.current;
-      return readShareFigures(period, [...next]);
-    });
+    ask(async () => readShareFigures(await opening.current, period, [...next]));
     write(
       () => setHiddenGames([...next]),
       (failed) => setUnkept((before) => ({ ...before, hidden: failed })),
@@ -163,15 +183,22 @@ export function useCard(period: Period, settingsName: string | null) {
     [read, theme, nickname, covers, load],
   );
 
+  // Seen at once, without waiting for anything: the words go with this drawing.
+  const stale = read?.games.some(({ id }) => hidden.has(id)) === true;
+
   return {
     card,
     hidden,
     choice,
     name,
-    /** What is on the screen, even during `waiting`. */
+    /** What is on the screen, even during `waiting`: see `stale` and `covered`. */
     request,
     /** What may leave: nothing while the figures are on their way. */
     ready: waiting || !read || emptyText(read) ? undefined : request,
+    /** It still has a game that was just hidden: none of its words may be said. */
+    stale,
+    /** Nor may it be seen any longer. */
+    covered: stale && late,
     theme,
     waiting,
     failure,

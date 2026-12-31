@@ -28,6 +28,8 @@ const B = idOf("Les Îles de Verre");
 let overview: Overview;
 let history: typeof state.history;
 let hidden: number[];
+/** The game that the reading of the card counts as in progress. */
+let running: number | null;
 let choice: CardChoice;
 let sent: [string, Record<string, unknown>][];
 /** Replaces the answer of a command. */
@@ -52,6 +54,7 @@ const rust: typeof answers = {
   open_card: ({ period }) => ({
     takenUtcMs: Date.parse(`${TODAY}T21:05:00`),
     totalMs: overview.totalMs,
+    running,
     games: figures(period as Period, []).games,
     hidden: [...hidden],
     choice: { ...choice },
@@ -60,6 +63,7 @@ const rust: typeof answers = {
   set_hidden_games: (payload) => void (hidden = payload["hidden"] as number[]),
   set_card_choice: (payload) => void (choice = payload["choice"] as CardChoice),
   "plugin:dialog|save": () => "D:\\Images\\carte.png",
+  copy_image: () => "whole",
   save_image: () => "D:\\Images\\carte.png",
 };
 
@@ -120,6 +124,7 @@ beforeEach(() => {
   overview = structuredClone(state.overview);
   history = state.history;
   hidden = [];
+  running = null;
   choice = { covers: true, withNickname: true, nickname: null };
   sent = [];
   answers = {};
@@ -152,7 +157,7 @@ test("Partager opens the card of the period, and Aperçu comes back as it was", 
   await click("#share");
   expect(document.activeElement).toBe(find("#back"));
   expect(label()).toContain("Rewind 2026");
-  expect(calls("open_card")[0]?.[1]).toEqual({ period: { kind: "year", year: 2026 } });
+  expect(calls("open_card")[0]?.[1]).toMatchObject({ period: { kind: "year", year: 2026 } });
   expect(text(".nav [aria-current]")).toBe("Aperçu");
   await click("#back");
   expect(document.activeElement).toBe(find("#share"));
@@ -231,13 +236,12 @@ test("the last choice wins, whatever the order of the answers", async () => {
 
 test("hiding a game during a copy drops the image and says so", async () => {
   await open();
-  let refuse: (reason: string) => void = () => undefined;
-  answers["copy_image"] = () => new Promise((_, no) => (refuse = no));
+  const held = hold("copy_image");
   await click("#copy-image");
   expect(said()).toContain("Copie en cours");
   await click(`#shown-${A}`);
   expect(calls("cancel_image")).toHaveLength(1);
-  refuse("La carte a changé.");
+  held[0]?.answer("dropped");
   await settle();
   expect(said()).toContain("rien n’a été copié");
 });
@@ -305,7 +309,8 @@ test("a choice that cannot be kept still holds, after a refresh too", async () =
   await open();
   answers["set_hidden_games"] = () => Promise.reject("Le disque refuse.");
   await click(`#shown-${A}`);
-  expect(text(".share-side")).toContain("Le disque refuse.");
+  expect(text(".share-side")).toContain("n’a pas pu être gardé");
+  expect(need(".share-side [role=alert]").title).toBe("Le disque refuse.");
   overview = { ...overview, totalMs: overview.totalMs + 60_000 };
   await act(() => emit("overview-changed"));
   await settle();
@@ -354,4 +359,139 @@ test("many games are searched, without accents", async () => {
   expect(left.every((one) => one.textContent.startsWith("Vallée"))).toBe(true);
   await write("#share-search", "zzz");
   expect(text(".share-games")).toContain("Aucun jeu ne correspond.");
+});
+
+/** Holds the answer of a command, for the test to give. */
+const hold = (command: string) => {
+  const held: { answer: (value: unknown) => void; refuse: (reason: string) => void }[] = [];
+  answers[command] = () =>
+    new Promise((answer, refuse) => held.push({ answer, refuse }));
+  return held;
+};
+
+test.each([
+  ["#copy-image", "copy_image", "whole", "C’est l’image d’avant qui a été copiée"],
+  ["#save-image", "save_image", "D:\\Images\\carte.png", "C’est l’image d’avant qui est enregistrée"],
+])("%s: an image that left too soon is said until the next one, whatever changes", async (button, command, done, warning) => {
+  await open();
+  const held = hold(command);
+  await click(button);
+  await click(`#shown-${A}`);
+  // Nobody knows yet: neither yes nor no.
+  expect(said()).not.toContain("rien n’a été");
+  await click("#with-covers");
+  held[0]?.answer(done);
+  await settle();
+  expect(said()).toContain(warning);
+  await click("#with-covers");
+  await click(`#shown-${B}`);
+  expect(said()).toContain(warning);
+  hold(command);
+  await click(button);
+  expect(said()).not.toContain(warning);
+});
+
+test("nothing left is only said once Rust says so", async () => {
+  await open();
+  const held = hold("copy_image");
+  await click("#copy-image");
+  await click("#with-covers");
+  expect(said()).not.toContain("rien n’a été copié");
+  held[0]?.answer("dropped");
+  await settle();
+  expect(said()).toContain("rien n’a été copié");
+});
+
+test("a cancellation that fails is tried again, then said", async () => {
+  await open();
+  const held = hold("copy_image");
+  answers["cancel_image"] = () => Promise.reject("Pas de réponse.");
+  await click("#copy-image");
+  await click(`#shown-${A}`);
+  expect(calls("cancel_image")).toHaveLength(2);
+  expect(said()).toContain("n’a pas pu être arrêtée");
+  held[0]?.answer("whole");
+  await settle();
+  expect(said()).toContain("C’est l’image d’avant qui a été copiée");
+});
+
+test("a clipboard that took one format is not a clean copy, nor a failure", async () => {
+  await open();
+  answers["copy_image"] = () => "partly";
+  await click("#copy-image");
+  expect(said()).toContain("Image copiée");
+  expect(said()).toContain("certaines applications");
+});
+
+test("a game just hidden is nowhere, even if the new figures never come", async () => {
+  await open();
+  hold("share_figures");
+  await click(`#shown-${A}`);
+  const labels = () =>
+    [...document.querySelectorAll(".share-see [aria-label]")].map((one) => one.ariaLabel);
+  expect(labels().join()).not.toContain("Comète");
+  await settle(80);
+  // The drawings too, and the places stay.
+  expect(document.querySelectorAll(".share-see canvas")).toHaveLength(0);
+  expect(document.querySelectorAll(".share-see .share-card")).toHaveLength(2);
+  expect(labels().join()).not.toContain("Comète");
+});
+
+test("a draft that stays after a dropped save is said", async () => {
+  await open();
+  const held = hold("save_image");
+  await click("#save-image");
+  await click("#with-covers");
+  held[0]?.refuse("Un fichier provisoire est resté.");
+  await settle();
+  await click("#with-covers");
+  expect(said()).toContain("Un fichier provisoire est resté.");
+});
+
+test("figures that never come are said, and can be asked again", async () => {
+  await open();
+  hold("share_figures");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => need(`#shown-${A}`).click());
+  await act(async () => vi.advanceTimersByTimeAsync(5_100));
+  vi.useRealTimers();
+  expect(text(".share-see [role=alert]")).toContain("tardent");
+  delete answers["share_figures"];
+  await click(".share-see .notice button");
+  expect(label()).not.toContain("Comète");
+});
+
+test("quick figures replace the card without an empty one in between", async () => {
+  await open();
+  const canvas = find("canvas");
+  await click(`#shown-${A}`);
+  expect(find("canvas")).toBe(canvas);
+});
+
+test("the game in progress is the one of the card", async () => {
+  const live = STATES["sharePlaying"] as typeof state;
+  overview = structuredClone(live.overview);
+  await open();
+  // It started after the reading.
+  expect(text(".share-taken")).not.toContain("partie en cours");
+  await click("#back");
+  running = B;
+  await click("#share");
+  expect(text(".share-taken")).toContain("partie en cours comprise");
+  await click(`#shown-${B}`);
+  expect(text(".share-taken")).not.toContain("partie en cours");
+});
+
+test("the figures are asked of the last opening that worked", async () => {
+  await open();
+  const first = calls("open_card").at(-1)?.[1]["opening"] as number;
+  overview = { ...overview, totalMs: overview.totalMs + 1 };
+  await act(() => emit("overview-changed"));
+  await settle();
+  answers["open_card"] = () => Promise.reject("Illisible.");
+  await click("#refresh-card");
+  expect(calls("open_card").at(-1)?.[1]["opening"]).toBeGreaterThan(first);
+  await click(`#shown-${A}`);
+  expect(calls("share_figures").at(-1)?.[1]["opening"]).toBe(first);
+  expect(label()).not.toContain("Comète");
 });

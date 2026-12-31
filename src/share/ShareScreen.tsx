@@ -11,10 +11,10 @@ import { hourText, localDay } from "../format";
 import { Icon } from "../icons";
 import { openSession } from "../timer";
 import { Notice } from "../ui/Notice";
-import { Card } from "./Card";
+import { Card, COMING } from "./Card";
 import { Choices } from "./Choices";
 import { cardFile } from "./file";
-import { Maker, type Making } from "./maker";
+import { Maker, type Making, type State } from "./maker";
 import { useCard } from "./useCard";
 import { emptyText, fileName } from "./words";
 
@@ -24,7 +24,7 @@ const makeImages = () =>
     copy: copyImage,
     place: chooseImagePlace,
     save: saveImage,
-    cancel: (image) => void cancelImage(image).catch(() => undefined),
+    cancel: cancelImage,
   });
 
 /** Turns the period of Aperçu into an image. Nothing is sent: it goes to the
@@ -38,14 +38,14 @@ export function ShareScreen(props: {
   const card = useCard(period, overview.nickname);
   const { request, ready, waiting, failure } = card;
   const [maker] = useState(makeImages);
-  const making = useSyncExternalStore(maker.subscribe, maker.read);
+  const images = useSyncExternalStore(maker.subscribe, maker.read);
 
   // Before the next paint: an image must not outlive the card it was made from.
   useLayoutEffect(() => {
     maker.follow(ready);
     if (!ready && !waiting) maker.stop();
   }, [maker, ready, waiting]);
-  useEffect(() => () => maker.stop(), [maker]);
+  useEffect(() => () => maker.leave(), [maker]);
 
   const empty = request && emptyText(request.figures);
   const impossible = !waiting && !ready;
@@ -54,6 +54,14 @@ export function ShareScreen(props: {
     "aria-disabled": impossible,
     "aria-describedby": impossible ? "share-said" : undefined,
   };
+
+  // The same place and the same size, whether it can be drawn or not.
+  const drawn =
+    request && !card.covered ? (
+      <Card request={request} stale={card.stale} />
+    ) : (
+      <div className="share-card" data-card={card.theme} role="img" aria-label={COMING} />
+    );
 
   return (
     <div className="page share">
@@ -82,16 +90,15 @@ export function ShareScreen(props: {
               >
                 {failure}
               </Notice>
-            ) : request ? (
-              <Card request={request} />
             ) : (
-              <div className="share-card" data-card={card.theme} />
+              drawn
             )}
           </div>
           {card.card && (
             <Taken
               takenUtcMs={card.card.takenUtcMs}
               totalMs={card.card.totalMs}
+              running={card.card.running !== null && !card.hidden.has(card.card.running)}
               overview={overview}
               onRefresh={card.refresh}
             />
@@ -99,7 +106,7 @@ export function ShareScreen(props: {
           {request && !empty && (
             <figure className="share-small" aria-hidden="true">
               <figcaption>À la taille de Discord</figcaption>
-              <Card request={request} />
+              {drawn}
             </figure>
           )}
         </section>
@@ -116,9 +123,8 @@ export function ShareScreen(props: {
             />
           )}
           {card.unkept && (
-            <p className="failure-text small" role="alert">
-              Ce choix vaut pour cette carte, mais il n’a pas pu être gardé pour les
-              suivantes. {card.unkept}
+            <p className="failure-text small" role="alert" title={card.unkept}>
+              Ce choix n’a pas pu être gardé pour tes prochaines cartes.
             </p>
           )}
           <div className="share-do">
@@ -145,7 +151,7 @@ export function ShareScreen(props: {
               Enregistrer en PNG
             </button>
             <div className="share-said" id="share-said">
-              <Said making={making} why={impossible ? why : ""} />
+              <Said images={images} why={impossible ? why : ""} />
             </div>
           </div>
         </section>
@@ -156,52 +162,73 @@ export function ShareScreen(props: {
 
 /** What became of the image. The two places stay there, so that a screen reader
  *  tells what comes in them. */
-function Said({ making, why }: { making: Making; why: string }) {
+function Said({ images: { now, left }, why }: { images: State; why: string }) {
   return (
     <>
       <div role="status">
         {why && <p>{why}</p>}
-        {making.kind === "making" && (
-          <p className="going">
-            {making.what === "copy" ? "Copie en cours…" : "Enregistrement en cours…"}
-          </p>
-        )}
-        {making.kind === "copied" && (
-          <p className="done">
-            <Icon name="check" />
-            <span>
-              <strong>Image copiée</strong> · Colle-la dans Discord avec Ctrl+V
-            </span>
-          </p>
-        )}
-        {making.kind === "saved" && (
-          <p className="done">
-            <Icon name="check" />
-            <span>
-              <strong>Image enregistrée</strong> · {making.path.split(/[\\/]/).at(-1)}
-            </span>
-          </p>
-        )}
-        {making.kind === "changed" && (
-          <p>
-            La carte a changé entre-temps : rien n’a été{" "}
-            {making.what === "copy" ? "copié. Copie-la" : "enregistré. Enregistre-la"} de
-            nouveau.
-          </p>
-        )}
+        <Now now={now} />
       </div>
       <div role="alert">
-        {making.kind === "failed" && <p className="failure-text">{making.reason}</p>}
-        {making.kind === "late" && (
-          <p className="failure-text">
-            {making.what === "copy"
-              ? "L’image copiée est celle d’avant ton changement. Copie-la de nouveau avant de coller."
-              : "L’image enregistrée est celle d’avant ton changement. Enregistre-la de nouveau."}
+        {now.kind === "failed" && <p className="failure-text">{now.reason}</p>}
+        {left.map((one, index) => (
+          <p key={index} className="failure-text">
+            {one.kind === "failed" ? one.reason : LATE[one.what]}
           </p>
-        )}
+        ))}
       </div>
     </>
   );
+}
+
+const LATE = {
+  copy: "C’est l’image d’avant qui a été copiée. Copie de nouveau.",
+  save: "C’est l’image d’avant qui est enregistrée. Enregistre de nouveau.",
+};
+
+function Now({ now }: { now: Making }) {
+  const isCopy = "what" in now && now.what === "copy";
+  switch (now.kind) {
+    case "making":
+      return <p className="going">{isCopy ? "Copie en cours…" : "Enregistrement en cours…"}</p>;
+    case "stopping":
+      return now.asked ? (
+        <p className="going">La carte a changé : arrêt de l’image d’avant…</p>
+      ) : (
+        <p>
+          La carte a changé, mais l’image d’avant n’a pas pu être arrêtée.{" "}
+          {isCopy ? "Copie-la de nouveau avant de coller." : "Enregistre-la de nouveau."}
+        </p>
+      );
+    case "changed":
+      return (
+        <p>
+          La carte a changé entre-temps : rien n’a été{" "}
+          {isCopy ? "copié. Copie-la" : "enregistré. Enregistre-la"} de nouveau.
+        </p>
+      );
+    case "copied":
+      return (
+        <p className="done">
+          <Icon name="check" />
+          <span>
+            <strong>Image copiée</strong> · Colle-la dans Discord avec Ctrl+V
+            {now.partly && ". Si certaines applications ne la voient pas, enregistre-la."}
+          </span>
+        </p>
+      );
+    case "saved":
+      return (
+        <p className="done">
+          <Icon name="check" />
+          <span>
+            <strong>Image enregistrée</strong> · {now.path.split(/[\\/]/).at(-1)}
+          </span>
+        </p>
+      );
+    default:
+      return null;
+  }
 }
 
 /** The card does not move while the player chooses: this says until when it counts,
@@ -209,13 +236,14 @@ function Said({ making, why }: { making: Making; why: string }) {
 function Taken(props: {
   takenUtcMs: number;
   totalMs: number;
+  /** The card counts a session that was going on, of a game that it shows. */
+  running: boolean;
   overview: Overview;
   onRefresh: () => void;
 }) {
   const { takenUtcMs, overview } = props;
-  const playing = openSession(overview) !== undefined;
   const newer =
-    playing ||
+    openSession(overview) !== undefined ||
     overview.totalMs !== props.totalMs ||
     overview.today !== localDay(takenUtcMs);
   return (
@@ -223,7 +251,7 @@ function Taken(props: {
       <Icon name="clock" size={18} />
       <span>
         Chiffres arrêtés à {hourText(takenUtcMs)}
-        {playing && ", partie en cours comprise"}
+        {props.running && ", partie en cours comprise"}
       </span>
       {newer && (
         <button type="button" id="refresh-card" className="link" onClick={props.onRefresh}>

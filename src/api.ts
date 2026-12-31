@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import type { Copied } from "./share/maker";
 import type { RankedGame, ShareFigures } from "./share/figures";
 
 export type Status =
@@ -201,6 +202,8 @@ export interface OpenCard {
   takenUtcMs: number;
   /** Of every period, as in `Overview`: another one means newer time. */
   totalMs: number;
+  /** The game that was being played, if its session is counted here. */
+  running: number | null;
   /** All those of the period, hidden or not. */
   games: RankedGame[];
   /** Those of other periods too. */
@@ -314,11 +317,13 @@ export const pictureAddress = (
   { version }: Picture,
 ) => convertFileSrc(`${game}-${kind}-${version}`, "cover");
 
-export const openCard = (period: Period) => invoke<OpenCard>("open_card", { period });
+/** `opening` is its number, above the one of the opening before. */
+export const openCard = (opening: number, period: Period) =>
+  invoke<OpenCard>("open_card", { opening, period });
 
-/** Of the card that is open, without the games in `hidden`. */
-export const readShareFigures = (period: Period, hidden: number[]) =>
-  invoke<ShareFigures>("share_figures", { period, hidden });
+/** Of the card of that opening, without the games in `hidden`. */
+export const readShareFigures = (opening: number, period: Period, hidden: number[]) =>
+  invoke<ShareFigures>("share_figures", { opening, period, hidden });
 
 export const setHiddenGames = (hidden: number[]) =>
   invoke("set_hidden_games", { hidden });
@@ -328,11 +333,11 @@ export const setCardChoice = (choice: CardChoice) =>
 
 /** `image` is its number, above the one of the image before. */
 export const copyImage = (image: number, png: Uint8Array) =>
-  invoke("copy_image", png, { headers: { image: String(image) } });
+  invoke<Copied>("copy_image", png, { headers: { image: String(image) } });
 
-/** Answers with the file that was written. */
+/** Answers with the file that was written, or null if the image was dropped. */
 export const saveImage = (image: number, path: string, png: Uint8Array) =>
-  invoke<string>("save_image", png, {
+  invoke<string | null>("save_image", png, {
     // A header only takes plain letters.
     headers: { image: String(image), path: encodeURIComponent(path) },
   });

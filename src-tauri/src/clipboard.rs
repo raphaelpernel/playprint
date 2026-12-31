@@ -1,10 +1,13 @@
 //! Puts a PNG made by the page in the clipboard, as a real image.
+//!
+//! A game may be hidden while this waits for the clipboard. So everything that can
+//! be slow or fail is ready before it is opened, and the question is asked again
+//! once it is ours, just before the first format goes in.
 
-use std::borrow::Cow;
 use std::time::Duration;
 
-use arboard::{Clipboard, Error, ImageData};
 use image::{ImageFormat, RgbaImage};
+use serde::Serialize;
 
 const WIDTH: u32 = 1600;
 const HEIGHT: u32 = 900;
@@ -15,61 +18,133 @@ const BETWEEN_TRIES: Duration = Duration::from_millis(100);
 
 const BUSY: &str = "Une autre application utilise le presse-papiers. Réessaie dans un instant, ou enregistre l'image.";
 
+/// The two ways to give an image: with its transparency for the browsers and the
+/// chats, and the one that every program of Windows knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Png,
+    Bitmap,
+}
+
 /// Where the image goes. A test never gives the real one.
 pub trait Board {
-    fn put(&mut self, image: &RgbaImage) -> Result<(), Refused>;
+    /// A format ready to be given, which only leaves with `give`.
+    type Ready;
+    fn prepare(&mut self, format: Format, bytes: &[u8]) -> Result<Self::Ready, String>;
+    /// False when another program has it.
+    fn open(&mut self) -> bool;
+    /// These three only while it is open.
+    fn empty(&mut self) -> Result<(), String>;
+    fn give(&mut self, format: Format, ready: Self::Ready) -> Result<(), String>;
+    fn close(&mut self);
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refused {
-    Busy,
-    Other(String),
+/// What the clipboard holds in the end. An error means nothing of the image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Copied {
+    Whole,
+    /// One format is there, the other was refused: some programs will not see it.
+    Partly,
+    /// No longer wanted: nothing of it was given.
+    Dropped,
 }
 
-/// The clipboard of the player.
-pub struct Windows;
+struct Opened<'a, B: Board>(&'a mut B);
 
-impl Board for Windows {
-    fn put(&mut self, image: &RgbaImage) -> Result<(), Refused> {
-        let refused = |error| match error {
-            Error::ClipboardOccupied => Refused::Busy,
-            error => Refused::Other(error.to_string()),
-        };
-        Clipboard::new()
-            .map_err(refused)?
-            .set_image(ImageData {
-                width: image.width() as usize,
-                height: image.height() as usize,
-                bytes: Cow::Borrowed(image.as_raw()),
-            })
-            .map_err(refused)
+impl<B: Board> Drop for Opened<'_, B> {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
-/// False if the image is no longer wanted: the clipboard is then untouched.
-pub fn copy(
+pub fn copy<B: Board>(
     png: &[u8],
-    board: &mut impl Board,
+    board: &mut B,
     is_wanted: impl Fn() -> bool,
     wait: impl Fn(Duration),
-) -> Result<bool, String> {
-    let image = decode(png)?;
+) -> Result<Copied, String> {
+    let refused = |error| {
+        format!(
+            "Windows n'a pas pris l'image dans le presse-papiers ({error}). Tu peux l'enregistrer."
+        )
+    };
+    let bitmap = bitmap(&decode(png)?);
+    // Many programs take the first format they know: the best one comes first.
+    let mut formats = Vec::new();
+    for (format, bytes) in [(Format::Png, png), (Format::Bitmap, &bitmap)] {
+        formats.push((format, board.prepare(format, bytes).map_err(refused)?));
+    }
     for turn in 1..=TRIES {
         if !is_wanted() {
-            return Ok(false);
+            return Ok(Copied::Dropped);
         }
-        match board.put(&image) {
-            Ok(()) => return Ok(true),
-            Err(Refused::Busy) if turn < TRIES => wait(BETWEEN_TRIES),
-            Err(Refused::Busy) => break,
-            Err(Refused::Other(error)) => {
-                return Err(format!(
-                    "Windows n'a pas pris l'image dans le presse-papiers ({error}). Tu peux l'enregistrer."
-                ));
-            }
+        if board.open() {
+            return give(Opened(board), formats, is_wanted).map_err(refused);
+        }
+        if turn < TRIES {
+            wait(BETWEEN_TRIES);
         }
     }
     Err(BUSY.into())
+}
+
+fn give<B: Board>(
+    opened: Opened<'_, B>,
+    formats: Vec<(Format, B::Ready)>,
+    is_wanted: impl Fn() -> bool,
+) -> Result<Copied, String> {
+    if !is_wanted() {
+        return Ok(Copied::Dropped);
+    }
+    opened.0.empty()?;
+    // Emptying waits for the program that filled it.
+    if !is_wanted() {
+        return Ok(Copied::Dropped);
+    }
+    let all = formats.len();
+    let mut given = 0;
+    let mut refused = String::new();
+    for (format, ready) in formats {
+        match opened.0.give(format, ready) {
+            Ok(()) => given += 1,
+            Err(error) => refused = error,
+        }
+    }
+    match given {
+        0 => Err(refused),
+        some if some == all => Ok(Copied::Whole),
+        _ => Ok(Copied::Partly),
+    }
+}
+
+/// `CF_DIBV5`: a header, then the rows from the last one, blue first.
+fn bitmap(image: &RgbaImage) -> Vec<u8> {
+    const HEADER: u32 = 124;
+    const ONE_PLANE_OF_32_BITS: u32 = 1 | 32 << 16;
+    const WITH_MASKS: u32 = 3;
+    const SRGB: u32 = 0x7352_4742;
+    const FOR_PICTURES: u32 = 4;
+
+    let mut header = [0; HEADER as usize / 4];
+    header[..6].copy_from_slice(&[
+        HEADER,
+        image.width(),
+        image.height(),
+        ONE_PLANE_OF_32_BITS,
+        WITH_MASKS,
+        4 * image.width() * image.height(),
+    ]);
+    header[10..15].copy_from_slice(&[0x00FF_0000, 0xFF00, 0xFF, 0xFF00_0000, SRGB]);
+    header[27] = FOR_PICTURES;
+    let mut bytes: Vec<u8> = header.into_iter().flat_map(u32::to_le_bytes).collect();
+    bytes.reserve(image.as_raw().len());
+    for row in image.rows().rev() {
+        for &image::Rgba([red, green, blue, alpha]) in row {
+            bytes.extend([blue, green, red, alpha]);
+        }
+    }
+    bytes
 }
 
 pub fn decode(png: &[u8]) -> Result<RgbaImage, String> {
@@ -83,10 +158,98 @@ pub fn decode(png: &[u8]) -> Result<RgbaImage, String> {
     }
 }
 
+/// The clipboard of the player.
+#[cfg(windows)]
+pub struct Windows;
+
+#[cfg(windows)]
+mod real {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::core::{Error, w};
+
+    use super::{Board, Format, Windows};
+
+    const CF_DIBV5: u32 = 17;
+
+    /// Ours until the clipboard takes it.
+    pub struct Memory {
+        place: HGLOBAL,
+        kind: u32,
+    }
+
+    impl Drop for Memory {
+        fn drop(&mut self) {
+            // SAFETY: the clipboard did not take it, nobody else knows it.
+            let _ = unsafe { GlobalFree(Some(self.place)) };
+        }
+    }
+
+    impl Board for Windows {
+        type Ready = Memory;
+
+        fn prepare(&mut self, format: Format, bytes: &[u8]) -> Result<Memory, String> {
+            let said = |error: Error| error.to_string();
+            let kind = match format {
+                // SAFETY: the name is a constant that ends with a zero.
+                Format::Png => unsafe { RegisterClipboardFormatW(w!("PNG")) },
+                Format::Bitmap => CF_DIBV5,
+            };
+            if kind == 0 {
+                return Err(said(Error::from_thread()));
+            }
+            // SAFETY: the memory has the size of `bytes`, is locked while it is
+            // written, and `Memory` gives it back.
+            unsafe {
+                let place = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(said)?;
+                let memory = Memory { place, kind };
+                let start = GlobalLock(place).cast::<u8>();
+                if start.is_null() {
+                    return Err(said(Error::from_thread()));
+                }
+                start.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                // Answers an error once nothing locks it any more, as here.
+                let _ = GlobalUnlock(place);
+                Ok(memory)
+            }
+        }
+
+        fn open(&mut self) -> bool {
+            // SAFETY: no window is needed for data that is given at once.
+            unsafe { OpenClipboard(None) }.is_ok()
+        }
+
+        fn empty(&mut self) -> Result<(), String> {
+            // SAFETY: only called while it is open.
+            unsafe { EmptyClipboard() }.map_err(|error| error.to_string())
+        }
+
+        fn give(&mut self, _: Format, ready: Memory) -> Result<(), String> {
+            // SAFETY: only called while it is open. Once taken, the memory belongs
+            // to Windows: `ready` must not free it.
+            unsafe { SetClipboardData(ready.kind, Some(HANDLE(ready.place.0))) }
+                .map_err(|error| error.to_string())?;
+            std::mem::forget(ready);
+            Ok(())
+        }
+
+        fn close(&mut self) {
+            // SAFETY: only called after `open` said yes.
+            let _ = unsafe { CloseClipboard() };
+        }
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use std::cell::Cell;
     use std::io::Cursor;
+    use std::rc::Rc;
+
+    use arboard::Clipboard;
 
     use super::*;
 
@@ -105,17 +268,84 @@ pub mod tests {
         assert!(decode(b"not a png").is_err());
     }
 
-    /// Answers what it is told, in order, then takes everything.
-    struct Told(Vec<Refused>, usize);
+    #[test]
+    fn a_bitmap_starts_with_its_last_row_and_blue() {
+        let mut image = RgbaImage::new(2, 2);
+        image.put_pixel(0, 1, image::Rgba([1, 2, 3, 4]));
+        let bytes = bitmap(&image);
+        assert_eq!(bytes.len(), 124 + 16);
+        assert_eq!(bytes[124..128], [3, 2, 1, 4]);
+        assert!(bytes[128..].iter().all(|&byte| byte == 0));
+    }
+
+    /// Remembers what it was asked, and does what the test wants.
+    #[derive(Default)]
+    struct Told {
+        /// How many times another program has it.
+        busy: usize,
+        refuses: Vec<Format>,
+        /// Runs when it is opened, and when it is emptied.
+        on_open: Option<Box<dyn Fn()>>,
+        on_empty: Option<Box<dyn Fn()>>,
+        done: Vec<String>,
+    }
+
+    impl Told {
+        fn holds(&self) -> usize {
+            self.done
+                .iter()
+                .filter(|one| one.starts_with("give"))
+                .count()
+        }
+    }
 
     impl Board for Told {
-        fn put(&mut self, _: &RgbaImage) -> Result<(), Refused> {
-            self.1 += 1;
-            match self.0.pop() {
-                Some(refused) => Err(refused),
-                None => Ok(()),
-            }
+        type Ready = usize;
+        fn prepare(&mut self, format: Format, bytes: &[u8]) -> Result<usize, String> {
+            self.done.push(format!("prepare {format:?}"));
+            Ok(bytes.len())
         }
+        fn open(&mut self) -> bool {
+            self.done.push("open".into());
+            if self.busy > 0 {
+                self.busy -= 1;
+                return false;
+            }
+            self.on_open.iter().for_each(|act| act());
+            true
+        }
+        fn empty(&mut self) -> Result<(), String> {
+            self.done.push("empty".into());
+            self.on_empty.iter().for_each(|act| act());
+            Ok(())
+        }
+        fn give(&mut self, format: Format, _: usize) -> Result<(), String> {
+            if self.refuses.contains(&format) {
+                return Err("5".into());
+            }
+            self.done.push(format!("give {format:?}"));
+            Ok(())
+        }
+        fn close(&mut self) {
+            self.done.push("close".into());
+        }
+    }
+
+    #[test]
+    fn everything_is_ready_before_the_clipboard_is_opened() {
+        let mut board = Told::default();
+        let copied = copy(&png(WIDTH, HEIGHT), &mut board, || true, |_| ());
+        assert_eq!(copied, Ok(Copied::Whole));
+        let order = [
+            "prepare Png",
+            "prepare Bitmap",
+            "open",
+            "empty",
+            "give Png",
+            "give Bitmap",
+            "close",
+        ];
+        assert_eq!(board.done, order);
     }
 
     #[test]
@@ -123,33 +353,73 @@ pub mod tests {
         let card = png(WIDTH, HEIGHT);
         let waited = Cell::new(Duration::ZERO);
         let wait = |time| waited.set(waited.get() + time);
-        let mut freed = Told(vec![Refused::Busy; 3], 0);
-        assert_eq!(copy(&card, &mut freed, || true, wait), Ok(true));
-        assert_eq!(freed.1, 4);
+        let mut freed = Told {
+            busy: 3,
+            ..Told::default()
+        };
+        assert_eq!(copy(&card, &mut freed, || true, wait), Ok(Copied::Whole));
+        assert_eq!(waited.get(), Duration::from_millis(300));
 
         waited.set(Duration::ZERO);
-        let mut held = Told(vec![Refused::Busy; 100], 0);
+        let mut held = Told {
+            busy: 100,
+            ..Told::default()
+        };
         assert_eq!(copy(&card, &mut held, || true, wait), Err(BUSY.into()));
         assert_eq!(waited.get(), Duration::from_secs(1));
+        // What another program has is not ours to close.
+        assert!(!held.done.contains(&"close".to_owned()));
+    }
 
-        let mut broken = Told(vec![Refused::Other("5".into()); 2], 0);
-        let error = copy(&card, &mut broken, || true, wait).unwrap_err();
+    #[test]
+    fn a_format_that_is_refused_does_not_hide_the_one_that_went_in() {
+        let card = png(WIDTH, HEIGHT);
+        let with = |refuses: &[Format]| {
+            let mut board = Told {
+                refuses: refuses.to_vec(),
+                ..Told::default()
+            };
+            let copied = copy(&card, &mut board, || true, |_| ());
+            assert_eq!(board.done.last().unwrap(), "close");
+            (copied, board.holds())
+        };
+        assert_eq!(with(&[Format::Bitmap]), (Ok(Copied::Partly), 1));
+        assert_eq!(with(&[Format::Png]), (Ok(Copied::Partly), 1));
+        let (none, held) = with(&[Format::Png, Format::Bitmap]);
+        let error = none.unwrap_err();
         assert!(error.contains("(5)") && error.contains("enregistrer"));
-        assert_eq!(broken.1, 1);
+        assert_eq!(held, 0);
     }
 
     #[test]
     fn an_image_dropped_meanwhile_never_reaches_the_clipboard() {
         let card = png(WIDTH, HEIGHT);
-        let mut board = Told(Vec::new(), 0);
-        assert_eq!(copy(&card, &mut board, || false, |_| ()), Ok(false));
-        assert_eq!(board.1, 0);
-        // A game is hidden while another program holds the clipboard.
-        let wanted = Cell::new(true);
-        let mut board = Told(vec![Refused::Busy], 0);
-        let hide = |_| wanted.set(false);
-        assert_eq!(copy(&card, &mut board, || wanted.get(), hide), Ok(false));
-        assert_eq!(board.1, 1);
+        let mut board = Told::default();
+        let copied = copy(&card, &mut board, || false, |_| ());
+        assert_eq!(copied, Ok(Copied::Dropped));
+        assert!(!board.done.contains(&"open".to_owned()));
+
+        // A game is hidden while another program has it, while Windows gives it,
+        // and while that program lets its own content go.
+        for moment in ["wait", "open", "empty"] {
+            let wanted = Rc::new(Cell::new(true));
+            let hide = |at: &str| -> Option<Box<dyn Fn()>> {
+                let wanted = Rc::clone(&wanted);
+                (at == moment).then(|| Box::new(move || wanted.set(false)) as Box<dyn Fn()>)
+            };
+            let mut board = Told {
+                busy: 1,
+                on_open: hide("open"),
+                on_empty: hide("empty"),
+                ..Told::default()
+            };
+            let wait = |_| hide("wait").iter().for_each(|act| act());
+            let copied = copy(&card, &mut board, || wanted.get(), wait);
+            assert_eq!(copied, Ok(Copied::Dropped), "{moment}");
+            assert_eq!(board.holds(), 0, "{moment}");
+            let emptied = board.done.contains(&"empty".to_owned());
+            assert_eq!(emptied, moment == "empty");
+        }
     }
 
     // Windows keeps one clipboard per window station. The test moves to another
@@ -158,6 +428,7 @@ pub mod tests {
     #[cfg(windows)]
     #[test]
     fn the_image_is_copied_at_its_full_size() {
+        use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
         use windows::Win32::System::StationsAndDesktops::{
             CreateWindowStationW, GetProcessWindowStation, SetProcessWindowStation,
         };
@@ -175,11 +446,13 @@ pub mod tests {
             let mut bytes = Cursor::new(Vec::new());
             drawn.write_to(&mut bytes, ImageFormat::Png).unwrap();
             let copied = copy(&bytes.into_inner(), &mut Windows, || true, |_| ());
-            assert_eq!(copied, Ok(true));
+            assert_eq!(copied, Ok(Copied::Whole));
+            let has_bitmap = IsClipboardFormatAvailable(17).is_ok();
             let read = Clipboard::new().unwrap().get_image().unwrap();
             Clipboard::new().unwrap().clear().unwrap();
 
             SetProcessWindowStation(own).unwrap();
+            assert!(has_bitmap);
             assert_eq!((read.width, read.height), (1600, 900));
             assert!(read.bytes.as_ref() == drawn.as_raw().as_slice());
         }

@@ -2,6 +2,7 @@
 //! They overlap: they must never be added together.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Europe::Paris;
@@ -88,6 +89,35 @@ impl Observer for SundayEvening {
     }
 }
 
+/// A day goes by each time it is looked at.
+struct Hurried(AtomicI64);
+
+impl Clock for Hurried {
+    fn now(&self) -> Moment {
+        let days = self.0.fetch_add(1, Ordering::Relaxed);
+        let first = SundayEvening.now();
+        Moment {
+            utc_ms: first.utc_ms + days * 86_400_000,
+            ..first
+        }
+    }
+}
+
+#[test]
+fn a_card_is_of_one_instant() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(&folder.path().join("sample.db")).unwrap();
+    let clock = Box::new(Hurried(AtomicI64::new(0)));
+    let mut tracker = Tracker::new(store, clock, Box::new(SundayEvening)).unwrap();
+    let card = tracker.open_card(1, Period::Week, &Paris).unwrap().unwrap();
+    let figures = tracker.share_figures(1, Period::Week, &BTreeSet::new(), &Paris);
+    let taken = DateTime::from_timestamp_millis(card.taken_utc_ms).unwrap();
+    assert_eq!(
+        taken.with_timezone(&Paris).date_naive(),
+        figures.unwrap().unwrap().to
+    );
+}
+
 /// The way of the app: opened from Aperçu, then a game is hidden.
 #[test]
 fn the_card_of_the_week_says_nothing_of_a_hidden_game() {
@@ -98,34 +128,21 @@ fn the_card_of_the_week_says_nothing_of_a_hidden_game() {
     let (clock, observer) = (Box::new(SundayEvening), Box::new(SundayEvening));
     let mut tracker = Tracker::new(store, clock, observer).unwrap();
 
-    let opened = tracker.open_card(Period::Week, &Paris).unwrap();
+    let opened = tracker.open_card(1, Period::Week, &Paris).unwrap().unwrap();
     assert_eq!(
         (opened.total_ms / 60_000, opened.games.len()),
         (18 * 60 + 42, 3)
     );
-    let (&hidden, name) = games
-        .values()
-        .map(|id| {
-            (
-                id,
-                &opened
-                    .games
-                    .iter()
-                    .find(|game| game.id == *id)
-                    .unwrap()
-                    .name,
-            )
-        })
-        .find(|(_, name)| *name == "World of Warcraft")
-        .unwrap();
+    let hidden = games["wow"];
+    let name = sample["games"]["wow"].as_str().unwrap();
     let figures = tracker
-        .share_figures(Period::Week, &[hidden].into(), &Paris)
+        .share_figures(1, Period::Week, &[hidden].into(), &Paris)
         .unwrap()
         .unwrap();
     assert_eq!(figures.total_ms / 60_000, 12 * 60 + 34);
     assert_eq!((figures.sessions, figures.games.len()), (8, 2));
     let said = serde_json::to_string(&figures).unwrap();
-    assert!(!said.contains(name.as_str()));
+    assert!(!said.contains(name));
 }
 
 fn check(report: &Report, expected: &Value, games: &HashMap<String, GameId>) {

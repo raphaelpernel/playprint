@@ -24,6 +24,7 @@ use crate::store::{CardChoice, Step as LaunchStep, Store, Theme};
 use crate::tracker::Status;
 
 const NOW: i64 = 1_800_000_000_000;
+const OPENING: u64 = 1;
 const SAID: &str = "2027-01-15 09h00m00";
 
 struct Pc {
@@ -734,13 +735,14 @@ fn hundreds_of_hidden_games_are_still_a_good_backup() {
     let source = bench.save("mine.playprint");
     bench.with(|tracker| {
         tracker.set_hidden_games(&BTreeSet::new()).unwrap();
-        tracker.open_card(Period::Week, &Utc).unwrap();
+        tracker.open_card(OPENING, Period::Week, &Utc).unwrap();
     });
     bench.restore(&source).unwrap();
     bench.with(|tracker| {
-        let figures = tracker.share_figures(Period::Week, &games, &Utc);
+        let figures = tracker.share_figures(OPENING, Period::Week, &games, &Utc);
         assert!(figures.unwrap().is_none(), "the reading was of other data");
-        let opened = tracker.open_card(Period::Week, &Utc).unwrap();
+        let opened = tracker.open_card(OPENING + 1, Period::Week, &Utc);
+        let opened = opened.unwrap().unwrap();
         assert_eq!(opened.hidden, games);
     });
 }
@@ -753,7 +755,7 @@ fn an_image_is_saved_whole_or_not_at_all() {
     fs::create_dir(&folder).unwrap();
     let target = folder.join("Playprint décembre 2026.png");
     let names = || folder.read_dir().unwrap().count();
-    let save = |bytes: &[u8], wanted: bool| bench.vault.save_image(&target, bytes, || wanted);
+    let save = |bytes: &[u8], wanted: bool| bench.vault.save_image(&target, bytes, true, || wanted);
 
     assert!(save(b"first", true).unwrap());
     assert_eq!(fs::read(&target).unwrap(), b"first");
@@ -778,12 +780,122 @@ fn an_image_is_saved_whole_or_not_at_all() {
     }
 
     let gone = bench.elsewhere("nowhere").join("a.png");
-    let missing = bench.vault.save_image(&gone, b"x", || true).unwrap_err();
+    let missing = bench
+        .vault
+        .save_image(&gone, b"x", true, || true)
+        .unwrap_err();
     assert_eq!(missing.to_string(), "Ce dossier est introuvable.");
     let own = bench.data().join("a.png");
-    let refused = bench.vault.save_image(&own, b"x", || true);
+    let refused = bench.vault.save_image(&own, b"x", true, || true);
     assert!(matches!(refused, Err(VaultError::OwnFolder)));
     assert!(!own.exists());
+}
+
+/// `Playprint.png` in an empty folder.
+fn picture(bench: &Bench) -> (PathBuf, PathBuf) {
+    let folder = bench.elsewhere("pictures");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join("Playprint.png");
+    (folder, target)
+}
+
+/// At each moment a choice may change, what the folder holds is empty or closed to
+/// everyone else, and nothing is left after.
+#[test]
+fn an_image_dropped_at_any_moment_was_never_readable() {
+    let bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    let mut moments = Vec::new();
+    for dropped_at in 0.. {
+        let asked = std::cell::Cell::new(0);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let is_wanted = || {
+            let files = folder.read_dir().unwrap().map(|one| one.unwrap());
+            for file in files {
+                let size = file.metadata().unwrap().len();
+                seen.borrow_mut().push(size);
+                if cfg!(windows) {
+                    assert!(fs::read(file.path()).is_err(), "another program reads it");
+                }
+            }
+            asked.set(asked.get() + 1);
+            asked.get() <= dropped_at
+        };
+        let saved = bench.vault.save_image(&target, b"secret", true, is_wanted);
+        if saved.unwrap() {
+            break;
+        }
+        assert_eq!(folder.read_dir().unwrap().count(), 0);
+        moments.push(seen.take());
+    }
+    // Before the file, before its content, once written, and before its name.
+    assert_eq!(moments.len(), 4);
+    assert!(moments[0].is_empty());
+    assert_eq!(moments[1], [0]);
+    assert_eq!(fs::read(&target).unwrap(), b"secret");
+}
+
+#[test]
+fn a_file_that_nobody_agreed_to_replace_stays() {
+    let bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    fs::write(&target, "mine").unwrap();
+    let refused = bench.vault.save_image(&target, b"card", false, || true);
+    let said = refused.unwrap_err().to_string();
+    assert!(said.contains("« Playprint.png » existe déjà"), "{said}");
+    assert_eq!(fs::read(&target).unwrap(), b"mine");
+
+    // It comes while the image is written.
+    for replace in [false, true] {
+        fs::remove_file(&target).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let comes = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 4 {
+                fs::write(&target, "theirs").unwrap();
+            }
+            true
+        };
+        let refused = bench.vault.save_image(&target, b"card", replace, comes);
+        assert!(matches!(refused, Err(VaultError::Taken(_))));
+        assert_eq!(fs::read(&target).unwrap(), b"theirs");
+        assert_eq!(folder.read_dir().unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_draft_that_stays_is_tried_again_then_said() {
+    let mut bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let failing = |times: usize| -> Probe {
+        let tries = Arc::clone(&tries);
+        tries.store(0, Ordering::Relaxed);
+        Box::new(move |step| match step {
+            Step::Place => Err(ErrorKind::StorageFull.into()),
+            Step::Leave if tries.fetch_add(1, Ordering::Relaxed) < times => {
+                Err(ErrorKind::PermissionDenied.into())
+            }
+            _ => Ok(()),
+        })
+    };
+    bench.vault.probe = failing(3);
+    let full = bench.vault.save_image(&target, b"card", true, || true);
+    assert!(
+        full.unwrap_err()
+            .to_string()
+            .contains("plus assez de place")
+    );
+    assert_eq!(tries.load(Ordering::Relaxed), 4);
+    assert_eq!(folder.read_dir().unwrap().count(), 0);
+
+    bench.vault.probe = failing(usize::MAX);
+    let left = bench.vault.save_image(&target, b"card", true, || true);
+    let said = left.unwrap_err().to_string();
+    assert!(
+        said.contains("Playprint.png.") && said.contains(".tmp »"),
+        "{said}"
+    );
 }
 
 #[test]
