@@ -14,6 +14,60 @@ function Open-State([string]$address) {
   if (-not (Wait-For { Invoke-Page "location.search.includes('$address') && document.querySelector('h1') !== null" } 15)) { throw "Nothing for $address" }
 }
 
+# In a frame of this size: the digits that change or stand in columns all have
+# one width, in the font they really use, and a hyphen in the text keeps its own.
+# Answers what was seen, or what is wrong.
+function Test-Digits([string]$address, [int]$width, [int]$height, [string]$selectors) {
+  Invoke-Page @"
+(async () => {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;inset:0;border:0;width:${width}px;height:${height}px';
+  frame.src = '/preview.html?bar=off&$address';
+  document.body.append(frame);
+  const rest = () => new Promise((done) => setTimeout(done, 50));
+  const all = (selector) => [...frame.contentDocument.querySelectorAll(selector)];
+  const selectors = '$selectors'.split('|');
+  for (let i = 0; i < 100 && !selectors.every((one) => one.startsWith('.bubble') || all(one).length); i++) await rest();
+  // The bubble of a bar, as when the mouse is on it.
+  const bar = all('.bar').find((one) => one.querySelector('.stack'));
+  if (bar) bar.dispatchEvent(new frame.contentWindow.PointerEvent('pointerover', { bubbles: true }));
+  await rest();
+  await frame.contentDocument.fonts.ready;
+  const wide = (like, text) => {
+    const one = frame.contentDocument.createElement('span');
+    one.style.cssText = 'position:absolute;white-space:pre';
+    one.textContent = text;
+    like.append(one);
+    const width = one.getBoundingClientRect().width;
+    one.remove();
+    return width;
+  };
+  const wrong = [];
+  for (const selector of selectors) {
+    const found = all(selector);
+    if (!found.length) wrong.push(selector + ' is missing');
+    for (const one of found) {
+      const set = frame.contentWindow.getComputedStyle(one).fontVariantNumeric;
+      const widths = ['11:11:11', '00:00:00', '47:47:47'].map((text) => wide(one, text));
+      if (set !== 'tabular-nums' || Math.max(...widths) - Math.min(...widths) > 0.1) {
+        wrong.push(selector + ' ' + set + ' ' + widths.map((w) => w.toFixed(1)).join('/'));
+        break;
+      }
+    }
+  }
+  const words = all('p, h1, h2, button, .cut, .legend').filter((one) => !one.closest('.history table') && !one.matches('$selectors'.replaceAll('|', ',')));
+  for (const one of words) {
+    const now = wide(one, '-');
+    one.style.fontVariantNumeric = 'normal';
+    if (Math.abs(now - wide(one, '-')) > 0.1) wrong.push('hyphen in ' + (one.className || one.tagName));
+    one.style.fontVariantNumeric = '';
+  }
+  frame.remove();
+  return { ok: wrong.length === 0 && words.length > 0, said: wrong.length ? wrong.join(', ') : selectors.length + ' kinds of digits, ' + words.length + ' texts' };
+})()
+"@
+}
+
 # The job ends both, whatever happens here.
 [Own]::Begin()
 try {
@@ -56,7 +110,22 @@ try {
   [void](Invoke-Page "void (document.body.style.width = '1024px')")
   [void](Wait-For { Invoke-Page "document.querySelector('.uncounted') !== null" })
   Check 'A short session is written beside its button, not under it' ((Invoke-Page "document.querySelector('.uncounted') !== null") -and (Test-Fits))
-  Check 'Hyphens keep their own width in the text' (Invoke-Page "getComputedStyle(document.querySelector('.page')).fontVariantNumeric === 'normal'")
+
+  $digits = [ordered]@{
+    'state=playing&screen=overview' = '.bubble li > :last-child|.tracking-time|.total|.counts|.columns .section-top p|.scale span|.bar-value|.bar-names|.rank-number|.rank-text > :not(.cut)'
+    'state=playing&screen=games' = '.tracking-time|.card-timer|.card-bottom b'
+    'state=playing&screen=game&game=0' = '.tracking-time|.figures dd|.history td|.history-foot p'
+    'state=playing&screen=game' = '.tracking-time|.band-time|.figures dd|.history td|.history-foot p'
+    'state=welcomeGames' = '.found-top > p'
+  }
+  foreach ($theme in 'dark', 'light') {
+    foreach ($size in @((1280, 800), (1024, 680))) {
+      foreach ($screen in $digits.Keys) {
+        $seen = Test-Digits "$screen&theme=$theme" $size[0] $size[1] $digits[$screen]
+        Check "Digits and hyphens, $screen, $theme, $($size -join ' x ')" $seen.ok $seen.said
+      }
+    }
+  }
 
   Open-State 'state=welcome&theme=dark'
   $script:steps = @()

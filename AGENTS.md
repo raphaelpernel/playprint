@@ -86,7 +86,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 - What is written on a picture is on a solid colour or on a veil of `tokens.css` (`--veil-*`), computed against white and black in `src/contrast.test.ts`.
 - Covers are cropped from their top edge, so that a printed title is whole or out of sight. Only `Cover.tsx` shows a picture, and it falls back to the initials.
 - Alt alone never reaches Windows (`src-tauri/src/alt.rs`): it would open a window menu that is not there, and the page would stop answering until the next key.
-- Digits of one width (`tabular-nums`) only where they tick or stand in columns, listed in `base.css`: Inter then also widens the hyphen.
+- Digits of one width (`tabular-nums`) only where they change or stand in columns, listed in `base.css`, and said again after a `font:` shorthand, which resets them. Inter then also widens the hyphen.
 - The timer comes from Rust (`session-time`, each second, only while the window is seen) and is what stopping now would save (`live_at`). The page never counts.
 - Icons come from Appica, imported one by one in `src/icons.tsx`: filled for what is selected or running, outline elsewhere.
 
