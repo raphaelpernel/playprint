@@ -1,7 +1,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 
 export type Status =
   | { kind: "inactive" }
@@ -167,6 +167,16 @@ export interface Settings {
   version: string;
 }
 
+/** What a backup holds, counted as on the screens. */
+export interface Summary {
+  madeUtcMs: number;
+  /** Those with a session that counts. */
+  games: number;
+  totalMs: number;
+  sessions: number;
+  lastUtcMs: number | null;
+}
+
 /** What Windows does when the session opens. Blocked: turned off in Windows'
  *  own settings, which Playprint does not override. */
 export type StartupState = "on" | "off" | "blocked";
@@ -195,6 +205,24 @@ export const setCoverDownload = (allowed: boolean) =>
   invoke("set_cover_download", { allowed });
 
 export const deleteCovers = () => invoke("delete_covers");
+
+/** Answers once the file was written and read back. */
+export const saveData = (path: string) => invoke<Summary>("save_data", { path });
+
+/** Checks a file entirely. Rust keeps what it read until `restoreData` or
+ *  `cancelRestore`: nothing changes before. */
+export const inspectBackup = (path: string) =>
+  invoke<Summary>("inspect_backup", { path });
+
+export const cancelRestore = () => invoke("cancel_restore");
+
+/** Replaces everything. Answers where the earlier data was copied. */
+export const restoreData = () => invoke<string>("restore_data");
+
+/** The copy made before the last restore. */
+export const readSafetyCopy = () => invoke<string | null>("safety_copy");
+
+export const eraseData = () => invoke("erase_data");
 
 export const readStartup = () => invoke<StartupState>("startup");
 
@@ -290,3 +318,11 @@ export const chooseImage = () =>
     title: "Choisir l’image du jeu",
     filters: [{ name: "Image", extensions: ["jpg", "jpeg", "png", "webp"] }],
   });
+
+const BACKUP = [{ name: "Sauvegarde Playprint", extensions: ["playprint"] }];
+
+export const chooseBackupPlace = (name: string) =>
+  save({ title: "Sauvegarder tes données", defaultPath: name, filters: BACKUP });
+
+export const chooseBackup = () =>
+  open({ title: "Choisir une sauvegarde", filters: BACKUP });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   readSettings,
   readStartup,
@@ -22,9 +22,11 @@ import { statusDetail } from "../status";
 import { Notice } from "../ui/Notice";
 import { Setting, SwitchSetting } from "../ui/Setting";
 import { useChoice } from "../ui/useChoice";
+import { Data } from "./Data";
 import { DeleteCovers, Licences } from "./Dialogs";
 import { STAYS, whatLeaves } from "./leaves";
 import { Nickname } from "./Nickname";
+import { Part } from "./Part";
 
 const THEMES: [Theme, string][] = [
   ["system", "Système"],
@@ -39,6 +41,7 @@ export function Settings(props: {
   error: string | undefined;
   /** Opened to write the nickname. */
   naming: boolean;
+  onErased: () => void;
 }) {
   const { overview, error } = props;
   const [choices, setChoices] = useState<Choices>();
@@ -78,20 +81,14 @@ export function Settings(props: {
         </Notice>
       )}
       {overview && choices && !error && (
-        <Content overview={overview} choices={choices} read={read} />
+        <Content
+          overview={overview}
+          choices={choices}
+          read={read}
+          onErased={props.onErased}
+        />
       )}
     </div>
-  );
-}
-
-function Part(props: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={props.id}>
-      <h2 id={props.id} tabIndex={-1}>
-        {props.title}
-      </h2>
-      <div>{props.children}</div>
-    </section>
   );
 }
 
@@ -99,6 +96,7 @@ function Content(props: {
   overview: Overview;
   choices: Choices;
   read: () => Promise<void>;
+  onErased: () => void;
 }) {
   const { overview, choices, read } = props;
   const [open, setOpen] = useState<"delete" | "licences">();
@@ -178,6 +176,8 @@ function Content(props: {
       </Part>
 
       <Ignored games={overview.games} active={overview.active} />
+
+      <Data overview={overview} onRestored={() => void read()} onErased={props.onErased} />
 
       <Part id="part-privacy" title="Confidentialité">
         <div className="setting-text">

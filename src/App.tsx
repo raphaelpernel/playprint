@@ -13,7 +13,9 @@ import { cardId } from "./games/GameCard";
 import { Games } from "./games/Games";
 import { FIRST_VIEW, type View } from "./games/list";
 import { Overview } from "./overview/Overview";
+import { UNFINISHED } from "./settings/dataText";
 import { Settings } from "./settings/Settings";
+import { Unfinished } from "./settings/Unfinished";
 import { Profile } from "./shell/Profile";
 import { Sidebar, type Screen } from "./shell/Sidebar";
 import { TrackingCard } from "./shell/TrackingCard";
@@ -108,6 +110,9 @@ export function App() {
       </div>
     );
   }
+  if (error?.includes(UNFINISHED)) {
+    return <Unfinished message={error} onErased={() => setVisit({ screen: "overview" })} />;
+  }
   if (overview && step) return <FirstLaunch overview={overview} step={step} />;
   return (
     <div className="shell">
@@ -156,6 +161,7 @@ export function App() {
             overview={overview}
             error={error}
             naming={visit.focus === "nickname"}
+            onErased={() => setVisit({ screen: "overview" })}
           />
         ) : game && overview ? (
           <GamePage game={game} overview={overview} onBack={back} />

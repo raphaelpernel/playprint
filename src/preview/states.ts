@@ -1,4 +1,4 @@
-import type { Overview, StartupState } from "../api";
+import type { Overview, StartupState, Summary } from "../api";
 import type { Drawn } from "./art";
 import { idOf, overviewOf, TODAY, type Played } from "./history";
 import type { Scene } from "./pictures";
@@ -18,8 +18,21 @@ export interface State {
   startupRefused?: string;
   /** The nickname cannot be saved: every try answers this. */
   nicknameRefused?: string;
+  /** The buttons of "Tes données" to press on the way, and what each answers. */
+  data?: DataState;
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
+}
+
+/** An answer that is a text is a failure, `slow` never comes. */
+export interface DataState {
+  press: string[];
+  save?: "slow" | (string & {});
+  inspect?: "slow" | (string & {});
+  restore?: "slow" | (string & {});
+  erase?: "slow" | (string & {});
+  backup?: Summary;
+  copy?: string;
 }
 
 const A = "Comète Zéro";
@@ -273,6 +286,22 @@ const noStore: Overview = {
   sources: calm([]).sources.map((source) => ({ ...source, state: "missing", found: 0 })),
 };
 
+const HOUR = 3_600_000;
+const BACKUP: Summary = {
+  madeUtcMs: Date.parse("2026-12-06T21:05:00"),
+  games: 8,
+  totalMs: 714.85 * HOUR,
+  sessions: 628,
+  lastUtcMs: Date.parse("2026-12-06T20:10:00"),
+};
+const COPY =
+  "C:\\Users\\Zoé\\AppData\\Local\\Playprint\\copies\\Avant restauration 2026-12-10 18h42m07.playprint";
+const RESTORE = ["#restore-data"];
+const dataState = (name: string, data: DataState, overview = calm(usual)): State => ({
+  ...usualState(`Données : ${name}`, overview),
+  data,
+});
+
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
     ...overviewOf(usual, live, STORES),
@@ -420,4 +449,77 @@ export const STATES: Record<string, State> = {
   ),
   uninstalled: alone("Jeu désinstallé", usual, { state: "uninstalled" }),
   ignored: alone("Jeu ignoré", usual, { ignored: true }),
+  dataIdle: dataState("au repos", { press: [] }),
+  dataSaving: dataState("sauvegarde en cours", { press: ["#save-data"], save: "slow" }),
+  dataSaved: dataState("sauvegardé", { press: ["#save-data"] }),
+  dataSaveRefused: dataState("sauvegarde impossible", {
+    press: ["#save-data"],
+    save: "Il n'y a plus assez de place sur ce disque.",
+  }),
+  dataReading: dataState("vérification en cours", { press: RESTORE, inspect: "slow" }),
+  dataNotBackup: dataState("autre fichier", {
+    press: RESTORE,
+    inspect:
+      "Ce fichier n'est pas une sauvegarde de Playprint. Choisis un fichier « .playprint ».",
+  }),
+  dataDamaged: dataState("sauvegarde abîmée", {
+    press: RESTORE,
+    inspect: "Cette sauvegarde est incomplète ou abîmée. Choisis-en une autre.",
+  }),
+  dataNewer: dataState("sauvegarde plus récente", {
+    press: RESTORE,
+    inspect:
+      "Cette sauvegarde vient d'une version plus récente de Playprint. Installe la dernière version pour la restaurer.",
+  }),
+  dataTooLarge: dataState("fichier trop gros", {
+    press: RESTORE,
+    inspect: "Ce fichier est bien trop gros pour être une sauvegarde de Playprint.",
+  }),
+  dataSilent: dataState("disque muet", {
+    press: RESTORE,
+    inspect:
+      "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.",
+  }),
+  dataCompare: dataState(
+    "comparaison, en jeu",
+    { press: RESTORE, backup: BACKUP },
+    { ...overviewOf(usual, live, STORES), status: { kind: "inGame", game: B } },
+  ),
+  dataCompareMore: dataState("comparaison, sauvegarde plus complète", {
+    press: RESTORE,
+    backup: { ...BACKUP, totalMs: 4_321 * HOUR, sessions: 2_345, games: 41 },
+  }),
+  dataRestoring: dataState("restauration en cours", {
+    press: [...RESTORE, "#confirm-restore"],
+    backup: BACKUP,
+    restore: "slow",
+  }),
+  dataRestored: dataState("restauré", {
+    press: [...RESTORE, "#confirm-restore"],
+    backup: BACKUP,
+  }),
+  dataRestoreRefused: dataState("restauration impossible", {
+    press: [...RESTORE, "#confirm-restore"],
+    backup: BACKUP,
+    restore:
+      "La copie de tes données actuelles n'a pas pu être faite. Il n'y a plus assez de place sur ce disque.",
+  }),
+  dataCopy: dataState("copie de sécurité gardée", { press: [], copy: COPY }),
+  dataErase: dataState("effacement à confirmer", { press: ["#erase-data"] }),
+  dataEraseSaved: dataState("sauvegardé avant d’effacer", {
+    press: ["#erase-data", "#save-first"],
+  }),
+  dataErasing: dataState("effacement en cours", {
+    press: ["#erase-data", "#confirm-erase"],
+    erase: "slow",
+  }),
+  dataEraseRefused: dataState("effacement refusé", {
+    press: ["#erase-data", "#confirm-erase"],
+    erase: "Windows n'a pas accepté ce changement. Réessaie dans un instant.",
+  }),
+  dataUnfinished: {
+    ...usualState("Données : effacement à finir", calm(usual)),
+    unreadable:
+      "Un fichier est encore utilisé par un autre programme : l'effacement n'est pas terminé. Quitte Playprint puis rouvre-le, il finira tout seul.",
+  },
 };
