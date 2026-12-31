@@ -131,6 +131,14 @@ async function shared(action: "figures" | "copy" | "save" | "keep") {
   if (action === "copy" || action === "save") await wait(400);
   if (answer) throw answer;
 }
+/** Whether the image left, after what the player does in the meantime. */
+async function left(action: "copy" | "save") {
+  await shared(action);
+  state?.share?.meanwhile?.forEach(press);
+  await wait(200);
+  return !state?.share?.dropped;
+}
+let isStalled = state.share?.stalled === true;
 const cardOf = (period: Period, without: number[]) => {
   const [from, to] = daysOf(period);
   return figuresOf(
@@ -185,12 +193,17 @@ mockIPC(
         return {
           takenUtcMs: Date.parse(`${TODAY}T21:05:00`),
           totalMs: overview.totalMs,
+          running: running()?.gameId ?? null,
           games: cardOf(sent["period"] as Period, []).games,
           hidden,
           choice: cardChoice,
         };
       case "share_figures":
         await shared("figures");
+        if (isStalled && hidden.length < (sent["hidden"] as number[]).length) {
+          isStalled = false;
+          await new Promise(() => undefined);
+        }
         return cardOf(sent["period"] as Period, sent["hidden"] as number[]);
       case "set_hidden_games":
         await shared("keep");
@@ -201,10 +214,12 @@ mockIPC(
         cardChoice = sent["choice"] as CardChoice;
         return;
       case "copy_image":
-        return shared("copy");
+        if (!(await left("copy"))) return "dropped";
+        return state.share?.partly ? "partly" : "whole";
       case "save_image":
-        await shared("save");
-        return savedAs;
+        return (await left("save")) ? savedAs : null;
+      case "cancel_image":
+        return;
       case "set_paused": {
         const paused = sent["paused"] === true;
         if (paused) {
@@ -497,6 +512,15 @@ if (screen === "share") {
   // The covers come first, as for a player who looks at the card.
   if (state.share?.press) await wait(600);
   state.share?.press?.forEach(press);
+  const name = document.querySelector<HTMLInputElement>("#card-nickname");
+  if (name && state.share?.nickname) {
+    // As a key would: React looks at what the element itself was given.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      name,
+      state.share.nickname,
+    );
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  }
 }
 
 if (chosen("bar", "on") !== "off") addSelector();

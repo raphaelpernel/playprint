@@ -135,31 +135,33 @@ function Name({ name, onName }: { name: string; onName: (name: string) => boolea
   const [refused, setRefused] = useState(false);
   const tell = (written: string) => setRefused(!onName(written));
   return (
-    <div className="field">
-      <input
-        type="text"
-        id="card-nickname"
-        dir="auto"
-        aria-label="Pseudo sur la carte"
-        placeholder="Aucun"
-        autoComplete="off"
-        spellCheck={false}
-        value={draft ?? name}
-        aria-invalid={refused}
-        aria-describedby={refused ? "card-nickname-error" : undefined}
-        onChange={(event) => {
-          setDraft(event.target.value);
-          // A letter that an input method is still composing is not a name.
-          if (!(event.nativeEvent as InputEvent).isComposing) tell(event.target.value);
-        }}
-        onCompositionEnd={(event) => tell(event.currentTarget.value)}
-        onBlur={() => !refused && setDraft(undefined)}
-      />
+    <>
+      <div className="field">
+        <input
+          type="text"
+          id="card-nickname"
+          dir="auto"
+          aria-label="Pseudo sur la carte"
+          placeholder="Aucun"
+          autoComplete="off"
+          spellCheck={false}
+          value={draft ?? name}
+          aria-invalid={refused}
+          aria-describedby={refused ? "card-nickname-error" : undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            // A letter that an input method is still composing is not a name.
+            if (!(event.nativeEvent as InputEvent).isComposing) tell(event.target.value);
+          }}
+          onCompositionEnd={(event) => tell(event.currentTarget.value)}
+          onBlur={() => !refused && setDraft(undefined)}
+        />
+      </div>
       {refused && (
         <p id="card-nickname-error" className="failure-text small" role="alert">
-          {LONGEST} caractères au maximum. La carte garde le pseudo d’avant.
+          {LONGEST} caractères au maximum.
         </p>
       )}
-    </div>
+    </>
   );
 }

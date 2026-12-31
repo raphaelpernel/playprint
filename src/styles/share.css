@@ -107,18 +107,36 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-height: 440px;
-  /* The window without what is above and below this column. */
-  max-height: calc(100vh - 131px);
+  /* The window without what is above and below this column. When many things are said
+     at once, it scrolls under the two actions, rather than taking the list away. */
+  max-height: calc(100vh - 131px + 8px);
+  margin: -4px;
+  padding: 4px;
+  overflow-y: auto;
 }
 
-.share-games {
+.share-side > * {
+  flex: none;
+}
+
+/* It gives its room to what is said, but always shows two games whole. */
+.share-side > .share-games {
+  --rows: 1;
+  --search: 0px;
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
-  min-height: 88px;
+  min-height: calc(40px + var(--rows) * 40px + var(--search));
+}
+
+.share-side > .share-games:has(label + label) {
+  --rows: 2;
+}
+
+.share-side > .share-games:has(.search) {
+  --search: 52px;
 }
 
 .share-games h2 {
@@ -209,7 +227,7 @@
 }
 
 .share-hidden .link {
-  min-height: 32px;
+  min-height: 24px;
   font-weight: 700;
 }
 
@@ -228,9 +246,16 @@
   width: 100%;
 }
 
+.share-name #card-nickname-error {
+  grid-column: 1 / -1;
+}
+
 .share-do {
+  position: sticky;
+  bottom: -4px;
   display: grid;
   gap: 8px;
+  background: var(--canvas);
 }
 
 /* The room of two lines, so that nothing moves with what is said. */

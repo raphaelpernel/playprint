@@ -53,6 +53,16 @@ export interface ShareState {
   cancelled?: boolean;
   /** The choices cannot be kept. */
   keep?: string;
+  /** Written in the field of the card. */
+  nickname?: string;
+  /** Pressed once Rust has the image, which leaves all the same. */
+  meanwhile?: string[];
+  /** Rust stops the image in time. */
+  dropped?: boolean;
+  /** Only one format went into the clipboard. */
+  partly?: boolean;
+  /** The figures that follow the first game hidden here never come. */
+  stalled?: boolean;
 }
 
 const A = "Comète Zéro";
@@ -338,6 +348,7 @@ const shareState = (name: string, share: ShareState, history = several, nickname
 });
 const COPY_IMAGE = ["#copy-image"];
 const SAVE_IMAGE = ["#save-image"];
+const HIDE = [`.share-games [title="${A}"]`];
 
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
@@ -624,6 +635,35 @@ export const STATES: Record<string, State> = {
     press: ["#with-covers"],
     keep: "Les données locales ne sont pas accessibles (database is locked).",
   }),
+  shareDropped: shareState("copie arrêtée par un changement", {
+    press: COPY_IMAGE,
+    meanwhile: HIDE,
+    dropped: true,
+  }),
+  shareLate: shareState("copiée avant le changement", {
+    press: COPY_IMAGE,
+    meanwhile: [...HIDE, "#with-covers"],
+  }),
+  shareSaveLate: shareState("enregistrée avant le changement", {
+    press: SAVE_IMAGE,
+    meanwhile: HIDE,
+  }),
+  sharePartly: shareState("copiée en un seul format", { press: COPY_IMAGE, partly: true }),
+  shareTaken: shareState("un fichier du même nom", {
+    press: SAVE_IMAGE,
+    save: "« Playprint semaine.png » existe déjà dans ce dossier et n'a pas été remplacé. Enregistre l'image sous un autre nom.",
+  }),
+  shareStalled: shareState("jeu masqué, chiffres en attente", { press: HIDE, stalled: true }),
+  shareFull: {
+    ...library("Partage : tous les messages", 60),
+    share: {
+      hidden: [A, B],
+      nickname: "Un pseudo beaucoup trop long pour elle",
+      press: COPY_IMAGE,
+      meanwhile: ["#with-covers"],
+      keep: "Les données locales ne sont pas accessibles (database is locked).",
+    },
+  },
   shareUnread: shareState("chiffres illisibles", {
     figures: "Les données locales ne sont pas accessibles (database is locked).",
   }),
