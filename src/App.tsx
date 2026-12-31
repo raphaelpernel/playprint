@@ -4,7 +4,6 @@ import {
   readOverview,
   type Overview as Data,
   type Period,
-  type Stats,
   type Status,
 } from "./api";
 import { followCovers } from "./covers";
@@ -13,7 +12,7 @@ import { GamePage } from "./game/GamePage";
 import { cardId } from "./games/GameCard";
 import { Games } from "./games/Games";
 import { FIRST_VIEW, type View } from "./games/list";
-import { Overview } from "./overview/Overview";
+import { Overview, type Figures } from "./overview/Overview";
 import { rankId } from "./overview/Ranking";
 import { Settings } from "./settings/Settings";
 import { Profile } from "./shell/Profile";
@@ -47,7 +46,7 @@ export function App() {
   /** Of Jeux, when a game page was opened. */
   const left = useRef(0);
   /** The last figures of Aperçu: coming back to it draws the page at once. */
-  const figures = useRef<Stats>(undefined);
+  const figures = useRef<Figures>(undefined);
   const refresh = useRefresh();
 
   useEffect(() => {
@@ -75,13 +74,11 @@ export function App() {
   }, []);
 
   useLayoutEffect(() => {
+    // Aperçu puts itself back: its figures may not be there yet.
+    if (visit.screen === "overview") return;
     if (visit.scroll !== undefined) content.current?.scrollTo(0, visit.scroll);
     if (visit.focus) {
-      // The game may have left the Top 3 meanwhile: the focus stays in the page.
-      const target =
-        document.getElementById(visit.focus) ??
-        (visit.screen === "overview" ? content.current : null);
-      target?.focus({ preventScroll: true });
+      document.getElementById(visit.focus)?.focus({ preventScroll: true });
     }
   }, [visit]);
 
@@ -171,6 +168,9 @@ export function App() {
             onGames={openGames}
             onOpen={openFromOverview}
             figures={figures}
+            back={
+              visit.focus ? { scroll: visit.scroll ?? 0, focus: visit.focus } : undefined
+            }
             onAddGame={() => {
               openGames();
               setAdding(true);

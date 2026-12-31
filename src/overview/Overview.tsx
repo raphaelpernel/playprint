@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
@@ -33,32 +34,35 @@ interface Props {
   onAddGame: () => void;
   onOpen: (game: number) => void;
   /** Kept by the page, for the way back from a game. */
-  figures: RefObject<Stats | undefined>;
+  figures: RefObject<Figures | undefined>;
+  /** On the way back from a game: where Aperçu was left. */
+  back: { scroll: number; focus: string } | undefined;
+}
+
+/** What "stats" answered, and what it was asked about. */
+export interface Figures {
+  stats: Stats;
+  period: Period;
+  overview: Data;
 }
 
 export function Overview(props: Props) {
   const { overview, period, figures } = props;
-  const [stats, setStats] = useState<Stats | undefined>(() => figures.current);
+  // `fresh` once read since this screen opened; until then, kept from before.
+  const [read, setRead] = useState<(Figures & { fresh: boolean }) | undefined>(
+    () => figures.current && { ...figures.current, fresh: false },
+  );
   const [failure, setFailure] = useState<string>();
-  const [returned] = useState(() => figures.current !== undefined);
-
-  // The kept figures may show a game that the new ones no longer have: a focus
-  // that was on it stays in the page.
-  useLayoutEffect(() => {
-    if (returned && document.activeElement === document.body) {
-      document.querySelector<HTMLElement>(".content")?.focus({ preventScroll: true });
-    }
-  }, [returned, stats]);
 
   // Rust says when something changed, through a new `overview`.
   useEffect(() => {
     if (!overview) return;
     let expected = true;
     readStats(period).then(
-      (next) => {
+      (stats) => {
         if (!expected) return;
-        setStats(next);
-        figures.current = next;
+        figures.current = { stats, period, overview };
+        setRead({ stats, period, overview, fresh: true });
         setFailure(undefined);
       },
       (reason: unknown) => {
@@ -71,14 +75,49 @@ export function Overview(props: Props) {
   }, [overview, period, figures]);
 
   const error = props.error ?? failure;
+  // Kept figures are only drawn if nothing changed since they were read.
+  const drawn =
+    !error && read && (read.fresh || sameText(read.overview, overview)) ? read : undefined;
+  // Those of another period keep their place, out of sight, until the new ones.
+  const stale = drawn !== undefined && !sameText(drawn.period, period);
+  useWayBack(props.back, drawn !== undefined, read?.fresh === true);
+
   return (
-    <div className="page overview">
+    <div className="page overview" data-stale={stale || undefined} aria-busy={stale}>
       <div className="empreinte" aria-hidden="true" />
-      {error ? <Unreadable reason={error} /> : overview && stats && (
-        <Content {...props} overview={overview} stats={stats} />
+      {error ? <Unreadable reason={error} /> : overview && drawn && (
+        <Content {...props} overview={overview} stats={drawn.stats} />
       )}
     </div>
   );
+}
+
+const sameText = (one: unknown, other: unknown) =>
+  JSON.stringify(one) === JSON.stringify(other);
+
+/** Puts the page back where it was left, once there is something to put it on:
+ *  the figures may have to be read again first. Never takes the focus from
+ *  somewhere the player put it meanwhile. */
+function useWayBack(back: Props["back"], drawn: boolean, fresh: boolean) {
+  const [left] = useState(back);
+  const pending = useRef(left);
+  useLayoutEffect(() => {
+    const content = document.querySelector<HTMLElement>(".content");
+    const active = document.activeElement;
+    if (!left || !content || (active !== document.body && active !== content)) {
+      if (drawn && fresh) pending.current = undefined;
+      return;
+    }
+    const wanted = pending.current;
+    if (wanted && drawn) {
+      content.scrollTo(0, wanted.scroll);
+      // The game may have left the Top 3 meanwhile: the focus stays in the page.
+      (document.getElementById(wanted.focus) ?? content).focus({ preventScroll: true });
+      if (fresh) pending.current = undefined;
+    } else if (active === document.body) {
+      content.focus({ preventScroll: true });
+    }
+  }, [left, drawn, fresh]);
 }
 
 function Hero({ tools, children }: { tools?: ReactNode; children: ReactNode }) {

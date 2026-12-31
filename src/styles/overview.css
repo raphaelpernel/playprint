@@ -29,6 +29,11 @@
   }
 }
 
+/* The figures of the period that was left, until those of the new one. */
+.overview[data-stale] :is(.dates, .total, .counts, .columns, .empty-period) {
+  visibility: hidden;
+}
+
 .hero {
   position: relative;
   min-height: calc(378 * var(--u));
