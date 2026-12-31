@@ -295,13 +295,21 @@ fn follow_new_data(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
     use std::thread;
+    use std::time::{Duration, Instant};
 
-    use playprint_core::covers::PlayerImage;
+    use playprint_core::covers::{Cancel, Failed, PlayerImage, Reply, Transport};
+
+    use windows::Win32::Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
+    use windows::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+    use windows::Win32::System::Ioctl::FSCTL_REQUEST_BATCH_OPLOCK;
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     use super::*;
-    use crate::covers::tests::gallery;
+    use crate::covers::tests::{question, with_network};
     use crate::tracking::CHANGED;
 
     const SAID: &str = "2027-01-15 09h00m00";
@@ -318,6 +326,10 @@ mod tests {
     impl Pc {
         /// One game, number 1, with a picture that the player chose.
         fn new() -> Arc<Self> {
+            Self::with(NoServer)
+        }
+
+        fn with(network: impl Transport + 'static) -> Arc<Self> {
             let folder = tempfile::tempdir().unwrap();
             let root = folder.path().join("data");
             let original = folder.path().join("mine.png");
@@ -325,7 +337,7 @@ mod tests {
             let image = PlayerImage::read(&original).unwrap();
             let vault = Vault::new(root.clone());
             let tracking = Tracking::open(&vault);
-            let gallery = gallery(&root);
+            let gallery = with_network(&root, network);
             let pc = Self {
                 folder,
                 vault,
@@ -378,6 +390,24 @@ mod tests {
             self.gallery.engine().bytes(1, false).is_some()
         }
 
+        /// Everything under the data folder but the database.
+        fn files(&self) -> Vec<PathBuf> {
+            fn add(folder: &Path, all: &mut Vec<PathBuf>) {
+                for entry in folder.read_dir().unwrap().map(Result::unwrap) {
+                    if entry.file_type().unwrap().is_dir() {
+                        add(&entry.path(), all);
+                    }
+                    if !entry.file_name().to_string_lossy().contains(".db") {
+                        all.push(entry.path());
+                    }
+                }
+            }
+            let mut all = Vec::new();
+            add(&self.folder.path().join("data"), &mut all);
+            all.sort();
+            all
+        }
+
         /// Files of the player's pictures, wherever they are.
         fn pictures(&self) -> usize {
             fn count(folder: &Path) -> usize {
@@ -395,8 +425,100 @@ mod tests {
         }
     }
 
+    struct NoServer;
+
+    impl Transport for NoServer {
+        fn get(&self, _: &str, _: usize, _: &Cancel) -> Result<Reply, Failed> {
+            Err(Failed)
+        }
+    }
+
+    /// A server that never looks at `cancel`, like a call of Windows that is
+    /// waiting: says that it is asked, and answers once it is let go.
+    struct Stalled {
+        asked: SyncSender<()>,
+        let_go: Mutex<Receiver<()>>,
+    }
+
+    impl Transport for Stalled {
+        fn get(&self, _: &str, _: usize, _: &Cancel) -> Result<Reply, Failed> {
+            let _ = self.asked.try_send(());
+            // Also once the other end has left.
+            let _ = self.let_go.lock().unwrap().recv();
+            Ok(Reply::Body(cover()))
+        }
+    }
+
+    /// Good enough to be kept.
+    fn cover() -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(60, 90)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        png.into_inner()
+    }
+
+    /// A file whose opening does not end: Windows makes whoever opens it wait
+    /// for the owner of this lock, until it is dropped.
+    struct StalledFile {
+        file: Option<File>,
+        asked: HANDLE,
+        /// Windows writes there until the lock is over.
+        waiting: Box<OVERLAPPED>,
+    }
+
+    impl StalledFile {
+        fn new(path: &Path) -> Self {
+            use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+            let mut options = File::options();
+            let options = options.read(true).custom_flags(FILE_FLAG_OVERLAPPED.0);
+            let file = options.open(path).unwrap();
+            // SAFETY: the event is closed in `drop`, after its last use.
+            let asked = unsafe { CreateEventW(None, true, false, None) }.unwrap();
+            let mut waiting = Box::new(OVERLAPPED {
+                hEvent: asked,
+                ..Default::default()
+            });
+            // SAFETY: `waiting` stays at its place until the lock is over.
+            let locked = unsafe {
+                DeviceIoControl(
+                    HANDLE(file.as_raw_handle()),
+                    FSCTL_REQUEST_BATCH_OPLOCK,
+                    None,
+                    0,
+                    None,
+                    0,
+                    None,
+                    Some(&mut *waiting),
+                )
+            };
+            assert_eq!(locked.unwrap_err().code(), ERROR_IO_PENDING.to_hresult());
+            Self {
+                file: Some(file),
+                asked,
+                waiting,
+            }
+        }
+
+        /// Until someone is stopped at the opening of the file.
+        fn wait(&self) {
+            assert!(self.waiting.hEvent == self.asked);
+            // SAFETY: the event is open.
+            let answer = unsafe { WaitForSingleObject(self.asked, 10_000) };
+            assert_eq!(answer, WAIT_OBJECT_0, "nobody opened it");
+        }
+    }
+
+    impl Drop for StalledFile {
+        fn drop(&mut self) {
+            self.file = None;
+            // SAFETY: closing the file ended the lock.
+            let _ = unsafe { CloseHandle(self.asked) };
+        }
+    }
+
     type Late = thread::JoinHandle<Result<(), String>>;
-    type Action = Box<dyn FnOnce(&Pc) -> Result<(), String> + Send>;
+    type Fall = Box<dyn FnOnce(&Pc) -> Result<(), String> + Send>;
 
     /// Starts `action` and comes back once it is over, or stopped at the gate:
     /// this is the point where it falls, and not a delay.
@@ -416,7 +538,7 @@ mod tests {
     }
 
     /// What ends in the middle, and what it was started for.
-    fn late_actions(data: u64) -> [Action; 2] {
+    fn late_actions(data: u64) -> [Fall; 2] {
         [
             // The slow drive just gave the picture.
             Box::new(move |pc| pc.gallery.keep(&pc.tracking, data, 1, &pc.image)),
@@ -544,6 +666,162 @@ mod tests {
             // The one kept aside, and the one of the backup.
             assert!(pc.has_picture() && pc.pictures() == 2, "{at:?}");
         }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Slow {
+        Download,
+        Cache,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Action {
+        Inspect,
+        Restore,
+        Recover,
+        Erase,
+        DeletePictures,
+    }
+
+    impl Action {
+        fn run(self, pc: &Pc, source: &Path) {
+            let whole = pc.whole();
+            let staged = || pc.vault.inspect(source).unwrap();
+            match self {
+                Self::Inspect => {
+                    let closed = whole.close();
+                    assert!(whole.is_readable(&closed, open_tracker).0.unwrap());
+                }
+                Self::Restore => {
+                    let now = (1, SAID);
+                    whole.restore(&whole.close(), staged(), now).unwrap();
+                }
+                Self::Recover => {
+                    let staged = staged();
+                    *pc.tracking.held().lock().unwrap() = Err("broken".into());
+                    std::fs::write(pc.vault.database(), "no database").unwrap();
+                    let closed = whole.close();
+                    whole.recover(&closed, staged, SAID, open_tracker).unwrap();
+                }
+                Self::Erase => {
+                    let closed = whole.close();
+                    pc.vault.mark_erasing().unwrap();
+                    whole.erase(&closed, open_tracker).unwrap();
+                }
+                Self::DeletePictures => pc.gallery.delete_all(&pc.tracking).unwrap(),
+            }
+            // The player goes on, too.
+            let changed = pc
+                .tracking
+                .change(|tracker| tracker.set_nickname("Zoé").is_ok());
+            assert_eq!(changed, Ok(true));
+        }
+    }
+
+    /// The reviewer's case: a cover is being looked for on a server or a disk
+    /// that does not answer, and never notices that it should stop.
+    #[test]
+    fn nothing_waits_for_a_cover_that_never_comes() {
+        for slow in [Slow::Download, Slow::Cache] {
+            for action in [
+                Action::Inspect,
+                Action::Restore,
+                Action::Recover,
+                Action::Erase,
+                Action::DeletePictures,
+            ] {
+                let when = format!("{slow:?}, {action:?}");
+                let (asked, is_asked) = mpsc::sync_channel(1);
+                let (let_go, wait) = mpsc::channel();
+                let let_go: Sender<()> = let_go;
+                let pc = Pc::with(Stalled {
+                    asked,
+                    let_go: Mutex::new(wait),
+                });
+                let source = pc.save();
+                let cache = pc.folder.path().join(r"data\Steam\appcache\librarycache\2");
+                let stalled = matches!(slow, Slow::Cache).then(|| {
+                    std::fs::create_dir_all(&cache).unwrap();
+                    let file = cache.join("library_600x900.jpg");
+                    std::fs::write(&file, cover()).unwrap();
+                    StalledFile::new(&file)
+                });
+                let (own, first) = (Arc::clone(&pc), AtomicBool::new(true));
+                let worker = thread::spawn(move || {
+                    // Asked once: what is written after comes from there.
+                    let questions = || {
+                        let is_first = first.swap(false, Ordering::SeqCst);
+                        Some(
+                            is_first
+                                .then(|| question(2, "Jeu", true))
+                                .into_iter()
+                                .collect(),
+                        )
+                    };
+                    own.gallery
+                        .look(&own.tracking, || true, questions, || false, || ());
+                });
+                match &stalled {
+                    Some(stalled) => stalled.wait(),
+                    None => is_asked.recv().unwrap(),
+                }
+
+                let (own, from) = (Arc::clone(&pc), source.clone());
+                let (done, is_done) = mpsc::channel();
+                let running = thread::spawn(move || {
+                    action.run(&own, &from);
+                    done.send(()).unwrap();
+                });
+                let in_time = is_done.recv_timeout(Duration::from_secs(20));
+                assert!(!worker.is_finished(), "{when}: the cover is still awaited");
+                assert!(in_time.is_ok(), "{when}: stopped behind the cover");
+                running.join().unwrap();
+
+                let (before, rows) = (pc.files(), pc.gallery.rows());
+                drop((stalled, let_go));
+                worker.join().unwrap();
+                assert_eq!(pc.files(), before, "{when}: it came too late");
+                assert_eq!(pc.gallery.rows(), rows, "{when}");
+            }
+        }
+    }
+
+    /// The same cover, when it comes while the data is being replaced.
+    #[test]
+    fn a_cover_that_comes_during_a_replacement_is_dropped() {
+        let (asked, is_asked) = mpsc::sync_channel(1);
+        let (let_go, wait) = mpsc::channel::<()>();
+        let pc = Pc::with(Stalled {
+            asked,
+            let_go: Mutex::new(wait),
+        });
+        let source = pc.save();
+        let (own, first) = (Arc::clone(&pc), AtomicBool::new(true));
+        let worker = thread::spawn(move || {
+            let questions = || {
+                let is_first = first.swap(false, Ordering::SeqCst);
+                let asked = is_first.then(|| question(2, "Jeu", true));
+                Some(asked.into_iter().collect())
+            };
+            let look = &own.gallery;
+            look.look(&own.tracking, || true, questions, || false, || ());
+        });
+        is_asked.recv().unwrap();
+        let whole = pc.whole();
+        let closed = whole.close();
+        drop(let_go);
+        let limit = Instant::now() + Duration::from_secs(10);
+        while pc.tracking.gate().waiting() == 0 {
+            assert!(Instant::now() < limit, "it never got to the gate");
+            thread::yield_now();
+        }
+        let staged = pc.vault.inspect(&source).unwrap();
+        whole.restore(&closed, staged, (1, SAID)).unwrap();
+        let before = pc.files();
+        drop(closed);
+        worker.join().unwrap();
+        assert_eq!(pc.files(), before);
+        assert!(pc.gallery.rows().is_empty());
     }
 
     /// The icon never waits, so the pause is not held by the gate: it belongs to

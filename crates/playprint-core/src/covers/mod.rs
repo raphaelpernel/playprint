@@ -4,9 +4,11 @@
 //! Battle.net's, Steam's public images, then nothing (the screen draws the
 //! initials). A request leaves only with the two permissions of `Consent`.
 //!
-//! `fetch` reads caches and may wait for the network: call it from a thread of
-//! its own, never from the tracking thread nor while holding the tracker. To
-//! draw, `kept` reads the covers folder only. To quit, cancel: files are only
+//! Two halves. `find` reads caches and may wait for the network, or for a disk
+//! that never answers: it holds no lock and writes nothing, not even a temporary
+//! file. Call it from a thread of its own, never from the tracking thread nor
+//! while holding anything. `publish` writes what was found, quickly. A `Finding`
+//! that is no longer wanted is only dropped. To draw, `kept` reads the covers folder only. To quit, cancel: files are only
 //! ever complete, so the thread needs no join.
 
 use std::collections::HashMap;
@@ -40,7 +42,7 @@ pub(crate) use picture::MAX_PLAYER_BYTES as MAX_PICTURE;
 
 use online::{Download, Search};
 use picture::{COVER_BOX, MAX_BYTES, MAX_PLAYER_BYTES, WIDE_BOX};
-use shelf::{Absent, Found, Kept, PLAYER, Retry, Shelf, State};
+use shelf::{Absent, Found, Kept, PLAYER, Retry, Shelf, Slot, State};
 
 /// "Steam has no such image" is asked again after this.
 const ABSENT_FOR_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -106,7 +108,7 @@ pub struct Art {
     pub cover: Option<Image>,
     /// Steam games only, and optional.
     pub wide: Option<Image>,
-    /// Why `fetch` found no cover.
+    /// Why no cover was found.
     pub missing: Option<Missing>,
     /// The player's own image cannot be shown any more: ask for it again. The
     /// cover is then the next source's.
@@ -148,9 +150,7 @@ pub struct Covers {
     shelf: Shelf,
     caches: Caches,
     network: Box<dyn Transport>,
-    /// One fetch at a time, so one request at a time.
-    fetching: Mutex<()>,
-    /// Writes asked by the player wait for each other, never for a download.
+    /// Writes wait for each other, never for a cache or a server.
     writing: Mutex<()>,
     /// What could not be written, kept for as long as the app runs.
     unsaved: Mutex<HashMap<GameId, State>>,
@@ -163,7 +163,6 @@ impl Covers {
             shelf: Shelf::new(folder),
             caches,
             network,
-            fetching: Mutex::new(()),
             writing: Mutex::new(()),
             unsaved: Mutex::default(),
         }
@@ -192,31 +191,94 @@ impl Covers {
         names.iter().find_map(|name| self.shelf.bytes(game, name))
     }
 
-    /// Finds what is not kept yet. An ignored or uninstalled game keeps what it
-    /// has. `now_utc_ms` dates what is remembered.
+    /// `find`, then `publish`, for who has nothing else to protect.
     pub fn fetch(&self, game: &Game, now_utc_ms: i64, cancel: &Cancel) -> Art {
-        let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut state = self.state(game.id);
-        let before = state.clone();
-        let (player, player_damaged) = self.player_image(game.id);
+        self.publish(self.find(game, now_utc_ms, cancel, &|| self.prepare(game.id)))
+    }
+
+    /// Finds what is not kept yet, and only reads. An ignored or uninstalled
+    /// game keeps what it has. `now_utc_ms` dates what is remembered.
+    ///
+    /// `prepare` is called before each request, and must call `Covers::prepare`
+    /// or refuse: nothing is asked for what could not be kept.
+    ///
+    /// One call at a time, so one request at a time.
+    pub fn find(
+        &self,
+        game: &Game,
+        now_utc_ms: i64,
+        cancel: &Cancel,
+        prepare: &dyn Fn() -> Result<(), Missing>,
+    ) -> Finding {
+        let before = self.state(game.id);
         let mut search = Lookup {
             covers: self,
             game,
-            state: &mut state,
+            state: before.clone(),
             now: now_utc_ms,
             cancel,
+            prepare,
         };
-        let cover = match player {
-            Some(image) => Ok(image),
-            None => search.image(Kind::Cover),
+        // The player's image comes before any other.
+        let cover = match self.player_image(game.id) {
+            (Some(_), _) => None,
+            (None, _) => Some(search.image(Kind::Cover)),
         };
-        let wide = match steam_app(game) {
-            Some(_) => search.image(Kind::Wide).ok(),
-            None => None,
-        };
-        if state != before {
-            self.remember(game.id, state);
+        let wide = steam_app(game).map(|_| search.image(Kind::Wide));
+        Finding {
+            game: game.id,
+            now: now_utc_ms,
+            cover,
+            wide,
+            state: search.state,
+            before,
         }
+    }
+
+    /// Whether something can be kept for this game.
+    pub fn prepare(&self, game: GameId) -> Result<(), Missing> {
+        let _one = self.writing();
+        self.shelf.prepare(game).map_err(|_| Missing::NotSaved)
+    }
+
+    /// Keeps what `find` brought back. The pictures must still be those of the
+    /// same data, and nothing deleted since: the caller knows.
+    pub fn publish(&self, finding: Finding) -> Art {
+        let Finding {
+            game,
+            now,
+            cover,
+            wide,
+            mut state,
+            before,
+        } = finding;
+        let _one = self.writing();
+        let mut keep = |kind, found: Result<Picked, Missing>| match found? {
+            Picked::Kept(image) => Ok(image),
+            Picked::New(picture, origin) => {
+                let kept = self.shelf.keep(game, shelf::name(kind), &picture, origin);
+                let slot = state.slot(kind);
+                if kept.is_ok() {
+                    *slot = Slot {
+                        origin: Some(origin),
+                        ..Slot::default()
+                    };
+                } else if origin == Origin::SteamOnline {
+                    // Not downloaded again at each call.
+                    slot.retry = Some(later(slot.retry.as_ref(), now));
+                }
+                kept.map_err(|_| Missing::NotSaved)
+            }
+        };
+        // Without an answer, the player's image was there: it left since.
+        let cover = cover.map_or(Err(Missing::Cancelled), |found| keep(Kind::Cover, found));
+        let wide = wide.and_then(|found| keep(Kind::Wide, found).ok());
+        if state != before {
+            self.remember(game, state);
+        }
+        // Perhaps chosen meanwhile.
+        let (player, player_damaged) = self.player_image(game);
+        let cover = player.map_or(cover, Ok);
         Art {
             missing: cover.as_ref().err().copied(),
             cover: cover.ok(),
@@ -247,19 +309,17 @@ impl Covers {
             .map_err(|_| Missing::NotSaved)
     }
 
-    /// Deletes everything kept, images chosen by the player included. Cancel
-    /// the fetches first: this waits for the one that is running.
+    /// Deletes everything kept, images chosen by the player included. Does not
+    /// wait for a `find` that is running: drop what it brings back.
     pub fn delete_all(&self) -> io::Result<()> {
-        let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
         let _writes = self.writing();
         self.unsaved().clear();
         self.shelf.delete_all()
     }
 
-    /// The pictures of other data are in another folder. Cancel the fetches
-    /// first: this waits for the one that is running.
+    /// The pictures of other data are in another folder. Does not wait for a
+    /// `find` that is running: drop what it brings back.
     pub fn use_folder(&self, folder: PathBuf) {
-        let _one = self.fetching.lock().unwrap_or_else(PoisonError::into_inner);
         let _writes = self.writing();
         self.unsaved().clear();
         self.shelf.move_to(folder);
@@ -373,28 +433,48 @@ fn player_file(original: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// One `fetch`, source after source.
+enum Picked {
+    Kept(Image),
+    /// Checked, and only in memory.
+    New(picture::Clean, Origin),
+}
+
+/// What `find` brings back. Nothing of it is on the disk before `publish`.
+pub struct Finding {
+    game: GameId,
+    now: i64,
+    /// `None` when the player's image made it useless to look.
+    cover: Option<Result<Picked, Missing>>,
+    /// `None` when the game cannot have one.
+    wide: Option<Result<Picked, Missing>>,
+    state: State,
+    before: State,
+}
+
+/// One `find`, source after source.
 struct Lookup<'a> {
     covers: &'a Covers,
     game: &'a Game<'a>,
-    state: &'a mut State,
+    state: State,
     now: i64,
     cancel: &'a Cancel,
+    prepare: &'a dyn Fn() -> Result<(), Missing>,
 }
 
 impl Lookup<'_> {
-    fn image(&mut self, kind: Kind) -> Result<Image, Missing> {
-        if let Some(image) = self.covers.found_image(self.game.id, kind, self.state) {
-            return Ok(image);
+    fn image(&mut self, kind: Kind) -> Result<Picked, Missing> {
+        let game = self.game.id;
+        if let Some(image) = self.covers.found_image(game, kind, &mut self.state) {
+            return Ok(Picked::Kept(image));
         }
         let app = steam_app(self.game);
-        if let Some(image) = app.and_then(|app| self.steam_cached(app, kind)) {
-            return image;
+        if let Some(found) = app.and_then(|app| self.steam_cached(app, kind)) {
+            return Ok(found);
         }
         if let (Kind::Cover, Some((SourceId::BattleNet, product))) = (kind, self.game.source) {
             let files = self.covers.caches.battle_net_images(product, self.cancel);
-            if let Some(image) = self.first_valid(files, kind, Origin::BattleNetCache) {
-                return image;
+            if let Some(found) = first_valid(&files, kind, Origin::BattleNetCache) {
+                return Ok(found);
             }
         }
         if self.cancel.is_cancelled() {
@@ -403,44 +483,12 @@ impl Lookup<'_> {
         self.online(kind)
     }
 
-    fn steam_cached(&mut self, app: u32, kind: Kind) -> Option<Result<Image, Missing>> {
+    fn steam_cached(&self, app: u32, kind: Kind) -> Option<Picked> {
         let files = self.covers.caches.steam_images(app, kind);
-        self.first_valid(files, kind, Origin::SteamCache)
+        first_valid(&files, kind, Origin::SteamCache)
     }
 
-    /// The first of these files that is a valid image, kept.
-    fn first_valid(
-        &mut self,
-        files: Vec<PathBuf>,
-        kind: Kind,
-        origin: Origin,
-    ) -> Option<Result<Image, Missing>> {
-        let picture = files.iter().find_map(|file| {
-            let bytes = local::read(file, MAX_BYTES as u64)?;
-            picture::clean(&bytes, MAX_BYTES, kind.fit())
-        })?;
-        Some(self.keep(kind, &picture, origin))
-    }
-
-    fn keep(
-        &mut self,
-        kind: Kind,
-        picture: &picture::Clean,
-        origin: Origin,
-    ) -> Result<Image, Missing> {
-        let image = self
-            .covers
-            .shelf
-            .keep(self.game.id, shelf::name(kind), picture, origin)
-            .map_err(|_| Missing::NotSaved)?;
-        let slot = self.state.slot(kind);
-        slot.origin = Some(origin);
-        slot.absent = None;
-        slot.retry = None;
-        Ok(image)
-    }
-
-    fn online(&mut self, kind: Kind) -> Result<Image, Missing> {
+    fn online(&mut self, kind: Kind) -> Result<Picked, Missing> {
         let Consent {
             download,
             confirmed,
@@ -463,16 +511,15 @@ impl Lookup<'_> {
             return Err(Missing::NotFound);
         }
         // Nothing is asked for what could not be kept.
-        let shelf = &self.covers.shelf;
-        shelf.prepare(self.game.id).map_err(|_| Missing::NotSaved)?;
+        (self.prepare)()?;
 
         // A title already searched gives its AppID without a request, so the
         // cache of this PC is read even while a request has to wait.
         let found = self.state.found.as_ref();
         let found = found.filter(|found| app.is_none() && found.title == title);
         let found = found.map(|found| found.app);
-        if let Some(image) = found.and_then(|app| self.steam_cached(app, kind)) {
-            return image;
+        if let Some(found) = found.and_then(|app| self.steam_cached(app, kind)) {
+            return Ok(found);
         }
         // A wait longer than the longest one means the clock was set back.
         let now = self.now;
@@ -491,8 +538,8 @@ impl Lookup<'_> {
                 Search::Found(app) => {
                     self.state.found = Some(Found { title, app });
                     // The cache of this PC comes before the public images.
-                    if let Some(image) = self.steam_cached(app, kind) {
-                        return image;
+                    if let Some(found) = self.steam_cached(app, kind) {
+                        return Ok(found);
                     }
                     app
                 }
@@ -504,15 +551,7 @@ impl Lookup<'_> {
             Download::Body(bytes) => {
                 self.state.retry = None;
                 match picture::clean(&bytes, MAX_BYTES, kind.fit()) {
-                    Some(picture) => {
-                        let kept = self.keep(kind, &picture, Origin::SteamOnline);
-                        if kept.is_err() {
-                            // Not downloaded again at each call.
-                            let slot = self.state.slot(kind);
-                            slot.retry = Some(later(slot.retry.as_ref(), now));
-                        }
-                        kept
-                    }
+                    Some(picture) => Ok(Picked::New(picture, Origin::SteamOnline)),
                     None => Err(self.absent(kind, asked, Missing::Refused)),
                 }
             }
@@ -541,6 +580,15 @@ impl Lookup<'_> {
         self.state.retry = Some(later(self.state.retry.as_ref(), self.now));
         Missing::Unreachable
     }
+}
+
+/// The first of these files that is a valid image.
+fn first_valid(files: &[PathBuf], kind: Kind, origin: Origin) -> Option<Picked> {
+    let picture = files.iter().find_map(|file| {
+        let bytes = local::read(file, MAX_BYTES as u64)?;
+        picture::clean(&bytes, MAX_BYTES, kind.fit())
+    })?;
+    Some(Picked::New(picture, origin))
 }
 
 /// When to try again after one more failure: the wait doubles each time.

@@ -3,8 +3,12 @@
 //! Everything that writes in the database or among the pictures is inside the
 //! gate while it does. A replacement closes it before its first step, waits for
 //! those inside, and opens it once the new data is in place: a write is either
-//! before all of it, so in the safety copy, or after all of it. What is slow
-//! (a drive, a server) stays outside, or is stopped when the gate closes.
+//! before all of it, so in the safety copy, or after all of it.
+//!
+//! What is slow (a drive the player chose, a store's cache, a server, a dialog)
+//! stays outside, always: it may never answer, and cannot be stopped. Its
+//! result enters after, and only if the data is still the same
+//! (`Tracking::same`).
 //!
 //! Lock order, for the whole app. Each may be taken while holding those before
 //! it, never the other way round:
@@ -12,8 +16,8 @@
 //! 1. `Data::checked`, one action on the data at a time. Only ever tried.
 //! 2. This gate. Never entered twice by one thread, nor while holding what
 //!    follows: a replacement would wait for it, and it for the replacement.
-//! 3. `Gallery::looking`.
-//! 4. The locks of `Covers`: `fetching`, then `writing`.
+//! 3. `Gallery::showing`, while pictures and their rows change together.
+//! 4. `Covers::writing`. No lock is held while a cover is looked for.
 //! 5. The tracker.
 //! 6. `Gallery::cancel`, `rows` and `asked`, for one line each.
 //!
@@ -65,8 +69,9 @@ impl Gate {
         Some(Inside(self))
     }
 
-    /// Nobody enters any more, then `stop` ends what is slow inside, then waits
-    /// for the last one to leave.
+    /// Nobody enters any more, then `stop` tells those who work outside that it
+    /// is useless, then waits for the last one to leave. Those inside only write
+    /// in Playprint's folder or in Windows' startup list, so it is short.
     pub fn close(&self, stop: impl FnOnce()) -> Closed<'_> {
         let mut state = self.wait_while(self.state(), |state| state.is_closed);
         state.is_closed = true;

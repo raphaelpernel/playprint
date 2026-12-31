@@ -37,7 +37,7 @@
 | Safety copy | Same format, dated, in `copies` in Playprint's folder, one for each restore, never replaced: a second restore must not cover the copy of the first. The screen gives the path and a button that opens the same comparison. |
 | Erasing | Windows' startup list first, then a mark on the disk, `erase.pending`. From there it only goes forward: files deleted, mark removed, new database. Found at start, the mark finishes the work before any data is opened. The mark goes before the new database exists, so it can never erase new hours. |
 | What was asked before | A detection, a file or an image asked for one data is never applied to the data that replaced it: `Tracker::generation`. |
-| Replacement is exclusive | Everything that writes goes through one gate (`src-tauri/src/gate.rs`), closed from before the safety copy until the new data is in place. See "Who writes". |
+| Replacement is exclusive | Everything that writes goes through one gate (`src-tauri/src/gate.rs`), closed from before the safety copy until the new data is in place. The slow part of a work never holds it. See "Who writes". |
 | One at a time | One lock in Rust for the three actions, and the page dims the others. |
 
 ## Who writes
@@ -53,7 +53,7 @@ Every write to the database, the pictures or Windows' startup list, and how it r
 | Player's picture | command, after a slow drive | `Gallery::keep`: the same, through `Tracking::same` |
 | Take back a picture, delete all the pictures | commands | inside the gate, refused while it is closed |
 | Games found by a detection | its own thread | `with_same`, for the data it was asked for |
-| Downloaded or cached covers, and what is remembered about them | covers thread | inside the gate for each game. Closing it stops the request, and the questions are read again after |
+| Downloaded or cached covers, and what is remembered about them | covers thread | `Covers::find` reads the caches and the network outside the gate and without any lock, and keeps what it finds in memory: no file, not even a temporary one. `Gallery::publish` then enters, and writes pictures, state and row only if the data is the same and nothing was stopped. The folder is prepared before a request in the same way. Too late, it is dropped and the questions are read again |
 | Sessions, every 2 seconds | tracking thread | not in the gate, it must not wait. `Tracker::hold` ends the session before the safety copy and nothing is looked at until the end; an erasure and a recovery hold the tracker itself |
 | Lock, sleep, quitting | Windows events, icon | the same: once held, the session is ended and there is nothing left to write |
 | Pause | command, icon | not in the gate, the thread of the window must not wait. The pause belongs to this PC: a restore keeps it, and new data that is not activated ignores it |

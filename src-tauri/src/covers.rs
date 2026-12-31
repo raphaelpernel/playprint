@@ -14,18 +14,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use playprint_core::chosen::{Checks, PATIENCE};
 use playprint_core::covers::{
-    Art, Caches, Cancel, Consent, Covers, Failed, Game, Image, Missing, Origin, PlayerImage, Reply,
-    Transport, WinHttp,
+    Art, Caches, Cancel, Consent, Covers, Failed, Finding, Game, Image, Missing, Origin,
+    PlayerImage, Reply, Transport, WinHttp,
 };
 use playprint_core::engine::GameId;
-use playprint_core::tracker::CoverGame;
+use playprint_core::tracker::{CoverGame, Tracker};
 use playprint_core::vault::VaultError;
 use serde::Serialize;
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
 
 use crate::detection;
-use crate::gate::{Closed, Gate};
+use crate::gate::Closed;
 use crate::tracking::Tracking;
 use crate::window;
 
@@ -63,9 +63,9 @@ pub struct Gallery {
     cancel: Mutex<Cancel>,
     quitting: AtomicBool,
     wake: SyncSender<()>,
-    /// Held while a cover is looked for and shown, so that a deletion comes
-    /// before or after it, never in the middle. After the gate, see `gate.rs`.
-    looking: Mutex<()>,
+    /// Held while pictures and their rows change together, never while a cover
+    /// is looked for. After the gate, see `gate.rs`.
+    showing: Mutex<()>,
     rows: Mutex<HashMap<GameId, Row>>,
     /// What was already looked for, with the answer to try again later or not.
     asked: Mutex<HashMap<GameId, (Question, bool)>>,
@@ -76,7 +76,7 @@ pub struct Gallery {
 
 /// The same question about a game has the same answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Question {
+pub struct Question {
     game: CoverGame,
     download: bool,
 }
@@ -177,7 +177,7 @@ fn work(app: &AppHandle, wakes: &Receiver<()>) {
     show_kept(app);
     loop {
         gallery.look(
-            app.state::<Tracking>().gate(),
+            &app.state::<Tracking>(),
             || window::is_seen(app),
             || questions(app),
             || wakes.try_recv().is_ok(),
@@ -204,14 +204,15 @@ pub fn show_kept(app: &AppHandle) {
     let gallery = app.state::<Gallery>();
     // The rows are of the data that the questions were read from.
     let tracking = app.state::<Tracking>();
-    let _inside = tracking.gate().enter();
-    if let Some(questions) = questions(app) {
-        for question in questions {
+    {
+        let _inside = tracking.gate().enter();
+        let _one = gallery.showing();
+        for question in questions(app).unwrap_or_default() {
             let id = question.game.id;
             gallery.show(id, &gallery.engine.kept(id));
         }
-        window::tell_covers(app);
     }
+    window::tell_covers(app);
 }
 
 fn questions(app: &AppHandle) -> Option<Vec<Question>> {
@@ -232,7 +233,7 @@ impl Gallery {
             cancel: Mutex::default(),
             quitting: AtomicBool::new(false),
             wake,
-            looking: Mutex::new(()),
+            showing: Mutex::new(()),
             rows: Mutex::default(),
             asked: Mutex::default(),
             #[cfg(test)]
@@ -248,12 +249,13 @@ impl Gallery {
     /// permissions are read: a no recorded after that stops this turn, and one
     /// recorded before is read. No request can leave between the two.
     ///
-    /// Each turn is inside the gate. Once it is closed the one that runs is
-    /// stopped, and the next waits: its question was perhaps about other data,
-    /// but `replace` then stopped it too, and it reads the questions again.
-    fn look(
+    /// A cache or a server may never answer: it is waited for outside of the
+    /// gate and of every lock, on this only thread. What it gives is kept inside
+    /// the gate, if nothing was stopped and the data is still the same. Else it
+    /// is dropped, with nothing on the disk, and the questions are read again.
+    pub fn look(
         &self,
-        gate: &Gate,
+        tracking: &Tracking,
         seen: impl Fn() -> bool,
         questions: impl Fn() -> Option<Vec<Question>>,
         changed: impl Fn() -> bool,
@@ -261,46 +263,64 @@ impl Gallery {
     ) {
         let read = || {
             let cancel = self.cancel().clone();
+            // Before the questions: other data between the two is then seen.
+            let data = tracking.with(Tracker::generation);
             // Without an answer nothing is known to be allowed.
-            (cancel, questions().unwrap_or_default())
+            let list = data.is_ok().then(&questions).flatten();
+            (cancel, data.unwrap_or_default(), list.unwrap_or_default())
         };
-        let (mut cancel, mut list) = read();
+        let (mut cancel, mut data, mut list) = read();
         while seen()
             && let Some(question) = self.next(&list)
         {
-            let new = {
-                let _inside = gate.enter();
-                let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
-                if cancel.is_cancelled() {
-                    // While waiting, the data may have been replaced: the same
-                    // number would be another game.
-                    self.asked().retain(|_, (_, later)| !*later);
-                    (cancel, list) = read();
-                    continue;
-                }
-                let art = self.fetch(&question, &cancel);
-                let later = matches!(
-                    art.missing,
-                    Some(Missing::Unreachable | Missing::NotSaved | Missing::Cancelled)
-                );
-                let id = question.game.id;
-                self.asked().insert(id, (question, later));
-                self.show(id, &art)
+            let prepare = || {
+                let _inside = tracking.same(data).map_err(|_| Missing::Cancelled)?;
+                self.engine.prepare(question.game.id)
             };
+            let finding = self.find(&question, &cancel, &prepare);
             if self.quitting.load(Ordering::Acquire) {
                 return;
             }
-            if new {
+            let published = self.publish(tracking, data, &cancel, question, finding);
+            if published == Some(true) {
                 tell();
             }
-            if changed() || cancel.is_cancelled() {
-                if cancel.is_cancelled() {
-                    // What was stopped is asked again, if it is still allowed.
-                    self.asked().retain(|_, (_, later)| !*later);
-                }
-                (cancel, list) = read();
+            let stopped = published.is_none() || cancel.is_cancelled();
+            if stopped {
+                // Asked again, if it is still allowed.
+                self.asked().retain(|_, (_, later)| !*later);
+            }
+            if changed() || stopped {
+                (cancel, data, list) = read();
             }
         }
+    }
+
+    /// Keeps and shows what was found, and says whether the page has something
+    /// new to read. `None` if it came too late.
+    fn publish(
+        &self,
+        tracking: &Tracking,
+        data: u64,
+        cancel: &Cancel,
+        question: Question,
+        finding: Finding,
+    ) -> Option<bool> {
+        let _inside = tracking.same(data).ok()?;
+        let _one = self.showing();
+        // Looked at last: a deletion is inside the gate too, and stops what is
+        // looked for before it takes `showing`.
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let art = self.engine.publish(finding);
+        let later = matches!(
+            art.missing,
+            Some(Missing::Unreachable | Missing::NotSaved | Missing::Cancelled)
+        );
+        let id = question.game.id;
+        self.asked().insert(id, (question, later));
+        Some(self.show(id, &art))
     }
 
     /// Closes the gate: nothing is written among the pictures nor in the
@@ -338,7 +358,7 @@ impl Gallery {
     pub fn delete_all(&self, tracking: &Tracking) -> Result<(), String> {
         let _inside = tracking.enter()?;
         self.halt();
-        let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
+        let _one = self.showing();
         let deleted = self.engine.delete_all();
         self.asked().clear();
         let games: Vec<GameId> = self.known().keys().copied().collect();
@@ -380,6 +400,7 @@ impl Gallery {
         image: &PlayerImage,
     ) -> Result<(), String> {
         let _inside = tracking.same(data)?;
+        let _one = self.showing();
         self.engine
             .keep_player_image(game, image)
             .map_err(|_| "L'image n'a pas pu être enregistrée dans le dossier de Playprint.")?;
@@ -389,11 +410,14 @@ impl Gallery {
 
     pub fn remove(&self, tracking: &Tracking, game: GameId) -> Result<(), String> {
         let _inside = tracking.enter()?;
+        // While the player had an image, no other was looked for: what is being
+        // found now says nothing about it.
+        self.halt();
+        let _one = self.showing();
         self.engine
             .remove_player_image(game)
             .map_err(|_| "L'image n'a pas pu être retirée. Réessaie dans un instant.")?;
         self.show(game, &self.engine.kept(game));
-        // While the player had an image, no other was looked for.
         self.asked().remove(&game);
         Ok(())
     }
@@ -409,7 +433,12 @@ impl Gallery {
         questions.iter().find(is_new).cloned()
     }
 
-    fn fetch(&self, question: &Question, cancel: &Cancel) -> Art {
+    fn find(
+        &self,
+        question: &Question,
+        cancel: &Cancel,
+        prepare: &dyn Fn() -> Result<(), Missing>,
+    ) -> Finding {
         let CoverGame {
             id,
             name,
@@ -425,7 +454,7 @@ impl Gallery {
                 confirmed: *confirmed,
             },
         };
-        self.engine.fetch(&game, now_utc_ms(), cancel)
+        self.engine.find(&game, now_utc_ms(), cancel, prepare)
     }
 
     /// Whether the page has something new to read.
@@ -443,6 +472,10 @@ impl Gallery {
             return known.remove(&game).is_some();
         }
         known.insert(game, row.clone()) != Some(row)
+    }
+
+    fn showing(&self) -> MutexGuard<'_, ()> {
+        self.showing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn cancel(&self) -> MutexGuard<'_, Cancel> {
@@ -531,7 +564,7 @@ pub mod tests {
         with_network(folder, NoNetwork)
     }
 
-    fn with_network(folder: &Path, network: impl Transport + 'static) -> Gallery {
+    pub fn with_network(folder: &Path, network: impl Transport + 'static) -> Gallery {
         let folders = (folder.join("covers"), Caches::under(folder));
         let engine = Covers::new(folders.0, folders.1, Box::new(network));
         Gallery::new(engine, mpsc::sync_channel(1).0)
@@ -541,7 +574,7 @@ pub mod tests {
         Tracking::new(open_tracker(&folder.join("data.db")))
     }
 
-    fn question(id: GameId, name: &str, confirmed: bool) -> Question {
+    pub fn question(id: GameId, name: &str, confirmed: bool) -> Question {
         Question {
             game: CoverGame {
                 id,
@@ -667,7 +700,7 @@ pub mod tests {
             waiting,
         };
         let gallery = with_network(folder.path(), network);
-        let (allowed, gate) = (AtomicBool::new(true), Gate::default());
+        let (allowed, tracking) = (AtomicBool::new(true), tracking(folder.path()));
         let questions = || {
             let download = allowed.load(Ordering::SeqCst);
             let games = (1..=5).map(|id| Question {
@@ -676,7 +709,7 @@ pub mod tests {
             });
             Some(games.collect())
         };
-        let look = || gallery.look(&gate, || true, questions, || false, || ());
+        let look = || gallery.look(&tracking, || true, questions, || false, || ());
         thread::scope(|scope| {
             let worker = scope.spawn(look);
             started.recv().unwrap();
@@ -731,13 +764,15 @@ pub mod tests {
             });
             Some(games.collect())
         };
-        let (next, gate) = (folder.path().join("covers-1"), Gate::default());
+        let (next, tracking) = (folder.path().join("covers-1"), tracking(folder.path()));
+        let gate = tracking.gate();
         thread::scope(|scope| {
-            let worker = scope.spawn(|| gallery.look(&gate, || true, questions, || false, || ()));
+            let worker =
+                scope.spawn(|| gallery.look(&tracking, || true, questions, || false, || ()));
             started.recv().unwrap();
             let closed = gate.close(|| gallery.halt());
             // The request is stopped. Before anything is replaced, the worker
-            // is back with its next question, and stays at the gate.
+            // is back with what it found, and stays at the gate.
             let limit = std::time::Instant::now() + Duration::from_secs(10);
             while gate.waiting() == 0 && asked.lock().unwrap().len() == 1 {
                 assert!(std::time::Instant::now() < limit, "it never got there");
@@ -761,6 +796,35 @@ pub mod tests {
             let before = folder.path().join("covers").join(game.to_string());
             assert!(!before.join("cover.jpg").exists());
         }
+    }
+
+    /// The game had the player's picture when the search began, so no cover was
+    /// looked for: that must not count as an answer.
+    #[test]
+    fn a_picture_taken_back_during_a_search_gives_way_to_the_next_cover() {
+        let folder = tempfile::tempdir().unwrap();
+        let (waiting, started) = mpsc::sync_channel(1);
+        let network = Slow {
+            asked: Arc::default(),
+            waiting,
+        };
+        let gallery = with_network(folder.path(), network);
+        let tracking = tracking(folder.path());
+        let original = folder.path().join("mine.png");
+        image::RgbImage::new(30, 40).save(&original).unwrap();
+        let checks = Checks::default();
+        gallery.set(&tracking, &checks, 1, &original).unwrap();
+        let questions = || Some(vec![question(1, "Jeu", true)]);
+        thread::scope(|scope| {
+            let look = || gallery.look(&tracking, || true, questions, || false, || ());
+            let worker = scope.spawn(look);
+            // The wide picture is on its way.
+            started.recv().unwrap();
+            gallery.remove(&tracking, 1).unwrap();
+            worker.join().unwrap();
+        });
+        let rows = gallery.rows();
+        assert!(rows[0].cover.is_some() && !rows[0].chosen);
     }
 
     #[test]

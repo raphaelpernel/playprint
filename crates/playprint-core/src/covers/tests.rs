@@ -404,6 +404,26 @@ fn a_folder_that_cannot_be_written_is_told_before_any_request() {
 }
 
 #[test]
+fn what_is_found_is_only_in_memory_until_it_is_published() {
+    let pc = Pc::new();
+    let covers = pc.covers(&online());
+    let refused = || Err(Missing::Cancelled);
+    pc.steam_cache(10, "library_600x900.jpg", 60, 90);
+    let game = steam("10");
+    let found = covers.find(&game, 0, &Cancel::default(), &refused);
+    assert!(!pc.folder().exists(), "neither a file nor a folder");
+    drop(found);
+    assert!(!pc.folder().exists());
+
+    let found = covers.find(&game, 0, &Cancel::default(), &refused);
+    // Neither waits for it, nor for a lock that it would hold.
+    covers.use_folder(pc.folder());
+    covers.delete_all().unwrap();
+    assert!(covers.publish(found).cover.is_some());
+    assert!(covers.kept(game.id).cover.is_some());
+}
+
+#[test]
 fn delete_all_removes_what_was_kept_and_nothing_else() {
     let pc = Pc::new();
     let covers = pc.covers(&online());
