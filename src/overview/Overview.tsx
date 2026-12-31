@@ -1,4 +1,11 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { ActivateButton } from "../ActivateButton";
 import { readStats, type Overview as Data, type Period, type Stats } from "../api";
 import {
@@ -24,12 +31,24 @@ interface Props {
   onPeriod: (period: Period) => void;
   onGames: () => void;
   onAddGame: () => void;
+  onOpen: (game: number) => void;
+  /** Kept by the page, for the way back from a game. */
+  figures: RefObject<Stats | undefined>;
 }
 
 export function Overview(props: Props) {
-  const { overview, period } = props;
-  const [stats, setStats] = useState<Stats>();
+  const { overview, period, figures } = props;
+  const [stats, setStats] = useState<Stats | undefined>(() => figures.current);
   const [failure, setFailure] = useState<string>();
+  const [returned] = useState(() => figures.current !== undefined);
+
+  // The kept figures may show a game that the new ones no longer have: a focus
+  // that was on it stays in the page.
+  useLayoutEffect(() => {
+    if (returned && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>(".content")?.focus({ preventScroll: true });
+    }
+  }, [returned, stats]);
 
   // Rust says when something changed, through a new `overview`.
   useEffect(() => {
@@ -39,6 +58,7 @@ export function Overview(props: Props) {
       (next) => {
         if (!expected) return;
         setStats(next);
+        figures.current = next;
         setFailure(undefined);
       },
       (reason: unknown) => {
@@ -48,7 +68,7 @@ export function Overview(props: Props) {
     return () => {
       expected = false;
     };
-  }, [overview, period]);
+  }, [overview, period, figures]);
 
   const error = props.error ?? failure;
   return (
@@ -148,7 +168,7 @@ function Content(props: Props & { overview: Data; stats: Stats }) {
             {/* The bubble and the reachable bar start again with the period. */}
             <Chart key={stats.from + stats.to} stats={stats} />
           </section>
-          <Ranking stats={stats} onAll={props.onGames} />
+          <Ranking stats={stats} onAll={props.onGames} onOpen={props.onOpen} />
         </div>
       ) : (
         <EmptyPeriod overview={overview} onGames={props.onGames} />

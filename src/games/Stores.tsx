@@ -1,19 +1,21 @@
-import { useState } from "react";
-import { refreshGames, type Overview } from "../api";
+import type { Overview } from "../api";
 import { sourceLine } from "../gameText";
 import { Icon } from "../icons";
 import { Dialog } from "../ui/Dialog";
 
 /** What the last detection found in each store, and the button to start again. */
-export function Stores(props: { overview: Overview; onClose: () => void }) {
-  const [error, setError] = useState("");
+export function Stores(props: {
+  overview: Overview;
+  onClose: () => void;
+  onRefresh: () => void;
+}) {
   const { detecting, sources } = props.overview;
 
   const refresh = () => {
     // Not disabled meanwhile: the button would lose the keyboard focus.
     if (detecting) return;
-    setError("");
-    refreshGames().catch((reason: unknown) => setError(String(reason)));
+    props.onRefresh();
+    props.onClose();
   };
 
   return (
@@ -36,9 +38,6 @@ export function Stores(props: { overview: Overview; onClose: () => void }) {
           </ul>
         )}
       </div>
-      <p className="failure-text" role="alert">
-        {error}
-      </p>
       <div className="dialog-end">
         <button type="button" className="button" onClick={props.onClose}>
           Fermer

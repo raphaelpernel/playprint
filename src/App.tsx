@@ -4,6 +4,7 @@ import {
   readOverview,
   type Overview as Data,
   type Period,
+  type Stats,
   type Status,
 } from "./api";
 import { followCovers } from "./covers";
@@ -13,6 +14,7 @@ import { cardId } from "./games/GameCard";
 import { Games } from "./games/Games";
 import { FIRST_VIEW, type View } from "./games/list";
 import { Overview } from "./overview/Overview";
+import { rankId } from "./overview/Ranking";
 import { Settings } from "./settings/Settings";
 import { Profile } from "./shell/Profile";
 import { Sidebar, type Screen } from "./shell/Sidebar";
@@ -20,6 +22,7 @@ import { TrackingCard } from "./shell/TrackingCard";
 import { WindowBar } from "./shell/WindowBar";
 import { followSession, followTimer, openSession } from "./timer";
 import { same } from "./ui/same";
+import { useRefresh } from "./ui/useRefresh";
 
 interface Visit {
   screen: Screen;
@@ -29,6 +32,8 @@ interface Visit {
   focus?: string;
   /** Where the screen was left. */
   scroll?: number;
+  /** Set on the page of a game opened from Aperçu: where Aperçu was left. */
+  fromOverview?: number;
 }
 
 export function App() {
@@ -41,6 +46,9 @@ export function App() {
   const content = useRef<HTMLElement>(null);
   /** Of Jeux, when a game page was opened. */
   const left = useRef(0);
+  /** The last figures of Aperçu: coming back to it draws the page at once. */
+  const figures = useRef<Stats>(undefined);
+  const refresh = useRefresh();
 
   useEffect(() => {
     const refresh = () => {
@@ -69,7 +77,11 @@ export function App() {
   useLayoutEffect(() => {
     if (visit.scroll !== undefined) content.current?.scrollTo(0, visit.scroll);
     if (visit.focus) {
-      document.getElementById(visit.focus)?.focus({ preventScroll: true });
+      // The game may have left the Top 3 meanwhile: the focus stays in the page.
+      const target =
+        document.getElementById(visit.focus) ??
+        (visit.screen === "overview" ? content.current : null);
+      target?.focus({ preventScroll: true });
     }
   }, [visit]);
 
@@ -93,12 +105,23 @@ export function App() {
     left.current = content.current?.scrollTop ?? 0;
     setVisit({ screen: "games", game: id, focus: "back" });
   }, []);
-  const back = () =>
+  const openFromOverview = (id: number) =>
     setVisit({
       screen: "games",
-      scroll: left.current,
-      ...(visit.game !== undefined && { focus: cardId(visit.game) }),
+      game: id,
+      focus: "back",
+      fromOverview: content.current?.scrollTop ?? 0,
     });
+  const back = () =>
+    setVisit(
+      visit.fromOverview !== undefined && visit.game !== undefined
+        ? { screen: "overview", scroll: visit.fromOverview, focus: rankId(visit.game) }
+        : {
+            screen: "games",
+            scroll: left.current,
+            ...(visit.game !== undefined && { focus: cardId(visit.game) }),
+          },
+    );
 
   // Only the first answer says whether this is a first launch.
   if (!overview && !error) {
@@ -115,7 +138,7 @@ export function App() {
         screen={visit.screen}
         onChange={(screen) =>
           setVisit(
-            screen === "games" && visit.game !== undefined
+            screen === "games" && visit.game !== undefined && visit.fromOverview === undefined
               ? { screen, scroll: left.current }
               : { screen },
           )
@@ -146,6 +169,8 @@ export function App() {
             period={period}
             onPeriod={setPeriod}
             onGames={openGames}
+            onOpen={openFromOverview}
+            figures={figures}
             onAddGame={() => {
               openGames();
               setAdding(true);
@@ -158,7 +183,12 @@ export function App() {
             naming={visit.focus === "nickname"}
           />
         ) : game && overview ? (
-          <GamePage game={game} overview={overview} onBack={back} />
+          <GamePage
+            game={game}
+            overview={overview}
+            from={visit.fromOverview === undefined ? "Jeux" : "Aperçu"}
+            onBack={back}
+          />
         ) : (
           <Games
             overview={overview}
@@ -168,6 +198,7 @@ export function App() {
             adding={adding}
             onAdding={setAdding}
             onOpen={openGame}
+            refresh={refresh}
           />
         )}
       </main>
