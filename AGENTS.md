@@ -76,7 +76,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Test fixtures use invented game libraries, never a copy of a real one.
 - A shared card carries no file path, Windows identifier or precise connection time.
 - An image is copied or saved only on a click, never by a test: the clipboard is behind `Board` (`src-tauri/src/clipboard.rs`). One that is being made when the card changes is dropped, in the page (`share/maker.ts`) and in Rust (`Images`): what was just hidden must not leave. Look at the cancellation again after every wait, right before a write. The page says that nothing left only when Rust confirmed it.
-- An image that is being saved is a `Draft` (`vault/draft.rs`): nobody else can open it, and it goes away with Playprint. A file is replaced only if the player agreed to that very name.
+- An image that is being saved is a `Draft` (`vault/draft.rs`): nobody else can open it, and Windows deletes it if Playprint is killed, except right before the renaming or on a disk that cannot mark it. The last look at the cancellation is after that mark is cleared. Clean up through the open file, never by its name. One save writes at a time (`Images`). A file is replaced only if the player agreed to that very name.
 - `cover:` pictures can be read by the page of the app only: `may_read` in `src-tauri/src/covers.rs`. Never answer `*`.
 - This repository is public: never commit secrets, personal data or paths from a developer's machine.
 

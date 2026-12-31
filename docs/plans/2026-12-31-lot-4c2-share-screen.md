@@ -52,13 +52,21 @@ of part C1 ("What C2 needs"), the product brief, sections 5, 6 and 10.
    known. A change cancels it in the page, then in Rust (`cancel_image`, tried twice; a new
    image also cancels those before it). The screen says that nothing was copied or saved
    only once Rust confirmed it. If the image had already left, the warning stays through
-   later changes, until another copy or save, or until the screen is left.
+   later changes, until another copy or save, or until the screen is left. The one about
+   a file names it with its whole path, and stays through other saves: it goes once a newer
+   image is in that same file (or with a copy, or the screen). Two ways to write one path,
+   as a network drive and its address, count as two files.
+   One copy and one save work at a time in Rust, each in its turn: a new one drops those
+   before it, so that one that waited writes nothing, and the last asked is the last
+   written. They work outside the async runtime. Without an answer after 10 s, the screen
+   says that the image may have left, and the buttons work again; a save behind a drive
+   that never answers still waits for it.
    Between a choice and its figures, nothing can be made: a click waits for the figures.
 7. **Clipboard.** Every format is prepared first. Then the clipboard is opened (busy:
    tried again for one second, then said, and saving stays there), and the cancellation is
-   looked at once it is ours, before emptying it and again before giving the image. Nobody
-   can read it until it is closed. Dropped between the two, the clipboard stays empty: what
-   it held before is lost. When only one format goes in, the page says that it is copied
+   looked at once it is ours, before emptying it and again before each format. Nobody
+   can read it until it is closed. Dropped after it was emptied, the clipboard stays empty:
+   what it held before is lost. When only one format goes in, refused or dropped, the page says that it is copied
    and that some applications may not see it. `arboard` could not do this: it is replaced by
    the few calls to Windows of `clipboard.rs`, and only reads the result back in a test, in
    a private window station.
@@ -66,11 +74,15 @@ of part C1 ("What C2 needs"), the product brief, sections 5, 6 and 10.
    renamed: an earlier file is whole, old or new. Playprint's own folder is refused, since
    it is erased with the data. Rust checks that it is a PNG of 1600 x 900.
    The cancellation is looked at before the temporary file is created, before and after it
-   is written, and before it takes its name. No other program can open that file, and
-   Windows deletes it if Playprint is killed. A cleanup that fails is tried again, then said
-   with the name of the file. **What remains possible:** a power cut in that moment can
-   leave the temporary file, and a network drive or a disk that is not NTFS may not do all
-   of this. Nothing more is planned for it.
+   is written, and right before the renaming: that is the point of no return, and what
+   changes later is about an image that already left. No other program can open that file
+   meanwhile. It is marked, so that Windows deletes it if Playprint is killed. A cleanup
+   goes through the open file, never by its name; one that fails is tried again, then said
+   with the name of the file. **What remains possible:** the mark must be cleared just
+   before the renaming, so Playprint killed between the two may leave the temporary file.
+   So may a power cut, at any moment. On a disk that refuses the mark, the save goes on with
+   the ordinary cleanup, and Playprint killed at any moment may leave it. Nothing more is
+   planned for it.
    When ".png" had to be added to the name, the player only agreed to replace the name
    without it: a file that is already there stays, and the screen asks for another name.
 9. **Covers.** `cover:` answers allow the page's own origin and no other
