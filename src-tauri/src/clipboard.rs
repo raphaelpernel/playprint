@@ -2,7 +2,7 @@
 //!
 //! A game may be hidden while this waits for the clipboard. So everything that can
 //! be slow or fail is ready before it is opened, and the question is asked again
-//! once it is ours, just before the first format goes in.
+//! once it is ours, just before each format goes in.
 
 use std::time::Duration;
 
@@ -44,7 +44,8 @@ pub trait Board {
 #[serde(rename_all = "camelCase")]
 pub enum Copied {
     Whole,
-    /// One format is there, the other was refused: some programs will not see it.
+    /// One format is there, the other was refused or no longer wanted: some
+    /// programs will not see it.
     Partly,
     /// No longer wanted: nothing of it was given.
     Dropped,
@@ -98,14 +99,17 @@ fn give<B: Board>(
         return Ok(Copied::Dropped);
     }
     opened.0.empty()?;
-    // Emptying waits for the program that filled it.
-    if !is_wanted() {
-        return Ok(Copied::Dropped);
-    }
     let all = formats.len();
     let mut given = 0;
     let mut refused = String::new();
     for (format, ready) in formats {
+        // Emptying waits for the program that filled it, and a format takes time.
+        if !is_wanted() {
+            return Ok(match given {
+                0 => Copied::Dropped,
+                _ => Copied::Partly,
+            });
+        }
         match opened.0.give(format, ready) {
             Ok(()) => given += 1,
             Err(error) => refused = error,
@@ -248,6 +252,8 @@ pub mod tests {
     use std::cell::Cell;
     use std::io::Cursor;
     use std::rc::Rc;
+    #[cfg(windows)]
+    use std::sync::{Mutex, PoisonError};
 
     use arboard::Clipboard;
 
@@ -287,6 +293,8 @@ pub mod tests {
         /// Runs when it is opened, and when it is emptied.
         on_open: Option<Box<dyn Fn()>>,
         on_empty: Option<Box<dyn Fn()>>,
+        /// Runs during each format, taken or not.
+        on_give: Option<Box<dyn Fn()>>,
         done: Vec<String>,
     }
 
@@ -320,6 +328,7 @@ pub mod tests {
             Ok(())
         }
         fn give(&mut self, format: Format, _: usize) -> Result<(), String> {
+            self.on_give.iter().for_each(|act| act());
             if self.refuses.contains(&format) {
                 return Err("5".into());
             }
@@ -422,39 +431,124 @@ pub mod tests {
         }
     }
 
+    #[test]
+    fn a_format_never_follows_a_change() {
+        let card = png(WIDTH, HEIGHT);
+        for (refuses, copied, held) in [
+            (vec![], Copied::Partly, 1),
+            (vec![Format::Png], Copied::Dropped, 0),
+        ] {
+            let wanted = Rc::new(Cell::new(true));
+            let hide = Rc::clone(&wanted);
+            let mut board = Told {
+                refuses,
+                on_give: Some(Box::new(move || hide.set(false))),
+                ..Told::default()
+            };
+            let said = copy(&card, &mut board, || wanted.get(), |_| ());
+            assert_eq!((said, board.holds()), (Ok(copied), held));
+        }
+    }
+
     // Windows keeps one clipboard per window station. The test moves to another
-    // one, so that it never replaces what the developer copied. That station can
-    // outlive the test: its clipboard is emptied before and after.
+    // one, so that it never replaces what the developer copied.
+    #[cfg(windows)]
+    static STATION: Mutex<()> = Mutex::new(());
+
+    #[cfg(windows)]
+    struct Private {
+        own: windows::Win32::System::StationsAndDesktops::HWINSTA,
+        station: windows::Win32::System::StationsAndDesktops::HWINSTA,
+        entered: bool,
+    }
+
+    #[cfg(windows)]
+    impl Private {
+        fn enter() -> Self {
+            use windows::Win32::System::StationsAndDesktops::{
+                CreateWindowStationW, GetProcessWindowStation, SetProcessWindowStation,
+            };
+            use windows::core::PCWSTR;
+
+            const ALL_ACCESS: u32 = 0x37F;
+            // SAFETY: the station of the process is not ours to close, the new one is
+            // closed by `drop`, whatever happens next.
+            unsafe {
+                let own = GetProcessWindowStation().unwrap();
+                let station = CreateWindowStationW(PCWSTR::null(), 0, ALL_ACCESS, None).unwrap();
+                let mut private = Self {
+                    own,
+                    station,
+                    entered: false,
+                };
+                SetProcessWindowStation(station).unwrap();
+                private.entered = true;
+                private
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Private {
+        fn drop(&mut self) {
+            use windows::Win32::System::StationsAndDesktops::{
+                CloseWindowStation, SetProcessWindowStation,
+            };
+            if self.entered {
+                // It can outlive the test. Never when not entered: it would be the
+                // clipboard of the developer.
+                let _ = Clipboard::new().and_then(|mut board| board.clear());
+            }
+            // SAFETY: both stations are still open, and only this closes the new one.
+            unsafe {
+                let back = SetProcessWindowStation(self.own);
+                let closed = CloseWindowStation(self.station);
+                if !std::thread::panicking() {
+                    back.unwrap();
+                    closed.unwrap();
+                }
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_image_is_copied_at_its_full_size() {
         use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
-        use windows::Win32::System::StationsAndDesktops::{
-            CreateWindowStationW, GetProcessWindowStation, SetProcessWindowStation,
-        };
-        use windows::core::PCWSTR;
 
-        const ALL_ACCESS: u32 = 0x37F;
-        unsafe {
-            let own = GetProcessWindowStation().unwrap();
-            let private = CreateWindowStationW(PCWSTR::null(), 0, ALL_ACCESS, None).unwrap();
-            SetProcessWindowStation(private).unwrap();
-            Clipboard::new().unwrap().clear().unwrap();
+        let _turn = STATION.lock().unwrap_or_else(PoisonError::into_inner);
+        let _private = Private::enter();
+        Clipboard::new().unwrap().clear().unwrap();
 
-            let mut drawn = RgbaImage::from_pixel(WIDTH, HEIGHT, image::Rgba([43, 95, 138, 255]));
-            drawn.put_pixel(3, 2, image::Rgba([250, 10, 20, 255]));
-            let mut bytes = Cursor::new(Vec::new());
-            drawn.write_to(&mut bytes, ImageFormat::Png).unwrap();
-            let copied = copy(&bytes.into_inner(), &mut Windows, || true, |_| ());
-            assert_eq!(copied, Ok(Copied::Whole));
-            let has_bitmap = IsClipboardFormatAvailable(17).is_ok();
-            let read = Clipboard::new().unwrap().get_image().unwrap();
-            Clipboard::new().unwrap().clear().unwrap();
+        let mut drawn = RgbaImage::from_pixel(WIDTH, HEIGHT, image::Rgba([43, 95, 138, 255]));
+        drawn.put_pixel(3, 2, image::Rgba([250, 10, 20, 255]));
+        let mut bytes = Cursor::new(Vec::new());
+        drawn.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let copied = copy(&bytes.into_inner(), &mut Windows, || true, |_| ());
+        assert_eq!(copied, Ok(Copied::Whole));
+        // SAFETY: it only asks.
+        assert!(unsafe { IsClipboardFormatAvailable(17) }.is_ok());
+        let read = Clipboard::new().unwrap().get_image().unwrap();
+        assert_eq!((read.width, read.height), (1600, 900));
+        assert!(read.bytes.as_ref() == drawn.as_raw().as_slice());
+    }
 
-            SetProcessWindowStation(own).unwrap();
-            assert!(has_bitmap);
-            assert_eq!((read.width, read.height), (1600, 900));
-            assert!(read.bytes.as_ref() == drawn.as_raw().as_slice());
-        }
+    #[cfg(windows)]
+    #[test]
+    fn the_private_station_is_left_even_after_a_failure() {
+        use windows::Win32::System::StationsAndDesktops::GetProcessWindowStation;
+
+        // The other test of the clipboard changes the station of the process too.
+        let _turn = STATION.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: it only asks.
+        let own = || unsafe { GetProcessWindowStation() }.unwrap();
+        let before = own();
+        let failed = std::panic::catch_unwind(|| {
+            let _private = Private::enter();
+            assert_ne!(own(), before);
+            panic!("on purpose");
+        });
+        assert!(failed.is_err());
+        assert_eq!(own(), before);
     }
 }

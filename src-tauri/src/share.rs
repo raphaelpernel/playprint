@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use chrono::Local;
@@ -17,7 +18,7 @@ use playprint_core::vault::Vault;
 use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, Manager, State};
 
-use crate::clipboard::{self, Copied, Windows};
+use crate::clipboard::{self, Board, Copied, Windows};
 use crate::data::SILENT;
 use crate::tracking::{CHANGED, Tracking};
 
@@ -26,6 +27,10 @@ use crate::tracking::{CHANGED, Tracking};
 pub struct Images {
     vault: Vault,
     dropped: AtomicU64,
+    /// One copy at a time, and one save. As each one drops those before it, the one
+    /// that waited finds out at its turn: the last asked is the last written.
+    copying: Mutex<()>,
+    saving: Mutex<()>,
 }
 
 impl Images {
@@ -34,6 +39,8 @@ impl Images {
         Self {
             vault: Vault::new(data),
             dropped: AtomicU64::new(0),
+            copying: Mutex::default(),
+            saving: Mutex::default(),
         }
     }
 
@@ -51,9 +58,15 @@ impl Images {
         self.drop_up_to(image.saturating_sub(1));
     }
 
+    fn copy<B: Board>(&self, image: u64, png: &[u8], board: &mut B) -> Result<Copied, String> {
+        let _turn = self.copying.lock().unwrap_or_else(PoisonError::into_inner);
+        clipboard::copy(png, board, || self.is_wanted(image), thread::sleep)
+    }
+
     /// False if it was dropped: nothing is left of it.
     fn save(&self, image: u64, target: &Target, png: &[u8]) -> Result<bool, String> {
         clipboard::decode(png)?;
+        let _turn = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         self.vault
             .save_image(&target.path, png, target.agreed, || self.is_wanted(image))
             .map_err(|error| error.to_string())
@@ -110,21 +123,38 @@ pub fn cancel_image(images: State<'_, Images>, image: u64) {
 
 /// Only called on a click on "Copier l'image". The page is told what the clipboard
 /// holds in the end, also when it no longer wanted the image.
-#[tauri::command(async)]
-pub fn copy_image(images: State<'_, Images>, request: Request<'_>) -> Result<Copied, String> {
+#[tauri::command]
+pub async fn copy_image(app: AppHandle, request: Request<'_>) -> Result<Copied, String> {
     let (image, png) = received(&request)?;
-    images.start(image);
-    clipboard::copy(png, &mut Windows, || images.is_wanted(image), thread::sleep)
+    app.state::<Images>().start(image);
+    aside(move || app.state::<Images>().copy(image, &png, &mut Windows)).await
 }
 
 /// The path was chosen in the window Windows opens to save a file. Answers with the
 /// file, or nothing if the image was dropped.
-#[tauri::command(async)]
-pub fn save_image(app: AppHandle, request: Request<'_>) -> Result<Option<String>, String> {
+#[tauri::command]
+pub async fn save_image(app: AppHandle, request: Request<'_>) -> Result<Option<String>, String> {
     let (image, png) = received(&request)?;
-    let images = app.state::<Images>();
-    images.start(image);
     let target = target_of(header(&request, "path")?)?;
+    app.state::<Images>().start(image);
+    aside(move || save(&app, image, &target, &png)).await
+}
+
+/// Waiting for another program or a disk must not hold the other commands.
+async fn aside<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn save(
+    app: &AppHandle,
+    image: u64,
+    target: &Target,
+    png: &[u8],
+) -> Result<Option<String>, String> {
     let folder = target
         .path
         .parent()
@@ -134,18 +164,18 @@ pub fn save_image(app: AppHandle, request: Request<'_>) -> Result<Option<String>
     app.state::<Checks>()
         .within(PATIENCE, move || drop(folder.metadata()))
         .ok_or(SILENT)?;
-    let saved = images.save(image, &target, png)?;
+    let saved = app.state::<Images>().save(image, target, png)?;
     Ok(saved.then(|| target.path.to_string_lossy().into_owned()))
 }
 
 const NOT_RECEIVED: &str = "L'image n'a pas été reçue.";
 
-fn received<'a>(request: &'a Request<'_>) -> Result<(u64, &'a [u8]), String> {
+fn received(request: &Request<'_>) -> Result<(u64, Vec<u8>), String> {
     let image = header(request, "image")?
         .parse()
         .map_err(|_| NOT_RECEIVED)?;
     match request.body() {
-        InvokeBody::Raw(png) => Ok((image, png)),
+        InvokeBody::Raw(png) => Ok((image, png.clone())),
         InvokeBody::Json(_) => Err(NOT_RECEIVED.into()),
     }
 }
@@ -225,6 +255,53 @@ mod tests {
         assert_eq!(images.save(2, &target, &card), Ok(true));
         assert_eq!(std::fs::read(&file).unwrap(), card);
         assert_eq!(images.save(3, &target, &card), Ok(true), "Windows asked");
+    }
+
+    /// Two saves wait for one that writes. Whichever comes in first, the file is the
+    /// last one asked, and the one it replaced wrote nothing.
+    #[test]
+    fn saves_take_their_turn_and_the_last_one_asked_wins() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = folder.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let images = Images::new(data);
+        let (older, newer) = (png(1600, 900), {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(1600, 900, image::Rgba([1, 2, 3, 255]))
+                .write_to(&mut bytes, image::ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        });
+        for order in [[1, 2], [2, 1]] {
+            let old = target_of(&folder.path().join("old.png").to_string_lossy()).unwrap();
+            let same = target_of(&folder.path().join("a.png").to_string_lossy()).unwrap();
+            for of_older in [&same, &old] {
+                let base = images.dropped.load(Ordering::Acquire) + 1;
+                let turn = images.saving.lock().unwrap();
+                thread::scope(|scope| {
+                    let asked = order.map(|which| {
+                        let (target, png) = match which {
+                            1 => (of_older, &older),
+                            _ => (&same, &newer),
+                        };
+                        let images = &images;
+                        images.start(base + which);
+                        let save = scope.spawn(move || images.save(base + which, target, png));
+                        thread::sleep(std::time::Duration::from_millis(100));
+                        assert!(!save.is_finished(), "it writes during another one");
+                        (which, save)
+                    });
+                    assert!(!same.path.exists() && !old.path.exists());
+                    drop(turn);
+                    for (which, save) in asked {
+                        assert_eq!(save.join().unwrap(), Ok(which == 2));
+                    }
+                });
+                assert_eq!(std::fs::read(&same.path).unwrap(), newer);
+                assert!(!old.path.exists());
+                std::fs::remove_file(&same.path).unwrap();
+            }
+        }
     }
 
     #[test]

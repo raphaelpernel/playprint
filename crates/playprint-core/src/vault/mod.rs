@@ -113,7 +113,7 @@ pub enum VaultError {
     )]
     Taken(String),
     #[error(
-        "Rien n'a été enregistré, mais un fichier provisoire de l'image est resté dans le dossier choisi : « {0} ». Supprime-le."
+        "Un enregistrement n'a pas abouti : son fichier provisoire est resté dans le dossier choisi, « {0} ». Supprime-le."
     )]
     Left(String),
     #[error("La copie de tes données actuelles n'a pas pu être faite. {0}")]
@@ -308,6 +308,7 @@ impl Vault {
             return Ok(false);
         }
         let mut draft = Draft::beside(&target)?;
+        let _ = self.at(Step::Mark).and_then(|()| draft.mark());
         let mut work = || {
             if !is_wanted() {
                 return Ok(false);
@@ -317,13 +318,11 @@ impl Vault {
                 return Ok(false);
             }
             draft.sync()?;
-            self.at(Step::Place)?;
-            if !is_wanted() {
-                return Ok(false);
-            }
             // Nobody agreed to replace a file that came since.
-            draft.place(&target, is_there)?;
-            Ok(true)
+            draft.place(&target, is_there, || {
+                self.at(Step::Place)?;
+                Ok(is_wanted())
+            })
         };
         let saved = work();
         if matches!(saved, Ok(true)) {

@@ -806,16 +806,19 @@ fn an_image_dropped_at_any_moment_was_never_readable() {
     let bench = Bench::new();
     let (folder, target) = picture(&bench);
     let mut moments = Vec::new();
+    let mut last_error = None;
     for dropped_at in 0.. {
         let asked = std::cell::Cell::new(0);
         let seen = std::cell::RefCell::new(Vec::new());
+        let refusal = std::cell::Cell::new(None);
         let is_wanted = || {
             let files = folder.read_dir().unwrap().map(|one| one.unwrap());
             for file in files {
                 let size = file.metadata().unwrap().len();
                 seen.borrow_mut().push(size);
                 if cfg!(windows) {
-                    assert!(fs::read(file.path()).is_err(), "another program reads it");
+                    let refused = fs::read(file.path()).expect_err("another program reads it");
+                    refusal.set(refused.raw_os_error());
                 }
             }
             asked.set(asked.get() + 1);
@@ -823,6 +826,7 @@ fn an_image_dropped_at_any_moment_was_never_readable() {
         };
         let saved = bench.vault.save_image(&target, b"secret", true, is_wanted);
         if saved.unwrap() {
+            last_error = refusal.get();
             break;
         }
         assert_eq!(folder.read_dir().unwrap().count(), 0);
@@ -832,6 +836,11 @@ fn an_image_dropped_at_any_moment_was_never_readable() {
     assert_eq!(moments.len(), 4);
     assert!(moments[0].is_empty());
     assert_eq!(moments[1], [0]);
+    if cfg!(windows) {
+        // The last question comes once Windows would keep the file: it is in use (32),
+        // no longer about to be deleted (5).
+        assert_eq!(last_error, Some(32));
+    }
     assert_eq!(fs::read(&target).unwrap(), b"secret");
 }
 
@@ -896,6 +905,56 @@ fn a_draft_that_stays_is_tried_again_then_said() {
         said.contains("Playprint.png.") && said.contains(".tmp »"),
         "{said}"
     );
+}
+
+/// The name of the draft, once free, may be taken by anyone.
+#[test]
+fn only_our_own_draft_is_deleted() {
+    let mut bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    let name = folder.join(format!("Playprint.png.{}-0.tmp", std::process::id()));
+    let took = Arc::new(AtomicUsize::new(0));
+    let (theirs, taken) = (name.clone(), Arc::clone(&took));
+    bench.vault.probe = Box::new(move |step| match step {
+        Step::Place => Err(ErrorKind::StorageFull.into()),
+        Step::Leave => {
+            if fs::write(&theirs, "theirs").is_ok() {
+                taken.store(1, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    });
+    let full = bench.vault.save_image(&target, b"card", true, || true);
+    assert!(full.is_err());
+    assert_eq!(name.exists(), took.load(Ordering::Relaxed) == 1);
+}
+
+#[test]
+fn a_disk_without_the_deletion_mark_still_saves_and_cleans_up() {
+    let mut bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    bench.vault.probe = Box::new(|step| match step {
+        Step::Mark => Err(ErrorKind::Unsupported.into()),
+        _ => Ok(()),
+    });
+    let asked = std::cell::Cell::new(0);
+    let until_written = || {
+        asked.set(asked.get() + 1);
+        asked.get() < 3
+    };
+    let dropped = bench
+        .vault
+        .save_image(&target, b"card", true, until_written);
+    assert!(!dropped.unwrap());
+    assert_eq!(folder.read_dir().unwrap().count(), 0);
+    assert!(
+        bench
+            .vault
+            .save_image(&target, b"card", true, || true)
+            .unwrap()
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"card");
 }
 
 #[test]

@@ -1,17 +1,20 @@
 //! An image that is being saved, beside the file it becomes. What it holds may no
-//! longer be wanted at any moment: nobody else can open it, and Windows deletes it
-//! by itself if Playprint is killed.
+//! longer be wanted at any moment: nobody else can open it, and Windows deletes it by
+//! itself if Playprint is killed while it is marked. It is not on a disk that cannot
+//! mark it, nor between `place` clearing the mark and the renaming, which follows.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
-use super::{ASIDE_NAMES, gone, is_taken};
+use super::{ASIDE_NAMES, is_taken};
 
 pub(super) struct Draft {
     path: PathBuf,
     file: File,
+    /// Windows deletes it once it is closed.
+    is_marked: bool,
 }
 
 impl Draft {
@@ -23,9 +26,11 @@ impl Draft {
             let path = PathBuf::from(path);
             match alone().open(&path) {
                 Ok(file) => {
-                    // A disk that cannot do it still has `remove`.
-                    let _ = windows::delete_at_the_end(&file, true);
-                    return Ok(Self { path, file });
+                    return Ok(Self {
+                        path,
+                        file,
+                        is_marked: false,
+                    });
                 }
                 Err(error) if error.kind() == ErrorKind::NotFound || !is_taken(&path) => {
                     return Err(error);
@@ -34,6 +39,13 @@ impl Draft {
             }
         }
         Err(ErrorKind::AlreadyExists.into())
+    }
+
+    /// Without it, `remove` still cleans up, unless Playprint is killed.
+    pub fn mark(&mut self) -> io::Result<()> {
+        windows::delete_at_the_end(&self.file, true)?;
+        self.is_marked = true;
+        Ok(())
     }
 
     pub fn write(&mut self, image: &[u8]) -> io::Result<()> {
@@ -45,22 +57,34 @@ impl Draft {
     }
 
     /// Gives it its name without ever closing it: nobody can read it before. Without
-    /// `replace`, a file that is there wins, even one that has just come.
-    pub fn place(&self, target: &Path, replace: bool) -> io::Result<()> {
+    /// `replace`, a file that is there wins, even one that has just come. False if
+    /// `is_wanted` says no: it is asked last, and nothing stops the image after it.
+    pub fn place(
+        &mut self,
+        target: &Path,
+        replace: bool,
+        is_wanted: impl FnOnce() -> io::Result<bool>,
+    ) -> io::Result<bool> {
         windows::delete_at_the_end(&self.file, false)?;
-        windows::rename(&self.file, &self.path, target, replace)
+        self.is_marked = false;
+        if !is_wanted()? {
+            return Ok(false);
+        }
+        windows::rename(&self.file, &self.path, target, replace)?;
+        Ok(true)
     }
 
-    /// `patiently` tries again what another program holds. Fails with its name.
+    /// Through the open file, never by its name: once closed, that name may be the
+    /// one of somebody else's file. `patiently` tries again. Fails with the name.
     pub fn remove(
         self,
         patiently: impl FnOnce(&dyn Fn() -> io::Result<()>) -> io::Result<()>,
     ) -> Result<(), OsString> {
-        let Self { path, file } = self;
-        let _ = windows::delete_at_the_end(&file, true);
-        drop(file);
-        patiently(&|| gone(fs::remove_file(&path)))
-            .map_err(|_| path.file_name().unwrap_or_default().to_owned())
+        if !self.is_marked {
+            patiently(&|| windows::remove(&self.file, &self.path))
+                .map_err(|_| self.path.file_name().unwrap_or_default().to_owned())?;
+        }
+        Ok(())
     }
 }
 
@@ -121,6 +145,10 @@ mod windows {
         .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xFFFF))
     }
 
+    pub fn remove(file: &File, _: &Path) -> io::Result<()> {
+        delete_at_the_end(file, true)
+    }
+
     /// Once closed, however Playprint ends. A power cut can still leave it.
     pub fn delete_at_the_end(file: &File, delete: bool) -> io::Result<()> {
         // Its only field is one byte.
@@ -163,8 +191,17 @@ mod windows {
     use std::io;
     use std::path::Path;
 
-    pub fn delete_at_the_end(_: &File, _: bool) -> io::Result<()> {
-        Ok(())
+    /// Only Windows can mark a file.
+    pub fn delete_at_the_end(_: &File, delete: bool) -> io::Result<()> {
+        if delete {
+            Err(io::ErrorKind::Unsupported.into())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub fn remove(_: &File, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
     }
 
     pub fn rename(_: &File, from: &Path, target: &Path, replace: bool) -> io::Result<()> {
