@@ -12,6 +12,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 arboard = "3"
 chrono = "0.4"
+percent-encoding = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 playprint-core.workspace = true
 serde.workspace = true

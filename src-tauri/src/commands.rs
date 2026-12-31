@@ -14,10 +14,8 @@ use playprint_core::store::{GamesChoice, Step, Theme};
 use playprint_core::tracker::Overview;
 use playprint_core::vault::Summary;
 use serde::Serialize;
-use tauri::ipc::{InvokeBody, Request};
 use tauri::{AppHandle, State};
 
-use crate::clipboard;
 use crate::covers::{self, Gallery, Row};
 use crate::data::{self, Data, Inspected};
 use crate::detection;
@@ -439,12 +437,4 @@ pub fn unreadable_files(data: State<'_, Data>) -> Option<String> {
 #[tauri::command(async)]
 pub fn open_windows() -> OpenWindows {
     open_windows::list()
-}
-
-#[tauri::command(async)]
-pub fn copy_test_image(request: Request<'_>) -> Result<(), String> {
-    match request.body() {
-        InvokeBody::Raw(png) => clipboard::copy_png(png),
-        InvokeBody::Json(_) => Err("L'image n'a pas été reçue.".into()),
-    }
 }

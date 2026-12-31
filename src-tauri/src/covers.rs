@@ -21,8 +21,8 @@ use playprint_core::engine::GameId;
 use playprint_core::tracker::{CoverGame, Tracker};
 use playprint_core::vault::VaultError;
 use serde::Serialize;
-use tauri::http::{Request, Response, StatusCode, header};
-use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
+use tauri::http::{HeaderValue, Request, Response, StatusCode, header};
+use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Url, Wry};
 
 use crate::detection;
 use crate::gate::Closed;
@@ -530,22 +530,42 @@ pub fn answer(
     responder: UriSchemeResponder,
 ) {
     let app = context.app_handle().clone();
+    let page = page_origin(app.config().build.dev_url.as_ref(), tauri::is_dev());
+    if !may_read(request.headers().get(header::ORIGIN), &page) {
+        return responder.respond(respond(None, &page));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let found = asked_for(request.uri().path()).and_then(|(game, wide)| {
             let gallery = app.try_state::<Gallery>()?;
             gallery.engine.bytes(game, wide)
         });
-        responder.respond(respond(found));
+        responder.respond(respond(found, &page));
     });
 }
 
-fn respond(found: Option<(Vec<u8>, &'static str)>) -> Response<Vec<u8>> {
+/// Where the page of the app comes from.
+fn page_origin(dev_url: Option<&Url>, is_dev: bool) -> String {
+    match dev_url {
+        Some(url) if is_dev => url.origin().ascii_serialization(),
+        _ => "http://tauri.localhost".into(),
+    }
+}
+
+/// An `<img>` says nothing of who asks; the shared card, which has to be saved
+/// with the picture in it, does.
+fn may_read(origin: Option<&HeaderValue>, page: &str) -> bool {
+    origin.is_none_or(|origin| origin == page)
+}
+
+/// The page may put the picture in the image it saves; any other could not.
+fn respond(found: Option<(Vec<u8>, &'static str)>, page: &str) -> Response<Vec<u8>> {
     let response = match found {
         // The address changes with the picture, so it can be kept in memory.
         Some((bytes, kind)) => Response::builder()
             .header(header::CONTENT_TYPE, kind)
             .header(header::CACHE_CONTROL, "private, max-age=86400")
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, page)
             .body(bytes),
         None => Response::builder()
             .status(StatusCode::NOT_FOUND)
@@ -597,6 +617,33 @@ pub mod tests {
                 confirmed,
             },
             download: true,
+        }
+    }
+
+    const PAGE: &str = "http://tauri.localhost";
+
+    #[test]
+    fn only_the_page_of_the_app_may_read_a_picture() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let dev_url = config["build"]["devUrl"].as_str().unwrap();
+        let dev_url = Url::parse(dev_url).unwrap();
+        assert_eq!(page_origin(Some(&dev_url), false), PAGE);
+        assert_eq!(page_origin(Some(&dev_url), true), "http://localhost:1420");
+
+        assert!(may_read(None, PAGE));
+        assert!(may_read(Some(&HeaderValue::from_static(PAGE)), PAGE));
+        for other in [
+            "https://tauri.localhost",
+            "http://tauri.localhost.example",
+            "http://localhost:1420",
+            "https://example.com",
+            "null",
+        ] {
+            assert!(
+                !may_read(Some(&HeaderValue::from_static(other)), PAGE),
+                "{other}"
+            );
         }
     }
 
@@ -656,10 +703,11 @@ pub mod tests {
         assert_eq!((rows[0].game_id, rows[0].chosen), (7, true));
         assert_eq!((cover.width, cover.height), (30, 40));
         assert!(cover.version > 0);
-        let served = respond(gallery.engine.bytes(7, false));
+        let served = respond(gallery.engine.bytes(7, false), PAGE);
         assert_eq!(served.status(), StatusCode::OK);
         assert_eq!(served.headers()[header::CONTENT_TYPE], "image/jpeg");
-        let nothing = respond(gallery.engine.bytes(8, false));
+        assert_eq!(served.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], PAGE);
+        let nothing = respond(gallery.engine.bytes(8, false), PAGE);
         assert_eq!(nothing.status(), StatusCode::NOT_FOUND);
 
         let gone = gallery.set(&tracking, &checks, 7, &original).unwrap_err();
