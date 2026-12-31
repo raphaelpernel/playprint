@@ -6,6 +6,7 @@ mod commands;
 mod covers;
 mod data;
 mod detection;
+mod gate;
 mod snap;
 mod startup;
 mod tracking;

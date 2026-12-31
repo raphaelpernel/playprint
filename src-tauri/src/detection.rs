@@ -60,14 +60,14 @@ fn start_for(app: &AppHandle, asked_for: u64) -> bool {
         || {
             let _ = app
                 .state::<Tracking>()
-                .with(|tracker| tracker.start_detection(asked_for));
+                .follow(|tracker| tracker.start_detection(asked_for));
             tracking::refresh(app);
         },
         move || scan_all(&places(&reader)),
         move |detected| {
-            let applied = applier
-                .state::<Tracking>()
-                .with(|tracker| tracker.finish_detection(asked_for, detected));
+            let applied = applier.state::<Tracking>().with_same(asked_for, |tracker| {
+                tracker.finish_detection(asked_for, detected)
+            });
             if let Ok(Err(error)) = applied {
                 eprintln!("The detected games were not saved ({error})");
             }

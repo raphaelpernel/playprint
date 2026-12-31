@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -25,7 +25,8 @@ use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Wry};
 
 use crate::detection;
-use crate::tracking::{CHANGED, Tracking};
+use crate::gate::{Closed, Gate};
+use crate::tracking::Tracking;
 use crate::window;
 
 pub const SCHEME: &str = "cover";
@@ -63,14 +64,14 @@ pub struct Gallery {
     quitting: AtomicBool,
     wake: SyncSender<()>,
     /// Held while a cover is looked for and shown, so that a deletion comes
-    /// before or after it, never in the middle.
+    /// before or after it, never in the middle. After the gate, see `gate.rs`.
     looking: Mutex<()>,
-    /// Counts the replacements of all the data: a number names another game
-    /// after each of them, even when the folder has the same name.
-    replaced: AtomicU64,
     rows: Mutex<HashMap<GameId, Row>>,
     /// What was already looked for, with the answer to try again later or not.
     asked: Mutex<HashMap<GameId, (Question, bool)>>,
+    /// Called when the pictures are about to be replaced.
+    #[cfg(test)]
+    pub probe: Mutex<Box<dyn FnMut() + Send>>,
 }
 
 /// The same question about a game has the same answer.
@@ -176,6 +177,7 @@ fn work(app: &AppHandle, wakes: &Receiver<()>) {
     show_kept(app);
     loop {
         gallery.look(
+            app.state::<Tracking>().gate(),
             || window::is_seen(app),
             || questions(app),
             || wakes.try_recv().is_ok(),
@@ -200,6 +202,9 @@ fn work(app: &AppHandle, wakes: &Receiver<()>) {
 /// What is already there, all at once, before looking for the rest.
 pub fn show_kept(app: &AppHandle) {
     let gallery = app.state::<Gallery>();
+    // The rows are of the data that the questions were read from.
+    let tracking = app.state::<Tracking>();
+    let _inside = tracking.gate().enter();
     if let Some(questions) = questions(app) {
         for question in questions {
             let id = question.game.id;
@@ -228,9 +233,10 @@ impl Gallery {
             quitting: AtomicBool::new(false),
             wake,
             looking: Mutex::new(()),
-            replaced: AtomicU64::new(0),
             rows: Mutex::default(),
             asked: Mutex::default(),
+            #[cfg(test)]
+            probe: Mutex::new(Box::new(|| ())),
         }
     }
 
@@ -241,8 +247,13 @@ impl Gallery {
     /// Answers every question in turn. The way to stop is taken before the
     /// permissions are read: a no recorded after that stops this turn, and one
     /// recorded before is read. No request can leave between the two.
+    ///
+    /// Each turn is inside the gate. Once it is closed the one that runs is
+    /// stopped, and the next waits: its question was perhaps about other data,
+    /// but `replace` then stopped it too, and it reads the questions again.
     fn look(
         &self,
+        gate: &Gate,
         seen: impl Fn() -> bool,
         questions: impl Fn() -> Option<Vec<Question>>,
         changed: impl Fn() -> bool,
@@ -258,6 +269,7 @@ impl Gallery {
             && let Some(question) = self.next(&list)
         {
             let new = {
+                let _inside = gate.enter();
                 let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
                 if cancel.is_cancelled() {
                     // While waiting, the data may have been replaced: the same
@@ -291,21 +303,27 @@ impl Gallery {
         }
     }
 
+    /// Closes the gate: nothing is written among the pictures nor in the
+    /// database until the answer is dropped, and no request leaves.
+    pub fn close<'a>(&self, tracking: &'a Tracking) -> Closed<'a> {
+        tracking.gate().close(|| self.halt())
+    }
+
     /// Runs `change`, which replaces all the data and says where its pictures
     /// are. No question about the earlier games is answered after it.
     pub fn replace(
         &self,
+        _: &Closed<'_>,
         change: impl FnOnce() -> Result<PathBuf, VaultError>,
     ) -> Result<(), VaultError> {
+        #[cfg(test)]
+        (self.probe.lock().unwrap())();
+        let changed = change();
+        // Whoever reads the questions now reads those of the data there now,
+        // and whoever read them before is stopped. Also when it failed: an
+        // erasure may be half done.
         self.halt();
-        let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = change();
-        // Also when it failed: an erasure may be half done.
-        self.replaced.fetch_add(1, Ordering::AcqRel);
-        self.engine.use_folder(folder?);
-        // The data is written: whoever reads the questions now reads the new
-        // ones, and whoever read them before is stopped.
-        self.halt();
+        self.engine.use_folder(changed?);
         self.asked().clear();
         self.known().clear();
         Ok(())
@@ -317,7 +335,8 @@ impl Gallery {
 
     /// Deletes every picture, the player's own included. The rows then say what
     /// is really left, even if some file could not be deleted.
-    pub fn delete_all(&self) -> Result<(), String> {
+    pub fn delete_all(&self, tracking: &Tracking) -> Result<(), String> {
+        let _inside = tracking.enter()?;
         self.halt();
         let _one = self.looking.lock().unwrap_or_else(PoisonError::into_inner);
         let deleted = self.engine.delete_all();
@@ -336,21 +355,31 @@ impl Gallery {
     }
 
     /// The drive is only asked outside of everything, and not for ever.
-    pub fn set(&self, checks: &Checks, game: GameId, original: &Path) -> Result<(), String> {
+    pub fn set(
+        &self,
+        tracking: &Tracking,
+        checks: &Checks,
+        game: GameId,
+        original: &Path,
+    ) -> Result<(), String> {
         let original = original.to_path_buf();
-        let data = self.replaced.load(Ordering::Acquire);
+        let data = tracking.data()?;
         let read = checks.within(PATIENCE, move || PlayerImage::read(&original));
         let image = read
             .ok_or("Le disque de cette image ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.")?
             .map_err(|_| "Cette image ne peut pas être utilisée. Choisis un fichier JPG, PNG ou WebP entier, de 20 Mo au maximum.")?;
-        self.keep(data, game, &image)
+        self.keep(tracking, data, game, &image)
     }
 
-    /// `data` is what `replaced` said when the game was chosen.
-    fn keep(&self, data: u64, game: GameId, image: &PlayerImage) -> Result<(), String> {
-        if self.replaced.load(Ordering::Acquire) != data {
-            return Err(CHANGED.into());
-        }
+    /// `data` is what was there when the game was chosen.
+    pub fn keep(
+        &self,
+        tracking: &Tracking,
+        data: u64,
+        game: GameId,
+        image: &PlayerImage,
+    ) -> Result<(), String> {
+        let _inside = tracking.same(data)?;
         self.engine
             .keep_player_image(game, image)
             .map_err(|_| "L'image n'a pas pu être enregistrée dans le dossier de Playprint.")?;
@@ -358,7 +387,8 @@ impl Gallery {
         Ok(())
     }
 
-    pub fn remove(&self, game: GameId) -> Result<(), String> {
+    pub fn remove(&self, tracking: &Tracking, game: GameId) -> Result<(), String> {
+        let _inside = tracking.enter()?;
         self.engine
             .remove_player_image(game)
             .map_err(|_| "L'image n'a pas pu être retirée. Réessaie dans un instant.")?;
@@ -491,12 +521,13 @@ fn asked_for(path: &str) -> Option<(GameId, bool)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use playprint_core::sources::SourceId;
 
     use super::*;
+    use crate::tracking::open_tracker;
 
-    fn gallery(folder: &Path) -> Gallery {
+    pub fn gallery(folder: &Path) -> Gallery {
         with_network(folder, NoNetwork)
     }
 
@@ -504,6 +535,10 @@ mod tests {
         let folders = (folder.join("covers"), Caches::under(folder));
         let engine = Covers::new(folders.0, folders.1, Box::new(network));
         Gallery::new(engine, mpsc::sync_channel(1).0)
+    }
+
+    fn tracking(folder: &Path) -> Tracking {
+        Tracking::new(open_tracker(&folder.join("data.db")))
     }
 
     fn question(id: GameId, name: &str, confirmed: bool) -> Question {
@@ -561,13 +596,13 @@ mod tests {
     #[test]
     fn the_players_image_is_shown_served_and_taken_back() {
         let folder = tempfile::tempdir().unwrap();
-        let gallery = gallery(folder.path());
+        let (gallery, tracking) = (gallery(folder.path()), tracking(folder.path()));
         let checks = Checks::default();
         let original = folder.path().join("mine.png");
         image::RgbImage::from_pixel(30, 40, image::Rgb([1, 2, 3]))
             .save(&original)
             .unwrap();
-        gallery.set(&checks, 7, &original).unwrap();
+        gallery.set(&tracking, &checks, 7, &original).unwrap();
         std::fs::remove_file(&original).unwrap();
         let rows = gallery.rows();
         let cover = rows[0].cover.as_ref().unwrap();
@@ -580,32 +615,15 @@ mod tests {
         let nothing = respond(gallery.engine.bytes(8, false));
         assert_eq!(nothing.status(), StatusCode::NOT_FOUND);
 
-        let gone = gallery.set(&checks, 7, &original).unwrap_err();
+        let gone = gallery.set(&tracking, &checks, 7, &original).unwrap_err();
         assert!(gone.contains("JPG, PNG ou WebP"));
         assert_eq!(gallery.rows(), rows, "the image it had stays");
 
         gallery
             .asked()
             .insert(7, (question(7, "Sept", true), false));
-        gallery.remove(7).unwrap();
+        gallery.remove(&tracking, 7).unwrap();
         assert!(gallery.rows().is_empty() && gallery.asked().is_empty());
-    }
-
-    #[test]
-    fn an_image_chosen_before_an_erasure_is_not_kept_after_it() {
-        let folder = tempfile::tempdir().unwrap();
-        let gallery = gallery(folder.path());
-        let original = folder.path().join("mine.png");
-        image::RgbImage::new(30, 40).save(&original).unwrap();
-        let data = gallery.replaced.load(Ordering::Acquire);
-        // The drive answers after the erasure, which keeps the folder's name.
-        let image = PlayerImage::read(&original).unwrap();
-        let same = gallery.engine.folder();
-        gallery.replace(|| Ok(same)).unwrap();
-        assert_eq!(gallery.keep(data, 7, &image).unwrap_err(), CHANGED);
-        assert!(gallery.rows().is_empty() && gallery.engine.bytes(7, false).is_none());
-        gallery.set(&Checks::default(), 7, &original).unwrap();
-        assert!(gallery.rows()[0].chosen);
     }
 
     /// A server that keeps the first request waiting until it is stopped, then
@@ -649,7 +667,7 @@ mod tests {
             waiting,
         };
         let gallery = with_network(folder.path(), network);
-        let allowed = AtomicBool::new(true);
+        let (allowed, gate) = (AtomicBool::new(true), Gate::default());
         let questions = || {
             let download = allowed.load(Ordering::SeqCst);
             let games = (1..=5).map(|id| Question {
@@ -658,7 +676,7 @@ mod tests {
             });
             Some(games.collect())
         };
-        let look = || gallery.look(|| true, questions, || false, || ());
+        let look = || gallery.look(&gate, || true, questions, || false, || ());
         thread::scope(|scope| {
             let worker = scope.spawn(look);
             started.recv().unwrap();
@@ -713,16 +731,24 @@ mod tests {
             });
             Some(games.collect())
         };
-        let next = folder.path().join("covers-1");
+        let (next, gate) = (folder.path().join("covers-1"), Gate::default());
         thread::scope(|scope| {
-            let worker = scope.spawn(|| gallery.look(|| true, questions, || false, || ()));
+            let worker = scope.spawn(|| gallery.look(&gate, || true, questions, || false, || ()));
             started.recv().unwrap();
-            gallery
-                .replace(|| {
-                    replaced.store(true, Ordering::SeqCst);
-                    Ok(next.clone())
-                })
-                .unwrap();
+            let closed = gate.close(|| gallery.halt());
+            // The request is stopped. Before anything is replaced, the worker
+            // is back with its next question, and stays at the gate.
+            let limit = std::time::Instant::now() + Duration::from_secs(10);
+            while gate.waiting() == 0 && asked.lock().unwrap().len() == 1 {
+                assert!(std::time::Instant::now() < limit, "it never got there");
+                thread::yield_now();
+            }
+            let change = || {
+                replaced.store(true, Ordering::SeqCst);
+                Ok(next.clone())
+            };
+            gallery.replace(&closed, change).unwrap();
+            drop(closed);
             worker.join().unwrap();
         });
         let asked = asked.lock().unwrap();
@@ -740,18 +766,20 @@ mod tests {
     #[test]
     fn deleting_the_pictures_leaves_neither_files_nor_rows() {
         let folder = tempfile::tempdir().unwrap();
-        let gallery = gallery(folder.path());
+        let (gallery, tracking) = (gallery(folder.path()), tracking(folder.path()));
         let original = folder.path().join("mine.png");
         image::RgbImage::from_pixel(30, 40, image::Rgb([1, 2, 3]))
             .save(&original)
             .unwrap();
         for game in [7, 8] {
-            gallery.set(&Checks::default(), game, &original).unwrap();
+            gallery
+                .set(&tracking, &Checks::default(), game, &original)
+                .unwrap();
         }
         gallery
             .asked()
             .insert(7, (question(7, "Sept", true), false));
-        gallery.delete_all().unwrap();
+        gallery.delete_all(&tracking).unwrap();
         assert!(gallery.rows().is_empty() && gallery.asked().is_empty());
         assert_eq!(gallery.engine.bytes(7, false), None);
         assert_eq!(folder.path().join("covers").read_dir().unwrap().count(), 0);

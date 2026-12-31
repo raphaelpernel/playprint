@@ -3,24 +3,25 @@
 //! covers and Windows.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use playprint_core::chosen::{Checks, PATIENCE};
 use playprint_core::store::{FIRST_COVERS, Theme};
+use playprint_core::tracker::Tracker;
 use playprint_core::vault::{Staged, Summary, Vault, VaultError};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::covers::{self, Gallery};
 use crate::detection;
+use crate::gate::Closed;
 use crate::startup::Startup;
-use crate::tracking::{self, Tracking, open_tracker};
+use crate::tracking::{self, BUSY, Tracking, open_tracker};
 use crate::window;
 
-const BUSY: &str = "Une autre action sur tes données est en cours. Attends qu'elle se termine.";
 const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
 
 /// What a file holds, and what is there now.
@@ -76,6 +77,85 @@ impl Data {
     }
 }
 
+/// What a replacement changes, in the order that keeps it whole. `Closed` says
+/// that nothing else writes, from the first step to the last.
+struct Whole<'a> {
+    vault: &'a Vault,
+    tracking: &'a Tracking,
+    gallery: &'a Gallery,
+}
+
+impl<'a> Whole<'a> {
+    fn of(app: &'a AppHandle, data: &'a Data) -> Self {
+        Self {
+            vault: &data.vault,
+            tracking: app.state::<Tracking>().inner(),
+            gallery: app.state::<Gallery>().inner(),
+        }
+    }
+
+    fn close(&self) -> Closed<'a> {
+        self.gallery.close(self.tracking)
+    }
+
+    /// Tries again first, if the data could not be opened. Also says whether
+    /// that worked: the app then goes on with it as after a start.
+    fn is_readable(
+        &self,
+        closed: &Closed<'_>,
+        open: impl FnOnce(&Path) -> Result<Tracker, String>,
+    ) -> (Result<bool, VaultError>, bool) {
+        let was_closed = self.tracking.with(|_| ()).is_err();
+        let readable = self.vault.is_readable(self.tracking.held(), open);
+        let name = self.tracking.with(Tracker::covers_folder);
+        let mut is_back = false;
+        if was_closed && let Ok(Ok(name)) = name {
+            let _ = self
+                .gallery
+                .replace(closed, || Ok(self.vault.covers(&name)));
+            is_back = true;
+        }
+        (readable, is_back)
+    }
+
+    fn restore(
+        &self,
+        closed: &Closed<'_>,
+        staged: Staged,
+        now: (i64, &str),
+    ) -> Result<PathBuf, VaultError> {
+        let held = self.tracking.held();
+        let engine = self.gallery.engine();
+        self.vault.restore(held, engine, staged, now, |replace| {
+            self.gallery.replace(closed, replace)
+        })
+    }
+
+    fn recover(
+        &self,
+        closed: &Closed<'_>,
+        staged: Staged,
+        now_said: &str,
+        open: impl FnOnce(&Path) -> Result<Tracker, String>,
+    ) -> Result<PathBuf, VaultError> {
+        let held = self.tracking.held();
+        self.vault.recover(held, staged, now_said, open, |replace| {
+            self.gallery.replace(closed, replace)
+        })
+    }
+
+    fn erase(
+        &self,
+        closed: &Closed<'_>,
+        open: impl FnOnce(&Path) -> Result<Tracker, String>,
+    ) -> Result<(), VaultError> {
+        self.gallery.replace(closed, || {
+            self.vault.erase(self.tracking.held(), open)?;
+            Ok(self.vault.covers(FIRST_COVERS))
+        })
+    }
+}
+
 fn now_utc_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -110,7 +190,11 @@ pub fn inspect(app: &AppHandle, source: &Path) -> Result<Inspected, String> {
     *checked = None;
     let file = source.to_path_buf();
     answers(app, move || drop(File::open(file)))?;
-    let current_unreadable = !is_readable(app, &data.vault)?;
+    let current_unreadable = {
+        let whole = Whole::of(app, &data);
+        let closed = whole.close();
+        !is_readable(app, &whole, closed)?.0
+    };
     let staged = data.vault.inspect(source).map_err(said)?;
     let summary = staged.summary.clone();
     *checked = Some(Checked {
@@ -123,19 +207,24 @@ pub fn inspect(app: &AppHandle, source: &Path) -> Result<Inspected, String> {
     })
 }
 
-/// Tries again first, if the data could not be opened. When that works, the app
-/// goes on with it as after a start.
-fn is_readable(app: &AppHandle, vault: &Vault) -> Result<bool, String> {
-    let tracking = app.state::<Tracking>();
-    let was_closed = tracking.with(|_| ()).is_err();
-    let readable = vault.is_readable(tracking.held(), open_tracker);
-    if was_closed && let Ok(Ok(name)) = tracking.with(|tracker| tracker.covers_folder()) {
-        let _ = app.state::<Gallery>().replace(|| Ok(vault.covers(&name)));
+/// Opens the gate again if the data came back, and the app follows it. Else the
+/// gate is handed back, still closed.
+fn is_readable<'a>(
+    app: &AppHandle,
+    whole: &Whole<'a>,
+    closed: Closed<'a>,
+) -> Result<(bool, Option<Closed<'a>>), String> {
+    let (readable, is_back) = whole.is_readable(&closed, open_tracker);
+    let closed = if is_back {
+        drop(closed);
         follow_new_data(app);
         detection::start_once(app);
-    }
+        None
+    } else {
+        Some(closed)
+    };
     tracking::refresh(app);
-    readable.map_err(said)
+    Ok((readable.map_err(said)?, closed))
 }
 
 pub fn restore(app: &AppHandle) -> Result<String, String> {
@@ -147,29 +236,22 @@ pub fn restore(app: &AppHandle) -> Result<String, String> {
     } = checked
         .take()
         .ok_or("Cette sauvegarde n'est plus prête. Choisis à nouveau le fichier.")?;
-    let (gallery, tracking) = (app.state::<Gallery>(), app.state::<Tracking>());
     let now_said = Local::now().format("%Y-%m-%d %Hh%Mm%S").to_string();
+    let whole = Whole::of(app, &data);
+    let mut closed = whole.close();
     // The answer the player saw may be old: the data can be back since.
-    if current_unreadable && is_readable(app, &data.vault)? {
-        return Err(said(VaultError::Readable));
+    if current_unreadable {
+        closed = match is_readable(app, &whole, closed)? {
+            (false, Some(closed)) => closed,
+            _ => return Err(said(VaultError::Readable)),
+        };
     }
     let restored = if current_unreadable {
-        data.vault.recover(
-            tracking.held(),
-            staged,
-            &now_said,
-            open_tracker,
-            |replace| gallery.replace(replace),
-        )
+        whole.recover(&closed, staged, &now_said, open_tracker)
     } else {
-        data.vault.restore(
-            tracking.held(),
-            gallery.engine(),
-            staged,
-            (now_utc_ms(), &now_said),
-            |replace| gallery.replace(replace),
-        )
+        whole.restore(&closed, staged, (now_utc_ms(), &now_said))
     };
+    drop(closed);
     if restored.is_ok() {
         follow_new_data(app);
         detection::start_once(app);
@@ -186,15 +268,14 @@ pub fn erase(app: &AppHandle) -> Result<(), String> {
     let data = app.state::<Data>();
     let mut checked = data.alone()?;
     *checked = None;
+    let whole = Whole::of(app, &data);
+    let closed = whole.close();
     let startup = app.state::<Startup>();
     startup.set_with(false, || data.vault.mark_erasing().map_err(said))?;
     // Also an entry that Windows was already told not to follow.
     let _ = startup.set(false);
-    let (gallery, tracking) = (app.state::<Gallery>(), app.state::<Tracking>());
-    let erased = gallery.replace(|| {
-        data.vault.erase(tracking.held(), open_tracker)?;
-        Ok(data.vault.covers(FIRST_COVERS))
-    });
+    let erased = whole.erase(&closed, open_tracker);
+    drop(closed);
     window::forget_page(app);
     follow_new_data(app);
     tracking::refresh(app);
@@ -209,4 +290,344 @@ fn follow_new_data(app: &AppHandle) {
     covers::show_kept(app);
     window::tell_covers(app);
     covers::wake(app);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+
+    use playprint_core::covers::PlayerImage;
+
+    use super::*;
+    use crate::covers::tests::gallery;
+    use crate::tracking::CHANGED;
+
+    const SAID: &str = "2027-01-15 09h00m00";
+
+    /// The real order of a replacement, on invented data.
+    struct Pc {
+        folder: tempfile::TempDir,
+        vault: Vault,
+        tracking: Tracking,
+        gallery: Gallery,
+        image: PlayerImage,
+    }
+
+    impl Pc {
+        /// One game, number 1, with a picture that the player chose.
+        fn new() -> Arc<Self> {
+            let folder = tempfile::tempdir().unwrap();
+            let root = folder.path().join("data");
+            let original = folder.path().join("mine.png");
+            image::RgbImage::new(30, 40).save(&original).unwrap();
+            let image = PlayerImage::read(&original).unwrap();
+            let vault = Vault::new(root.clone());
+            let tracking = Tracking::open(&vault);
+            let gallery = gallery(&root);
+            let pc = Self {
+                folder,
+                vault,
+                tracking,
+                gallery,
+                image,
+            };
+            pc.add("Lune Rousse");
+            let data = pc.tracking.data().unwrap();
+            pc.gallery.keep(&pc.tracking, data, 1, &pc.image).unwrap();
+            Arc::new(pc)
+        }
+
+        fn add(&self, name: &str) {
+            let exe = self.folder.path().join(format!("{name}.exe"));
+            std::fs::write(&exe, "").unwrap();
+            let file = Checks::default().game_file(&exe).unwrap();
+            let added = self.tracking.change(|tracker| {
+                tracker.finish_first_launch(false, None).unwrap();
+                tracker.add_game(name, &file).unwrap()
+            });
+            added.unwrap();
+        }
+
+        fn whole(&self) -> Whole<'_> {
+            Whole {
+                vault: &self.vault,
+                tracking: &self.tracking,
+                gallery: &self.gallery,
+            }
+        }
+
+        fn save(&self) -> PathBuf {
+            let target = self.folder.path().join("mine.playprint");
+            self.vault
+                .save(self.gallery.engine(), &target, 1_800_000_000_000)
+                .unwrap();
+            target
+        }
+
+        fn names(&self) -> Vec<String> {
+            let overview = self
+                .tracking
+                .with(|tracker| tracker.overview(&Local).unwrap());
+            let games = overview.unwrap().games;
+            games.into_iter().map(|game| game.name).collect()
+        }
+
+        fn has_picture(&self) -> bool {
+            self.gallery.engine().bytes(1, false).is_some()
+        }
+
+        /// Files of the player's pictures, wherever they are.
+        fn pictures(&self) -> usize {
+            fn count(folder: &Path) -> usize {
+                let entries = folder.read_dir().unwrap().map(Result::unwrap);
+                entries
+                    .map(|entry| match entry.file_type().unwrap().is_dir() {
+                        true => count(&entry.path()),
+                        false => {
+                            usize::from(entry.file_name().to_string_lossy().starts_with("player."))
+                        }
+                    })
+                    .sum()
+            }
+            count(&self.folder.path().join("data"))
+        }
+    }
+
+    type Late = thread::JoinHandle<Result<(), String>>;
+    type Action = Box<dyn FnOnce(&Pc) -> Result<(), String> + Send>;
+
+    /// Starts `action` and comes back once it is over, or stopped at the gate:
+    /// this is the point where it falls, and not a delay.
+    fn in_the_middle(
+        pc: &Arc<Pc>,
+        action: impl FnOnce(&Pc) -> Result<(), String> + Send + 'static,
+    ) -> Late {
+        let before = pc.tracking.gate().waiting();
+        let own = Arc::clone(pc);
+        let late = thread::spawn(move || action(&own));
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !late.is_finished() && pc.tracking.gate().waiting() == before {
+            assert!(std::time::Instant::now() < limit, "it never got there");
+            thread::yield_now();
+        }
+        late
+    }
+
+    /// What ends in the middle, and what it was started for.
+    fn late_actions(data: u64) -> [Action; 2] {
+        [
+            // The slow drive just gave the picture.
+            Box::new(move |pc| pc.gallery.keep(&pc.tracking, data, 1, &pc.image)),
+            // The slow drive just gave the file.
+            Box::new(move |pc| {
+                let renamed = pc
+                    .tracking
+                    .with_same(data, |tracker| tracker.rename(1, "Tard"))?;
+                renamed.map_err(|error| error.to_string())
+            }),
+        ]
+    }
+
+    /// Runs `replacement` with every late action falling where `at` says.
+    fn with_late_actions(
+        pc: &Arc<Pc>,
+        data: u64,
+        at: Point,
+        replacement: impl FnOnce(&Whole<'_>, &Closed<'_>, &dyn Fn()),
+    ) -> Vec<Result<(), String>> {
+        let late = Arc::new(Mutex::new(Vec::new()));
+        let (own, started) = (Arc::clone(pc), late.clone());
+        let fall = move || {
+            for action in late_actions(data) {
+                started.lock().unwrap().push(in_the_middle(&own, action));
+            }
+        };
+        let whole = pc.whole();
+        let closed = whole.close();
+        match at {
+            Point::BeforeSwitch => {
+                *pc.gallery.probe.lock().unwrap() = Box::new(fall);
+                replacement(&whole, &closed, &|| ());
+                *pc.gallery.probe.lock().unwrap() = Box::new(|| ());
+            }
+            Point::BeforeOpening => replacement(&whole, &closed, &fall),
+        }
+        drop(closed);
+        let late = std::mem::take(&mut *late.lock().unwrap());
+        assert_eq!(late.len(), 2, "{at:?}: it did fall there");
+        late.into_iter().map(|late| late.join().unwrap()).collect()
+    }
+
+    /// Where something slow ends.
+    #[derive(Debug, Clone, Copy)]
+    enum Point {
+        /// The safety copy is written, and nothing is replaced yet.
+        BeforeSwitch,
+        /// The earlier data is gone, and the new one is not open yet.
+        BeforeOpening,
+    }
+
+    fn changed() -> Vec<Result<(), String>> {
+        vec![Err(CHANGED.into()), Err(CHANGED.into())]
+    }
+
+    #[test]
+    fn what_ends_during_an_erasure_never_reaches_the_new_data() {
+        for at in [Point::BeforeSwitch, Point::BeforeOpening] {
+            let pc = Pc::new();
+            let data = pc.tracking.data().unwrap();
+            let late = with_late_actions(&pc, data, at, |whole, closed, fall| {
+                let open = |database: &Path| {
+                    fall();
+                    open_tracker(database)
+                };
+                pc.vault.mark_erasing().unwrap();
+                whole.erase(closed, open).unwrap();
+            });
+            assert_eq!(late, changed(), "{at:?}");
+            assert_eq!(pc.pictures(), 0, "{at:?}");
+            // The next game to receive this number has nothing of the earlier.
+            pc.add("Vieux Donjon");
+            assert_eq!(pc.names(), ["Vieux Donjon"], "{at:?}");
+            assert!(!pc.has_picture(), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn what_ends_during_a_restore_is_in_the_safety_copy_or_refused() {
+        let pc = Pc::new();
+        let source = pc.save();
+        // The player takes the picture back, and chooses one again.
+        pc.gallery.remove(&pc.tracking, 1).unwrap();
+        let data = pc.tracking.data().unwrap();
+        let staged = pc.vault.inspect(&source).unwrap();
+        let mut copy = None;
+        let late = with_late_actions(&pc, data, Point::BeforeSwitch, |whole, closed, _| {
+            copy = Some(whole.restore(closed, staged, (1, SAID)).unwrap());
+        });
+        assert_eq!(late, changed(), "said, and not lost without a word");
+        assert_eq!(pc.names(), ["Lune Rousse"]);
+        assert!(pc.has_picture(), "the one of the backup");
+        // Nor half of it anywhere: the copy has what was there before.
+        let staged = pc.vault.inspect(&copy.unwrap()).unwrap();
+        pc.whole()
+            .restore(&pc.whole().close(), staged, (2, "2027-01-15 09h00m01"))
+            .unwrap();
+        assert!(!pc.has_picture());
+        assert_eq!(pc.names(), ["Lune Rousse"]);
+    }
+
+    #[test]
+    fn what_ends_during_a_recovery_never_reaches_the_new_data() {
+        for at in [Point::BeforeSwitch, Point::BeforeOpening] {
+            let pc = Pc::new();
+            let source = pc.save();
+            let data = pc.tracking.data().unwrap();
+            let staged = pc.vault.inspect(&source).unwrap();
+            let closed = Err("not a database".to_owned());
+            drop(std::mem::replace(
+                &mut *pc.tracking.held().lock().unwrap(),
+                closed,
+            ));
+            std::fs::write(pc.vault.database(), "what is left of a database").unwrap();
+            let late = with_late_actions(&pc, data, at, |whole, closed, fall| {
+                let open = |database: &Path| {
+                    fall();
+                    open_tracker(database)
+                };
+                whole.recover(closed, staged, SAID, open).unwrap();
+            });
+            assert_eq!(late, changed(), "{at:?}");
+            assert_eq!(pc.names(), ["Lune Rousse"], "{at:?}");
+            // The one kept aside, and the one of the backup.
+            assert!(pc.has_picture() && pc.pictures() == 2, "{at:?}");
+        }
+    }
+
+    /// The icon never waits, so the pause is not held by the gate: it belongs to
+    /// this PC, and no replacement takes it from a backup.
+    #[test]
+    fn a_pause_during_a_restore_is_kept() {
+        let pc = Pc::new();
+        let source = pc.save();
+        let activated = pc.tracking.change(|tracker| tracker.activate().is_ok());
+        assert_eq!(activated, Ok(true));
+        let own = Arc::clone(&pc);
+        *pc.gallery.probe.lock().unwrap() = Box::new(move || {
+            let paused = own.tracking.follow(|tracker| tracker.set_paused(true));
+            paused.unwrap();
+        });
+        let staged = pc.vault.inspect(&source).unwrap();
+        let whole = pc.whole();
+        whole.restore(&whole.close(), staged, (1, SAID)).unwrap();
+        *pc.gallery.probe.lock().unwrap() = Box::new(|| ());
+        assert_eq!(pc.tracking.with(Tracker::is_paused), Ok(true));
+        // Also written, and not only in memory.
+        let mut held = pc.tracking.held().lock().unwrap();
+        *held = Err(String::new());
+        *held = open_tracker(&pc.vault.database());
+        assert!(held.as_ref().unwrap().is_paused());
+    }
+
+    #[test]
+    fn a_replacement_that_fails_lets_what_waited_go_on() {
+        let pc = Pc::new();
+        pc.gallery.remove(&pc.tracking, 1).unwrap();
+        let data = pc.tracking.data().unwrap();
+        let closed = pc.whole().close();
+        let late = late_actions(data).map(|action| in_the_middle(&pc, action));
+        assert!(!pc.has_picture() && pc.names() == ["Lune Rousse"]);
+        let failed = pc.gallery.replace(&closed, || Err(VaultError::Damaged));
+        assert!(failed.is_err());
+        drop(closed);
+        for late in late {
+            assert_eq!(late.join().unwrap(), Ok(()));
+        }
+        assert!(pc.has_picture());
+        assert_eq!(pc.names(), ["Tard"]);
+    }
+
+    #[test]
+    fn nothing_new_starts_while_the_data_is_replaced() {
+        let pc = Pc::new();
+        let closed = pc.whole().close();
+        let busy = || Err(BUSY.to_owned());
+        let renamed = pc
+            .tracking
+            .change(|tracker| tracker.rename(1, "Autre").is_ok());
+        assert_eq!(renamed.map(drop), busy());
+        assert_eq!(pc.tracking.data().map(drop), busy());
+        assert_eq!(pc.gallery.remove(&pc.tracking, 1), busy());
+        assert_eq!(pc.gallery.delete_all(&pc.tracking), busy());
+        let original = pc.folder.path().join("mine.png");
+        let set = pc
+            .gallery
+            .set(&pc.tracking, &Checks::default(), 1, &original);
+        assert_eq!(set, busy());
+        assert!(pc.has_picture() && pc.names() == ["Lune Rousse"]);
+        drop(closed);
+        pc.gallery.remove(&pc.tracking, 1).unwrap();
+        assert!(!pc.has_picture());
+    }
+
+    #[test]
+    fn a_replacement_waits_for_what_is_being_written() {
+        let pc = Pc::new();
+        let inside = pc.tracking.enter().unwrap();
+        let (own, order) = (Arc::clone(&pc), Arc::new(AtomicU64::new(0)));
+        let (seen, stopped) = (order.clone(), std::sync::mpsc::channel());
+        let replacement = thread::spawn(move || {
+            let closing = || stopped.0.send(()).unwrap();
+            let _closed = own.tracking.gate().close(closing);
+            seen.load(Ordering::SeqCst)
+        });
+        // What is slow inside is told to stop before it is waited for.
+        stopped.1.recv().unwrap();
+        assert!(pc.tracking.enter().is_err());
+        order.store(1, Ordering::SeqCst);
+        drop(inside);
+        assert_eq!(replacement.join().unwrap(), 1);
+    }
 }
