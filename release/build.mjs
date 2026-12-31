@@ -9,6 +9,8 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { makeLatest, problemsOf, setupAddress, setupName } from "./latest.mjs";
+import { tracesProblems } from "./traces.mjs";
+import { unpack } from "./unpack.mjs";
 
 const TARGET = "target/release";
 const OUT = "target/release/publish";
@@ -71,18 +73,21 @@ const latest = makeLatest({
   url,
   date: new Date().toISOString(),
 });
+const bytes = readFileSync(setup);
 const problems = problemsOf({
   latest,
-  setup: readFileSync(setup),
+  setup: bytes,
   version,
   publicKey: plugins.updater.pubkey,
   url,
 });
-const program = readFileSync(join(TARGET, "playprint.exe"));
-if (!program.includes(plugins.updater.endpoints[0])) {
+// What players get, and not what is left beside it on this PC.
+const content = unpack(bytes);
+if (!content.includes(plugins.updater.endpoints[0])) {
   problems.push("The program does not hold the address of the releases.");
 }
-if (program.includes(LOCAL)) problems.push("The program holds the address of the tests.");
+if (content.includes(LOCAL)) problems.push("The program holds the address of the tests.");
+problems.push(...tracesProblems(bytes, content));
 if (problems.length > 0) stop(`Do not publish:\n- ${problems.join("\n- ")}`);
 
 rmSync(OUT, { recursive: true, force: true });

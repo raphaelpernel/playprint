@@ -14,6 +14,7 @@
     "app:build:test": "tauri build --no-bundle --config src-tauri/tauri.test.conf.json",
     "app:setup:test": "tauri build --config src-tauri/tauri.test.conf.json",
     "app:release": "node release/build.mjs",
+    "setup:check": "node release/traces.mjs",
     "update:build": "node release/try.mjs build",
     "update:serve": "node release/try.mjs serve",
     "typecheck": "tsc --noEmit",
