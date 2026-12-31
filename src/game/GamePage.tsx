@@ -25,7 +25,13 @@ import { History } from "./History";
 
 type Open = "rename" | "file" | "question";
 
-export function GamePage(props: { game: Game; overview: Overview; onBack: () => void }) {
+export function GamePage(props: {
+  game: Game;
+  overview: Overview;
+  /** The screen the back button returns to. */
+  from: "Aperçu" | "Jeux";
+  onBack: () => void;
+}) {
   const { game, overview } = props;
   const art = useArt(game.id);
   const [open, setOpen] = useState<Open>();
@@ -110,7 +116,7 @@ export function GamePage(props: { game: Game; overview: Overview; onBack: () => 
       <div className="game-top">
         <button type="button" id="back" className="back" onClick={props.onBack}>
           <Icon name="back" />
-          Jeux
+          {props.from}
         </button>
         <Menu label={`Actions pour ${game.name}`} actions={actions} />
       </div>

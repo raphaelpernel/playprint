@@ -6,6 +6,21 @@
   outline: none;
 }
 
+/* The row centres the capitals of the title on the digits of its count, not
+   their line boxes. The count then goes down by one pixel: most letters of a
+   title are lowercase, and the eye reads them lower than the capital. */
+.games-top h1,
+.games-top .tally {
+  text-box: trim-both cap alphabetic;
+}
+
+.games-top .tally {
+  display: grid;
+  align-content: center;
+  height: 26px;
+  translate: 0 1px;
+}
+
 .games section {
   margin-top: 36px;
 }

@@ -58,7 +58,7 @@
   /* How much of the page colour lies between a picture and what is written on it.
      `contrast.test.ts` computes both against a white and a black picture. */
   --veil-text: 88%;
-  --veil-bar: 66%;
+  --veil-bar: 70%;
   --behind-dialog: light-dark(#10193252, #00000099);
   --close-hover: #c42b1c;
   --on-close-hover: #ffffff;
