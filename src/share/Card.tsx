@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { shortDuration } from "../format";
 import { HEIGHT, WIDTH, type CoverPicture } from "./drawCard";
 import { TOP } from "./figures";
@@ -17,35 +17,60 @@ export function Card({ request }: { request: CardRequest }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const empty = emptyText(figures);
 
-  useEffect(() => {
+  /** What stays from a request to the next: whether letters may be drawn, the covers
+   *  by their addresses, and how to draw the last request. */
+  const kept = useRef({
+    ready: false,
+    covers: new Map<string, CoverPicture | null>(),
+    draw: () => {},
+  });
+
+  // Before the next paint: a game that was just hidden must not stay on the screen,
+  // whatever the fonts and the covers do.
+  useLayoutEffect(() => {
     let wanted = true;
-    const pictures = new Map<number, CoverPicture | null>();
-    let ready = false;
-    const draw = () => {
-      if (wanted && ready && canvas.current) paint(canvas.current, request, pictures);
+    const all = kept.current;
+    const top = request.figures.games.slice(0, TOP).map(({ id }) => {
+      const addresses = request.covers(id);
+      return { id, addresses, key: addresses.join("\n") };
+    });
+    all.draw = () => {
+      if (!wanted || !all.ready || !canvas.current) return;
+      const pictures = new Map<number, CoverPicture | null>();
+      for (const { id, key } of top) {
+        const picture = all.covers.get(key);
+        if (picture !== undefined) pictures.set(id, picture);
+      }
+      paint(canvas.current, request, pictures);
     };
-    // Late fonts only change the letters: the card is shown with others, then drawn
-    // again when they come. The file waits for them, or is not made.
+    all.draw();
+    for (const { addresses, key } of top) {
+      if (all.covers.get(key)) continue;
+      void loadCover(addresses).then((picture) => {
+        all.covers.set(key, picture);
+        if (wanted) all.draw();
+      });
+    }
+    return () => {
+      wanted = false;
+    };
+  }, [request]);
+
+  // Late fonts only change the letters: the card is shown with others, then drawn
+  // again when they come. The file waits for them, or is not made.
+  useEffect(() => {
+    const all = kept.current;
     const show = () => {
-      ready = true;
-      draw();
+      all.ready = true;
+      all.draw();
     };
     const late = setTimeout(show, SOON);
     void fontsLoaded().then(() => {
       clearTimeout(late);
       show();
     });
-    for (const { id } of request.figures.games.slice(0, TOP)) {
-      void loadCover(request.covers(id)).then((picture) => {
-        pictures.set(id, picture);
-        draw();
-      });
-    }
-    return () => {
-      wanted = false;
-      clearTimeout(late);
-    };
-  }, [request]);
+    return () => clearTimeout(late);
+  }, []);
 
   if (empty) {
     return (

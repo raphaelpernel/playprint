@@ -74,7 +74,7 @@ export function figuresOf(
       percent: shares[index] ?? 0,
     })),
     others: rest.length
-      ? { games: rest.length, durationMs: restMs, percent: shareOfOthers(restMs, totalMs, shares) }
+      ? { games: rest.length, durationMs: restMs, percent: shareOfOthers(shares) }
       : null,
     unit,
     zones,

@@ -40,18 +40,18 @@ function daysOf(period: Period): [string, string] {
   return [`${period.year}-01-01`, `${period.year}-12-31`];
 }
 
-/** Like `shares` in `stats.rs`: rounded down, then the points left go to those that
- *  lost the most, never to one of two equals, nor to a "< 1 %", which keeps one. */
+/** Like `shares` in `stats.rs`: a game under 1 % gains nothing, the others may gain a
+ *  point from one half on, equals together, while there is room for all of them. */
 export function sharesOf(times: number[]): number[] {
   const total = times.reduce((sum, ms) => sum + ms, 0);
-  const exact = times.map((ms) => (ms * 100) / Math.max(total, 1));
-  const shares = exact.map(Math.floor);
-  const tiny = times.some((ms, index) => ms > 0 && shares[index] === 0) ? 1 : 0;
-  let spare = total ? 100 - tiny - shares.reduce((sum, share) => sum + share, 0) : 0;
-  const lost = (ms: number) => ((ms * 100) / total) % 1;
-  const lacking = [...new Set(times.filter((_, index) => shares[index]))].sort(
-    (a, b) => lost(b) - lost(a) || b - a,
-  );
+  if (total === 0) return times.map(() => 0);
+  const shares = times.map((ms) => Math.floor((ms * 100) / total));
+  const tiny = times.reduce((sum, ms) => sum + (ms * 100 < total ? ms * 100 : 0), 0);
+  let spare = 100 - shares.reduce((sum, share) => sum + share, 0) - Math.ceil(tiny / total);
+  const lost = (ms: number) => (ms * 100) % total;
+  const lacking = [...new Set(times)]
+    .filter((ms) => ms * 100 >= total && lost(ms) * 2 >= total)
+    .sort((a, b) => lost(b) - lost(a) || b - a);
   for (const ms of lacking) {
     const equals = times.flatMap((other, index) => (other === ms ? [index] : []));
     if (equals.length > spare) break;
@@ -61,11 +61,9 @@ export function sharesOf(times: number[]): number[] {
   return shares;
 }
 
-export function shareOfOthers(restMs: number, totalMs: number, shares: number[]): number {
-  const sum = (some: number[]) => some.reduce((all, share) => all + share, 0);
-  const real = Math.floor((restMs * 100) / Math.max(totalMs, 1));
-  return Math.max(sum(shares.slice(3)), Math.min(real, 100 - sum(shares.slice(0, 3))));
-}
+/** What the first three leave, as displayed. */
+export const shareOfOthers = (shares: number[]) =>
+  100 - shares.slice(0, 3).reduce((sum, share) => sum + share, 0);
 
 export function statsOf(history: Played[], period: Period, since: string): Stats {
   const [from, to] = daysOf(period);
@@ -125,7 +123,7 @@ export function statsOf(history: Played[], period: Period, since: string): Stats
     averageMs: Math.floor(totalMs / days),
     top,
     others: rest.length
-      ? { games: rest.length, durationMs: restMs, percent: shareOfOthers(restMs, totalMs, percents) }
+      ? { games: rest.length, durationMs: restMs, percent: shareOfOthers(percents) }
       : null,
     unit,
     bars,

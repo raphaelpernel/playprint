@@ -126,3 +126,83 @@ test("the card is shown without waiting long for its fonts, then again with them
   await vi.advanceTimersByTimeAsync(0);
   expect(drawn).toHaveBeenCalledTimes(2);
 });
+
+/** A canvas that only knows what is written and which covers are on it. */
+function screen() {
+  let on: unknown[] = [];
+  const ctx = new Proxy({} as Record<string, unknown>, {
+    get: (state, name: string) => {
+      if (name in state) return state[name];
+      if (name === "measureText") return () => ({ width: 10, actualBoundingBoxLeft: 0 });
+      if (name === "createConicGradient") return () => ({ addColorStop: () => undefined });
+      if (name === "fillText") return (text: string) => on.push(text);
+      if (name === "drawImage") return ({ address }: FakeImage) => on.push(address);
+      if (name === "fillRect") {
+        return (x: number, y: number, width: number, height: number) => {
+          if (x === 0 && y === 0 && width === 1600 && height === 900) on = [];
+        };
+      }
+      return () => undefined;
+    },
+  });
+  vi.stubGlobal("Path2D", class { moveTo() {} lineTo() {} closePath() {} });
+  HTMLCanvasElement.prototype.getContext = (() => ctx) as never;
+  HTMLCanvasElement.prototype.toBlob = (done: BlobCallback) => done(null);
+  return () => on;
+}
+
+const NAMES = ["Comète Zéro", "Les Îles de Verre", "Nocturne IV"];
+/** The same week, without its first game. */
+function afterHiding(of: CardRequest): CardRequest {
+  const { figures } = of;
+  const games = figures.games.slice(1);
+  return { ...of, figures: { ...figures, games, totalMs: figures.totalMs - (figures.games[0]?.durationMs ?? 0) } };
+}
+
+test.each<[string, () => Promise<unknown[]>]>([
+  ["are there", async () => [{}]],
+  ["never answer", () => new Promise(() => undefined)],
+])("a game just hidden leaves the screen at once when the fonts %s", async (_, load) => {
+  const on = screen();
+  fonts(load);
+  const before: CardRequest = { ...request("week"), covers: () => ["good"] };
+  act(() => root.render(<Card request={before} />));
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(on()).toEqual(expect.arrayContaining(NAMES));
+  expect(on().filter((one) => one === "good")).toHaveLength(3);
+  // Nothing is awaited after this: it is what the next paint shows.
+  act(() => root.render(<Card request={afterHiding(before)} />));
+  expect(on()).not.toContain(NAMES[0]);
+  expect(on()).toEqual(expect.arrayContaining(NAMES.slice(1)));
+  // The covers already there do not blink either.
+  expect(on().filter((one) => one === "good")).toHaveLength(2);
+});
+
+test("a game hidden before anything was drawn is never drawn", async () => {
+  const on = screen();
+  fonts(() => new Promise(() => undefined));
+  const before: CardRequest = { ...request("week"), covers: () => [] };
+  act(() => root.render(<Card request={before} />));
+  await vi.advanceTimersByTimeAsync(900);
+  act(() => root.render(<Card request={afterHiding(before)} />));
+  expect(on()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(on()).not.toContain(NAMES[0]);
+  expect(on()).toContain(NAMES[1]);
+});
+
+test("a file asked right after hiding a game does not have it", async () => {
+  const on = screen();
+  let arrive: (faces: unknown[]) => void = () => undefined;
+  const slow = new Promise<unknown[]>((resolve) => (arrive = resolve));
+  fonts(() => slow);
+  const before: CardRequest = { ...request("week"), covers: () => [] };
+  act(() => root.render(<Card request={before} />));
+  const file = cardFile(afterHiding(before)).catch(() => undefined);
+  act(() => root.render(<Card request={afterHiding(before)} />));
+  arrive([{}]);
+  await vi.advanceTimersByTimeAsync(10);
+  await file;
+  expect(on()).not.toContain(NAMES[0]);
+  expect(on()).toContain(NAMES[1]);
+});
