@@ -4,5 +4,13 @@
   "identifier": "fr.playprint.desktop.test",
   "bundle": {
     "publisher": "Playprint Test"
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "http://127.0.0.1:1431/latest.json"
+      ],
+      "dangerousInsecureTransportProtocol": true
+    }
   }
 }

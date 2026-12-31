@@ -20,6 +20,7 @@ use crate::detection;
 use crate::gate::Closed;
 use crate::startup::Startup;
 use crate::tracking::{self, BUSY, Tracking, open_tracker};
+use crate::update::Problem;
 use crate::window;
 
 const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
@@ -142,6 +143,53 @@ impl<'a> Whole<'a> {
         self.vault.recover(held, staged, now_said, open, |replace| {
             self.gallery.replace(closed, replace)
         })
+    }
+
+    /// Closes the session, copies everything, then lets the setup of another
+    /// Playprint start. Coming back means that it did not: all is as before.
+    fn replace_app(
+        &self,
+        _: &Closed<'_>,
+        version: &str,
+        now: (i64, &str),
+        launch: &mut dyn FnMut() -> Problem,
+    ) -> Problem {
+        let held = self.tracking.follow(Tracker::hold);
+        if let Err(error) = held.and_then(|held| held.map_err(|e| said(VaultError::Session(e)))) {
+            return Problem::Data(error);
+        }
+        let problem = self.copy_and_launch(version, now, launch);
+        // Whatever happened, the tracking goes on.
+        let _ = self.tracking.follow(Tracker::release);
+        problem
+    }
+
+    fn copy_and_launch(
+        &self,
+        version: &str,
+        now: (i64, &str),
+        launch: &mut dyn FnMut() -> Problem,
+    ) -> Problem {
+        let engine = self.gallery.engine();
+        let copy = match self.vault.copy_before_update(engine, now) {
+            Ok(copy) => copy,
+            Err(error) => return Problem::Data(said(error)),
+        };
+        let mark = |version: Option<&str>| {
+            self.tracking
+                .follow(|tracker| tracker.set_update_installing(version))
+                .and_then(|marked| marked.map_err(|error| error.to_string()))
+        };
+        // The copy took a moment: it is looked at again at the very end.
+        let running = self.tracking.follow(Tracker::running_game);
+        let problem = match (running, mark(Some(version))) {
+            (Ok(Some(game)), _) => Problem::Game(game),
+            (Err(error), _) | (_, Err(error)) => Problem::Data(error),
+            _ => launch(),
+        };
+        let _ = mark(None);
+        let _ = std::fs::remove_file(copy);
+        problem
     }
 
     fn erase(
@@ -280,6 +328,24 @@ pub fn erase(app: &AppHandle) -> Result<(), String> {
     follow_new_data(app);
     tracking::refresh(app);
     erased.map_err(said)
+}
+
+/// Ends this Playprint for the setup that `launch` starts, or says why not. Never
+/// in the middle of a backup, a restore or an erasure.
+pub fn replace_app(app: &AppHandle, version: &str, launch: &mut dyn FnMut() -> Problem) -> Problem {
+    let data = app.state::<Data>();
+    let _alone = match data.alone() {
+        Ok(alone) => alone,
+        Err(busy) => return Problem::Data(busy),
+    };
+    let now_said = Local::now().format("%Y-%m-%d %Hh%Mm%S").to_string();
+    let whole = Whole::of(app, &data);
+    let closed = whole.close();
+    let problem = whole.replace_app(&closed, version, (now_utc_ms(), &now_said), launch);
+    drop(closed);
+    covers::wake(app);
+    tracking::refresh(app);
+    problem
 }
 
 /// What the other parts of the app keep in memory comes from the new data.
@@ -1103,5 +1169,82 @@ mod tests {
         order.store(1, Ordering::SeqCst);
         drop(inside);
         assert_eq!(replacement.join().unwrap(), 1);
+    }
+
+    /// Starts the setup of an update, on invented data.
+    fn update(pc: &Pc, launch: &mut dyn FnMut() -> Problem) -> Problem {
+        let whole = pc.whole();
+        let closed = whole.close();
+        whole.replace_app(&closed, "9.1.0", (1_800_000_000_000, SAID), launch)
+    }
+
+    fn copies(pc: &Pc) -> Vec<PathBuf> {
+        let all = pc.files().into_iter();
+        all.filter(|path| path.extension().is_some_and(|own| own == "playprint"))
+            .collect()
+    }
+
+    #[test]
+    fn the_data_is_copied_and_nothing_writes_when_the_setup_starts() {
+        let pc = Pc::new();
+        pc.tracking.change(Tracker::activate).unwrap().unwrap();
+        let pause = |tracker: &mut Tracker| tracker.set_paused(true);
+        pc.tracking.follow(pause).unwrap();
+        let mut launches = 0;
+        let problem = update(&pc, &mut || {
+            launches += 1;
+            let copy = copies(&pc).pop().unwrap();
+            assert!(pc.vault.inspect(&copy).is_ok());
+            assert!(pc.tracking.enter().is_err());
+            // This is what the next Playprint finds if the setup ends this one.
+            let left = pc.folder.path().join("left.db");
+            let live = pc.vault.database();
+            for more in ["", "-wal", "-shm"] {
+                let of = |path: &Path| PathBuf::from(format!("{}{more}", path.display()));
+                let _ = std::fs::copy(of(&live), of(&left));
+            }
+            let mut next = open_tracker(&left).unwrap();
+            let installing = next.take_update_installing().unwrap();
+            assert_eq!(installing.as_deref(), Some("9.1.0"));
+            assert!(next.is_paused() && next.is_active());
+            Problem::Refused
+        });
+        assert_eq!((problem, launches), (Problem::Refused, 1));
+        // It did not start: everything is as before.
+        assert!(copies(&pc).is_empty());
+        assert!(pc.tracking.enter().is_ok());
+        let left = pc.tracking.follow(|tracker| {
+            let installing = tracker.take_update_installing().unwrap();
+            (installing, tracker.is_paused(), tracker.is_active())
+        });
+        assert_eq!(left.unwrap(), (None, true, true));
+        assert_eq!(pc.names(), ["Lune Rousse"]);
+        assert!(pc.has_picture());
+    }
+
+    #[test]
+    fn without_a_copy_the_setup_does_not_start() {
+        let pc = Pc::new();
+        // A file where the folder of the copies should be.
+        std::fs::write(pc.folder.path().join("data").join("copies"), "").unwrap();
+        let problem = update(&pc, &mut || unreachable!());
+        assert!(matches!(problem, Problem::Data(_)), "{problem:?}");
+        assert!(pc.tracking.enter().is_ok());
+    }
+
+    #[test]
+    fn data_that_cannot_be_read_refuses_the_setup() {
+        let pc = Pc::new();
+        *pc.tracking.held().lock().unwrap() = Err("illisible".into());
+        let problem = update(&pc, &mut || unreachable!());
+        assert_eq!(problem, Problem::Data("illisible".into()));
+    }
+
+    #[test]
+    fn an_update_waits_for_no_other_action_on_the_data() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = Data::new(Vault::new(folder.path().to_path_buf()));
+        let _restoring = data.alone().unwrap();
+        assert_eq!(data.alone().err(), Some(BUSY.into()));
     }
 }

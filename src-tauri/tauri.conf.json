@@ -53,5 +53,17 @@
         ]
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ4RjM5MzJDMkU2OEExOUYKUldTZm9XZ3VMSlB6U0Y1S0V2Tmc0Uk5pNVI1dElvZmttbXlRaVNlRE03MWZnZnFYZXMwUkVrUmMK",
+      "endpoints": [
+        "https://github.com/raphaelpernel/playprint/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -4,12 +4,13 @@ use playprint_core::tracker::Status;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Wry, include_image};
+use tauri::{AppHandle, Manager, Runtime, Wry, include_image};
 
 use crate::covers;
 use crate::tracking::{self, State, Tracking};
 use crate::window;
 
+const ICON: &str = "playprint";
 const OPEN: &str = "open";
 const PAUSE: &str = "pause";
 const QUIT: &str = "quit";
@@ -55,7 +56,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<Tray> {
         .flatten()
         .map_or(1.0, |monitor| monitor.scale_factor());
     let size = size_for(scale);
-    let builder = TrayIconBuilder::new()
+    let builder = TrayIconBuilder::with_id(ICON)
         .icon(image(Look::Tracking, size))
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -92,6 +93,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<Tray> {
         pause,
         shown: None,
     })
+}
+
+/// Out of sight while a setup takes the place of Playprint.
+pub fn set_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
+    if let Some(icon) = app.tray_by_id(ICON) {
+        let _ = icon.set_visible(visible);
+    }
 }
 
 impl Tray {
