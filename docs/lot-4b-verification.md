@@ -52,6 +52,7 @@ Reviens à la 9.0.0. Pour chaque ligne, arrête le serveur avec Ctrl+C, relance-
 | `npm run update:serve -- none` | « GitHub ne donne pas la nouvelle version pour l'instant. » |
 | `npm run update:serve -- broken` | « La réponse de GitHub n'est pas lisible. » |
 | `npm run update:serve -- cut` | « Le téléchargement s'est interrompu. » |
+| `npm run update:serve -- early` | « L'installation s'est arrêtée avant de commencer. » Playprint Test ne se ferme pas. |
 | `npm run update:serve -- forged` | « Le fichier reçu n'est pas une version authentique de Playprint. » Rien ne s'installe. |
 
 À chaque fois, Playprint Test continue de fonctionner et de compter.
@@ -65,6 +66,8 @@ Reviens à la 9.0.0. Pour chaque ligne, arrête le serveur avec Ctrl+C, relance-
 ## Bon à savoir
 
 - Avant chaque installation, Playprint garde une copie de tes données dans son dossier `copies`. Une fois la nouvelle version ouverte, il ne garde que les deux dernières.
+- Playprint ne se ferme que lorsque l'installateur a répondu. S'il meurt avant, ou ne répond pas en une minute, Playprint reste ouvert, le dit et continue de compter.
+- « Tout effacer » ou restaurer une sauvegarde oublie la mise à jour proposée et le fichier déjà téléchargé.
 - Si l'installateur s'arrête au milieu, il doit remettre l'ancien programme et rouvrir Playprint, qui dit alors que rien n'a été installé. S'il n'y arrive pas, il n'ouvre rien et te demande d'installer Playprint à nouveau. Ces cas ont été simulés, pas vus en vrai.
 - **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le, en choisissant « Ne pas désinstaller ». Tes heures ne sont pas dans ce fichier : elles sont intactes.
 - « Explorer sans activer » : Playprint ne demande rien à GitHub de lui-même tant que tu n'as pas activé le suivi ou cliqué sur « Vérifier maintenant ».

@@ -53,7 +53,8 @@ What it cannot check: install the setup over the previous version on a PC, by ha
 
 ## When a setup is interrupted
 
-- **The setup fails or is closed:** the old program takes its place again and Playprint opens. If it cannot be put back, nothing is run, a message says to install Playprint again, and the old program stays beside, as `playprint.exe.old`.
+- **The setup dies before it does anything, or never answers:** Playprint has not closed. It ends the setup after a minute at most, says so and goes on.
+- **The setup fails or is closed later:** the old program takes its place again and Playprint opens. If it cannot be put back, nothing is run, a message says to install Playprint again, and the old program stays beside, as `playprint.exe.old`.
 - **The power goes out during the second when the program is written:** nothing runs afterwards to repair it, and Playprint may no longer open. The player downloads the setup from the releases page and runs it again, choosing "Ne pas désinstaller". Their hours are elsewhere and untouched, and Playprint also copied them just before. Say it like that to whoever asks.
 
 A replacement that a power cut cannot break needs the new program to be written beside the old one, then to take its name in one step. Tauri's setup template does not work like that: see "Left for the installer" in the plan of lot 4B.
@@ -69,3 +70,5 @@ Playprint 0.3.0 and earlier cannot update themselves. They install the first ver
 ## Try an update without publishing
 
 `docs/lot-4b-verification.md`, in French: two setups of the test identity, a key made for the occasion and a server on the PC.
+
+The same by itself, in the real window, in about two minutes: `npm run update:build` on a clean commit, `npm run pass:tools`, then `npm run pass -- -Block inapp`. It takes the foreground: see the rules of the pass in `AGENTS.md`.

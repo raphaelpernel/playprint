@@ -687,6 +687,22 @@ export const STATES: Record<string, State> = {
     phase: { kind: "ready" },
     failure: "Windows n'a pas lancé l'installation. Réessaie dans un instant.",
   }),
+  updateStopped: updateState("installation arrêtée", {
+    ...available,
+    phase: { kind: "ready" },
+    failure:
+      "L'installation s'est arrêtée avant de commencer. Rien n'a changé, réessaie dans un instant.",
+  }),
+  updateElsewhere: updateState("dossier d’un autre programme", {
+    ...available,
+    phase: { kind: "ready" },
+    failure:
+      "Le dossier de Playprint contient aussi un autre programme. La mise à jour n'a rien changé.",
+  }),
+  updateUnsure: failed(
+    "programmes illisibles",
+    "Windows ne dit pas si un jeu est ouvert, la mise à jour attend. Ferme tes jeux, puis réessaie.",
+  ),
   updateDone: updateState("faite", {
     phase: { kind: "idle" },
     outcome: { kind: "updated", version: "9.1.0" },
