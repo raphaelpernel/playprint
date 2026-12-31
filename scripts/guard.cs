@@ -38,12 +38,18 @@ public static class Guard {
 
   public static string Reason { get { return reason; } }
 
-  public static void Start(IDesk one, int seconds) {
+  // `since` is the last input read before the first look at the PC: someone who
+  // came back during those looks stops everything here, before any interaction.
+  public static void Start(IDesk one, int seconds, uint since) {
     lock (gate) {
       desk = one; reason = null; left = 0;
-      ours = one.LastInput();
+      ours = since;
       limit = one.Now() + (uint)seconds * 1000;
+      Look();
+      if (reason != null) desk = null;
     }
+    if (reason != null) Leave(one);
+    Check();
     watch = new Thread(Watch);
     watch.IsBackground = true;
     watch.Priority = ThreadPriority.AboveNormal;
@@ -75,6 +81,14 @@ public static class Guard {
       if (desk.LastInput() != ours) reason = Someone;
       else if ((int)(desk.Now() - limit) > 0) reason = "it takes longer than allowed.";
     } catch (InvalidOperationException error) { reason = error.Message; }
+  }
+
+  // The same stop, asked by the pass itself: it met something that is not its own.
+  public static void Halt(string why) {
+    IDesk one;
+    lock (gate) { one = desk; if (reason == null) reason = why; }
+    if (one != null) Leave(one);
+    Check();
   }
 
   static void Leave(IDesk one) {
@@ -180,6 +194,11 @@ public static class Own {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool QueryInformationJobObject(IntPtr job, int kind, IntPtr value, int size, IntPtr used);
   [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+  [DllImport("kernel32.dll")] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool inside);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, System.Text.StringBuilder path, ref uint size);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
@@ -222,6 +241,56 @@ public static class Own {
     return found.ToArray();
   }
 
+  public static bool Active { get { return job != IntPtr.Zero; } }
+
+  enum Whose { Nobody, Ours, Other }
+  // Asked of the process itself and not of its number alone, which Windows gives
+  // again to another one. What it refuses to say belongs to somebody else.
+  static Whose Is(int pid, out string path) {
+    path = null;
+    IntPtr one = OpenProcess(0x1000, false, pid); // Its name and state, nothing more.
+    if (one == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? Whose.Nobody : Whose.Other;
+    try {
+      uint code; bool inside;
+      if (GetExitCodeProcess(one, out code) && code != 259) return Whose.Nobody;
+      var name = new System.Text.StringBuilder(32768); uint size = 32768;
+      if (QueryFullProcessImageName(one, 0, name, ref size)) path = name.ToString();
+      return job != IntPtr.Zero && IsProcessInJob(one, job, out inside) && inside ? Whose.Ours : Whose.Other;
+    } finally { CloseHandle(one); }
+  }
+
+  // The programs of this name, which must all be of this pass and at one of these
+  // places; one that ends with a separator is a folder. Anything else stops the
+  // pass, and is left alone.
+  public static int[] Named(string name, string[] places) {
+    List<int> found = new List<int>();
+    foreach (Process one in Process.GetProcessesByName(name)) {
+      using (one) {
+        string path;
+        Whose whose = Is(one.Id, out path);
+        if (whose == Whose.Nobody) continue;
+        bool right = false;
+        foreach (string place in places)
+          right |= path != null && (place.EndsWith("\\") ? path.StartsWith(place, StringComparison.OrdinalIgnoreCase) : path.Equals(place, StringComparison.OrdinalIgnoreCase));
+        if (whose != Whose.Ours || !right)
+          Guard.Halt("a program named " + name + " was not started by this pass, or not from its place. It was left alone.");
+        found.Add(one.Id);
+      }
+    }
+    return found.ToArray();
+  }
+
+  // Before a window is brought to the front or captured. False when it is gone.
+  // Without a pass, the older validations are not concerned.
+  public static bool Holds(IntPtr window) {
+    if (job == IntPtr.Zero) return true;
+    uint pid; string path;
+    if (GetWindowThreadProcessId(window, out pid) == 0) return false;
+    Whose whose = Is((int)pid, out path);
+    if (whose == Whose.Other) Guard.Halt("a window does not belong to a program of this pass. It was left alone.");
+    return whose == Whose.Ours;
+  }
+
   public static bool IsSetup(string name) {
     name = name.ToLowerInvariant();
     return name.EndsWith("-setup") || name == "uninstall" || name.StartsWith("un_") || name.StartsWith("au_");
@@ -250,7 +319,8 @@ public static class Own {
         return true;
       }, IntPtr.Zero);
       foreach (int pid in close) {
-        try { using (Process one = Process.GetProcessById(pid)) one.Kill(); }
+        // The number was read a moment ago: it may be another program's by now.
+        try { string path; using (Process one = Process.GetProcessById(pid)) { IntPtr held = one.Handle; if (Is(pid, out path) == Whose.Ours) one.Kill(); } }
         catch (ArgumentException) { } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
       }
     }

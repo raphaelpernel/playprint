@@ -57,8 +57,12 @@ public static class Win {
   }
   public static uint Owner(IntPtr w) { uint pid; GetWindowThreadProcessId(w, out pid); return pid; }
 
+  // The one behind the icons, for the tests: a window that is never ours.
+  [DllImport("user32.dll", EntryPoint = "GetShellWindow")] public static extern IntPtr Desktop();
+
   // Windows lets a process take the foreground right after a key press.
   public static bool Focus(IntPtr w) {
+    if (!Own.Holds(w)) return false;
     Guard.Do(() => { Hand.Down(0x12); Hand.Up(0x12); });
     SetForegroundWindow(w); Guard.Rest(150);
     return GetForegroundWindow() == w;
@@ -132,6 +136,8 @@ public static class Win {
 
   // Only this window's own pixels, never the rest of the screen.
   static Bitmap Picture(IntPtr w) {
+    // Gone meanwhile: an empty picture.
+    if (!Own.Holds(w)) return new Bitmap(1, 1);
     Rect r; GetWindowRect(w, out r);
     var image = new Bitmap(Math.Max(1, r.R - r.L), Math.Max(1, r.B - r.T));
     using (var g = Graphics.FromImage(image)) {

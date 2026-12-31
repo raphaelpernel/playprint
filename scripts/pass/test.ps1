@@ -16,7 +16,7 @@ $registry = "HKCU:\Software\playprint-pass-$PID"
 try {
   # A person, while the script waits for something long.
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60)
+  [Guard]::Start($desk, 60, $desk.LastInput())
   $desk.PersonIn(300)
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $stopped = Test-Stopped { [Guard]::Rest(20000) }
@@ -31,14 +31,14 @@ try {
 
   # The script waits outside of the guard: the watch does not need it.
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60)
+  [Guard]::Start($desk, 60, $desk.LastInput())
   $desk.PersonIn(100)
   Start-Sleep -Milliseconds 1500
   Check 'It also stops when the script is busy elsewhere' ($desk.Left -eq 1 -and $desk.LeftAfter -lt 1000) "$($desk.LeftAfter) ms"
   [Guard]::Stop()
 
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60)
+  [Guard]::Start($desk, 60, $desk.LastInput())
   for ($i = 0; $i -lt 40; $i++) { [Guard]::Do({ $desk.Input() }); [Guard]::Rest(15) }
   Check 'Its own clicks do not stop it' (-not [Guard]::Reason -and $desk.Sent -eq 40)
   $desk.DelayMs = 120
@@ -52,13 +52,27 @@ try {
   [Guard]::Stop()
 
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 1)
+  [Guard]::Start($desk, 1, $desk.LastInput())
   Check 'It stops when it takes too long' ((Test-Stopped { [Guard]::Rest(5000) }) -and [Guard]::Reason -match 'longer')
   [Guard]::Stop()
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60)
+  [Guard]::Start($desk, 60, $desk.LastInput())
   $desk.Silent = $true
   Check 'It stops when Windows no longer answers' (Test-Stopped { [Guard]::Rest(5000) })
+  [Guard]::Stop()
+
+  # Someone who comes back while the PC is being looked at, before the watch.
+  $desk = New-Object FakeDesk
+  $first = $desk.LastInput()
+  $desk.Person()
+  Check 'Someone who came back during the first checks is seen' ((Test-Stopped { [Guard]::Start($desk, 60, $first) }) -and $desk.Left -eq 1)
+  Check 'Nothing is clicked then' ((Test-Stopped { [Guard]::Do({ $desk.Input() }) }) -and $desk.Sent -eq 0)
+  [Guard]::Stop()
+  Check 'The watch cannot start without that first input' ([Guard].GetMethods().Where({ $_.Name -eq 'Start' }).Count -eq 1)
+  # Something that is not ours: the same stop as for a person.
+  $desk = New-Object FakeDesk
+  [Guard]::Start($desk, 60, $desk.LastInput())
+  Check 'A stop asked by the pass itself is one for good' ((Test-Stopped { [Guard]::Halt('a stranger.') }) -and [Guard]::Reason -ceq 'a stranger.' -and $desk.Left -eq 1 -and (Test-Stopped { [Guard]::Check() }))
   [Guard]::Stop()
 
   # Whatever is pressed when someone comes is released. No real input: an
@@ -77,7 +91,7 @@ try {
     $hand = New-Object FakeHand $desk
     $hand.At = $gestures[$name][1]; $hand.After = $gestures[$name][2]
     [Hand]::One = $hand
-    [Guard]::Start($desk, 60)
+    [Guard]::Start($desk, 60, $desk.LastInput())
     $stopped = Test-Stopped $gestures[$name][0]
     $limit = [Diagnostics.Stopwatch]::StartNew(); while ($desk.Left -eq 0 -and $limit.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 5 }
     [Guard]::Stop()
@@ -88,26 +102,57 @@ try {
   $desk = New-Object FakeDesk
   $hand = New-Object FakeHand $desk
   [Hand]::One = $hand
-  [Guard]::Start($desk, 60)
+  [Guard]::Start($desk, 60, $desk.LastInput())
   [Win]::Click(10, 10, $true); [Win]::Click(10, 10, $false)
   $sent = $desk.Sent
   [Hand]::Release()
   Check 'Two clicks: nothing stays held, nothing more is sent' ($hand.Held -eq 0 -and $hand.Presses -eq 2 -and $desk.Sent -eq $sent)
   [Guard]::Stop()
 
-  # Real processes, without a window.
-  [Own]::Begin()
+  # Real processes, without a window. One is there before the pass begins.
   $ping = "$env:SystemRoot\System32\PING.EXE"
+  $strange = "playprint-essai-$PID"
+  Copy-Item $ping "$work\$strange.exe"
+  New-Item -ItemType Directory "$work\ailleurs", "$work\ici" | Out-Null
+  foreach ($one in 'ailleurs', 'ici') { Copy-Item $ping "$work\$one\$strange.exe" }
+  # Started by Windows' own service, it never belongs to our job.
+  $quiet = ([wmiclass]'Win32_ProcessStartup').CreateInstance()
+  $quiet.ShowWindow = 0; $quiet.CreateFlags = 8 # No console at all.
+  $outsider = [int]([wmiclass]'Win32_Process').Create("`"$work\$strange.exe`" -n 60 127.0.0.1", "$work", $quiet).ProcessId
+  [Own]::Begin()
   Copy-Item $ping "$work\essai-setup.exe"
   Copy-Item $ping "$work\essai.exe"
   $start = { param($file) $one = Start-Process $file '-n 60 127.0.0.1' -NoNewWindow -PassThru -RedirectStandardOutput "$work\$([guid]::NewGuid()).txt"; $null = $one.Handle; $one }
+  # Which programs of a name are ours.
+  $named = { param($paths) $desk = New-Object FakeDesk; $script:desk = $desk; [Guard]::Start($desk, 60, $desk.LastInput()); try { [Own]::Named($strange, $paths) } finally { [Guard]::Stop() } }
+  Check 'A program that the pass did not start stops it, even at the right place' ((Test-Stopped { & $named @("$work\$strange.exe") }) -and [Guard]::Reason -match $strange -and $desk.Left -eq 1)
+  [void][Own]::Close()
+  $alive = Get-Process -Id $outsider -ErrorAction SilentlyContinue
+  Check 'That program is not touched' ([bool]$alive)
+  if ($alive) { $alive | Stop-Process -Force; [void]$alive.WaitForExit(3000) }
+  $mine = & $start "$work\ici\$strange.exe"
+  Check 'One of ours is recognised by its number and its path' ("$(& $named @("$work\ici\$strange.exe"))" -eq $mine.Id -and "$(& $named @("$work\ICI\"))" -eq $mine.Id)
+  Check 'One of ours at another place stops the pass' ((Test-Stopped { & $named @("$work\ailleurs\$strange.exe") }) -and [Guard]::Reason -match $strange)
+  Check 'A place is a whole one, not the beginning of its name' (Test-Stopped { & $named @("$work\ic") })
+  $mine | Stop-Process -Force; [void]$mine.WaitForExit(3000)
+  Check 'One that has just ended is nobody' (-not (& $named @("$work\ici\")))
+  # The window of someone else is neither captured nor brought to the front. The
+  # desktop of Windows stands for it: it is only asked whose it is.
+  $desk = New-Object FakeDesk; $hand = New-Object FakeHand $desk; [Hand]::One = $hand
+  $other = [Win]::Desktop()
+  $bad = foreach ($what in { [Win]::Focus($other) }, { [Win]::Shot($other, "$work\autre.png") }) {
+    [Guard]::Start($desk, 60, $desk.LastInput())
+    if (-not (Test-Stopped $what)) { "$what" }
+    [Guard]::Stop()
+  }
+  Check 'The window of another program is refused' (-not $bad -and $hand.Presses -eq 0 -and -not (Test-Path "$work\autre.png")) ($bad -join ', ')
   $program = & $start "$work\essai.exe"
   $setup = & $start "$work\essai-setup.exe"
   $stranger = [Own]::Pids().Count
   [Own]::Installing = $true
   $desk = New-Object FakeDesk
   $desk.Closes = $true
-  [Guard]::Start($desk, 60)
+  [Guard]::Start($desk, 60, $desk.LastInput())
   $desk.PersonIn(0)
   $gone = $program.WaitForExit(2000)
   Start-Sleep -Milliseconds 200
@@ -316,7 +361,7 @@ try {
 
   # The app closes and opens again, as it would be seen.
   $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60)
+  [Guard]::Start($desk, 60, $desk.LastInput())
   function Watch-Invented($moments) { $script:moment = 0; Watch-Replacement 1 { $moments[[Math]::Min($script:moment++, $moments.Count - 1)] } 1 }
   $look = { param($apps, [bool]$setup) @{ Apps = @($apps); Setup = $setup } }
   $seen = Watch-Invented @((& $look 1), (& $look 1 $true), (& $look @() $true), (& $look 2 $true))
