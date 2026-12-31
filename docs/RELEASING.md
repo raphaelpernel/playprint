@@ -75,4 +75,4 @@ The same by itself, in the real window, in about two minutes: `npm run update:bu
 
 - It asks nothing of the Internet: the test setups never install WebView, and the server is on this PC.
 - `.validation/update-try` holds the setups, `essai.json` (their commit and the SHA-256 of each file) and the scripts Tauri generated for them, `9.0.0.nsi` and `9.1.0.nsi`. The pass refuses them if a byte or the commit is another one.
-- To stop it, move the mouse. If it was killed, `npm run pass -- -Clean` removes what it left.
+- To stop it, move the mouse. `npm run pass -- -Clean` removes what a pass left, killed or not, its captures included.
