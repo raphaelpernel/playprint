@@ -258,7 +258,12 @@ const found60 = (() => {
     lastPlayedUtcMs: null,
     state: index % 13 === 7 ? "confirm" : "ready",
   }));
-  return { overview: { ...overview, totalMs: 0, games }, drawn };
+  const sources = overview.sources.map((source) => ({
+    ...source,
+    state: "ready" as const,
+    found: games.filter((game) => game.source === source.source).length,
+  }));
+  return { overview: { ...overview, totalMs: 0, games, sources }, drawn };
 })();
 
 const noStore: Overview = {

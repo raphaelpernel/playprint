@@ -5,7 +5,6 @@ import { activate } from "./api";
  *  button then leaves the page: the focus goes to the pause control, which
  *  takes its place. */
 export function ActivateButton(props: {
-  className?: string;
   /** Where the failure is written, when it is not beside the button. */
   onError?: (error: string) => void;
 }) {
@@ -35,8 +34,7 @@ export function ActivateButton(props: {
     <>
       <button
         type="button"
-        className={props.className ?? "button primary"}
-        data-activate
+        className="button primary"
         onClick={press}
       >
         Activer le suivi

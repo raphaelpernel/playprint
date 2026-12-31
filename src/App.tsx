@@ -127,9 +127,7 @@ export function App() {
             overview={error ? undefined : overview}
             pausedElsewhere={
               visit.screen === "settings" ||
-              (game !== undefined &&
-                (status.kind === "inactive" ||
-                  openSession(overview)?.gameId === game.id))
+              (game !== undefined && openSession(overview)?.gameId === game.id)
             }
             onDetails={openGames}
           />

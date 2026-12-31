@@ -117,6 +117,12 @@ function Start-App {
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null
   $script:window = Wait-For { [Win]::Find($process.Id, $windowClass, $true) }
   if (-not $script:window) { throw 'No Playprint window' }
+  # A new installation: agree to the tracking, change nothing about Windows' own
+  # start. The rest of the first launch is seen in the preview page.
+  [void](Wait-For { Invoke-Page "document.querySelector('#nav-games, #first-next') !== null" })
+  if (Invoke-Page "document.querySelector('#first-next') !== null") {
+    [void](Invoke-Page "window.__TAURI_INTERNALS__.invoke('finish_first_launch', { activate: true, openWithWindows: null, choice: null })")
+  }
   # The games screen, where everything the scripts click starts.
   [void](Wait-For { Invoke-Page "document.querySelector('#nav-games') !== null" })
   [void](Invoke-Page "document.querySelector('#nav-games').click()")

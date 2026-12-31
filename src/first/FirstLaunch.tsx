@@ -177,7 +177,7 @@ function Welcome({ title }: { title: ReactNode }) {
           d’ailleurs ou d’un simple raccourci.
         </p>
         <p className="first-promise">
-          Rien n’est regardé avant « Activer le suivi », à la dernière étape. Les heures
+          Rien n’est regardé avant «&nbsp;Activer le suivi&nbsp;», à la dernière étape. Les heures
           déjà jouées ne peuvent pas être retrouvées.
         </p>
       </div>
@@ -224,12 +224,12 @@ function Background(props: {
           Playprint reste ouvert et continue de compter. Son icône est près de l’horloge :
           un clic rouvre la fenêtre.
         </Fact>
-        <Fact icon="power" title="« Quitter » arrête la mesure">
-          Clic droit sur cette icône, puis « Quitter ». Rien n’est compté tant que tu ne
+        <Fact icon="power" title="«&nbsp;Quitter&nbsp;» arrête la mesure">
+          Clic droit sur cette icône, puis «&nbsp;Quitter&nbsp;». Rien n’est compté tant que tu ne
           rouvres pas Playprint.
         </Fact>
         <Fact icon="pauseFilled" title="Une pause quand tu veux">
-          Depuis la fenêtre ou l’icône. Elle dure jusqu’à « Reprendre », même après un
+          Depuis la fenêtre ou l’icône. Elle dure jusqu’à «&nbsp;Reprendre&nbsp;», même après un
           redémarrage.
         </Fact>
       </ul>

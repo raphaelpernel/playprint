@@ -2508,7 +2508,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "playprint"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "chrono",
@@ -2526,7 +2526,7 @@ dependencies = [
 
 [[package]]
 name = "playprint-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2542,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "playprint-test-window"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "windows 0.101.0",
 ]

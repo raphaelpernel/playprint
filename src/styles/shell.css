@@ -223,25 +223,6 @@
   outline-color: var(--art-text);
 }
 
-/* The way to agree takes the place of the pause. */
-.tracking > .button {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  left: 14px;
-  padding: 0;
-}
-
-.tracking:has(> .button) .tracking-text {
-  right: 14px;
-  bottom: 68px;
-}
-
-/* Over the badge and the title only: the button stays within reach. */
-.tracking:has(> .button) .failure {
-  bottom: 62px;
-}
-
 .tracking .failure {
   position: absolute;
   inset: 0;

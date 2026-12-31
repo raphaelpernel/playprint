@@ -45,8 +45,9 @@ export function FoundGames(props: {
       <div className="found-words">
         {props.title}
         <p className="lead">
-          Décoche ceux que tu veux laisser de côté. Un jeu gardé ne compte rien tant que tu
-          n’y joues pas.
+          {games.length > 0
+            ? "Décoche ceux que tu veux laisser de côté. Un jeu gardé ne compte rien tant que tu n’y joues pas."
+            : "Playprint cherche les jeux que Steam, Epic Games et Battle.net ont installés sur ce PC."}
         </p>
         <ul className="found-stores">
           {!searching &&

@@ -132,6 +132,11 @@
   background: var(--canvas);
 }
 
+.field input::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
 .field input[aria-invalid="true"] {
   border-color: var(--error);
 }

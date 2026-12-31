@@ -50,6 +50,7 @@
 .first[data-step="welcome"] h1 {
   font-size: 54px;
   line-height: 1.04;
+  text-wrap: wrap;
 }
 
 .lead {
@@ -64,6 +65,7 @@
 }
 
 .first-choice {
+  max-width: 480px;
   margin-top: 16px;
 }
 
@@ -236,6 +238,7 @@
 
 .steps li {
   display: flex;
+  flex: none;
   gap: 8px;
   align-items: center;
   white-space: nowrap;
@@ -243,6 +246,7 @@
 
 .steps span {
   display: grid;
+  flex: none;
   place-items: center;
   width: 26px;
   height: 26px;

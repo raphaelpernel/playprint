@@ -139,7 +139,7 @@ function Content(props: {
             </div>
           }
         >
-          <p className="setting-about">« Système » suit le mode de Windows.</p>
+          <p className="setting-about">«&nbsp;Système&nbsp;» suit le mode de Windows.</p>
         </Setting>
       </Part>
 

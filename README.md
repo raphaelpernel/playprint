@@ -3,7 +3,11 @@ A lightweight Windows app that automatically tracks your playtime across all lau
 
 ## Current state
 
-Lot 3, part C: finds the games, tracks them every day, and shows an overview, the games and the page of each one, in French, in a light and a dark theme that follow Windows. It can:
+Lot 3, part D: finds the games, tracks them every day, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
+
+- explain on a new installation what it looks at and keeps, in three short steps, and measure nothing before "Activer le suivi"; the app can be explored without it;
+- open with Windows if you ask for it, hidden near the clock;
+- keep every choice in one screen: nickname, tracking, start with Windows, theme, covers, ignored games;
 
 - show the play time of the last 7 days, of the month or of a year: total, sessions, games, chart by day or month, three most played games;
 - show what it is doing, and pause or resume, from every screen;
@@ -24,9 +28,9 @@ Your play time never leaves the PC. There is no account, telemetry or log file, 
 
 ### Covers, and the only network requests
 
-The covers come from the images already on the PC: yours, then Steam's and Battle.net's. When one is missing, Playprint asks Steam for it. **This download is on by default**; the switch to turn it off comes with the settings screen, in the next part.
+The covers come from the images already on the PC: yours, then Steam's and Battle.net's. When one is missing, Playprint asks Steam for it. **This download is on by default.** The switch to turn it off is in the first launch, before any request, and in Réglages. Turning it off also drops the requests that were waiting. Réglages can delete the pictures Playprint kept, yours included.
 
-A request leaves only for a game you confirmed: you added it, you chose its file, or you played it. A game that was only found on the PC never causes one: it shows a local image or its initials. The request goes to Steam's public addresses, over HTTPS, with the game's Steam number or its title and nothing else: no account, identifier, play time or file name. Ignored games ask for nothing. Without a connection, the app works the same, with initials where a cover is missing.
+A request leaves only for a game you confirmed: you kept it in the first launch, you added it, you chose its file, or you played it. A game that was only found on the PC never causes one: it shows a local image or its initials. The request goes to Steam's public addresses, over HTTPS, with the game's Steam number or its title and nothing else: no account, identifier, play time or file name. Ignored games ask for nothing. Without a connection, the app works the same, with initials where a cover is missing.
 
 ## Build it (Windows 11 x64)
 
@@ -46,7 +50,7 @@ npm ci              # dependencies
 npm run app:dev     # run in development, with its own data
 npm run screens     # every screen and state in a browser, with invented data
 npm run check       # typecheck, page build, lint and all tests
-npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.2.0_x64-setup.exe
+npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.3.0_x64-setup.exe
 ```
 
 The setup is not signed, so Windows SmartScreen may warn before running it.
@@ -61,8 +65,11 @@ To update, quit Playprint and run the new setup. In its assistant, choose "Ne pa
 
 When a new version changes the structure of the database, it first copies it next to the original as `playprint.v<old version>.bak`. An older Playprint refuses to open a database updated by a newer one.
 
+"Ouvrir Playprint au démarrage de Windows" adds one line to the startup list of your Windows account, without administrator rights. An update keeps it, the uninstaller removes it. If you turn Playprint off in Windows' own settings, it stays off.
+
 ## More
 
+- [Lot 3, part D: check the first launch, the settings and the start with Windows, in French](docs/lot-3d-verification.md)
 - [Lot 3, part C: check the games, their pages and the covers, in French](docs/lot-3c-verification.md)
 - [Lot 3, part A: check the window step by step, in French](docs/lot-3a-verification.md)
 - [Lot 2: how a game is recognised, what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)

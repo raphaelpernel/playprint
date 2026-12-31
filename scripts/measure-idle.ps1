@@ -28,6 +28,12 @@ function Get-Family([int]$root) {
 }
 function Get-Cpu($family) { ($family | ForEach-Object { $_.TotalProcessorTime.TotalSeconds } | Measure-Object -Sum).Sum }
 
+# A new installation measures nothing before the player agrees. This invented
+# database of an earlier version makes the test build track from its start.
+if (Test-Path $data) { throw "Already there, left as it is: $data" }
+[void](New-Item -ItemType Directory $data)
+Copy-Item "$PSScriptRoot\..\crates\playprint-core\tests\data\lot-3c.db" "$data\playprint.db"
+
 $process = Start-Process $app -PassThru
 try {
   Start-Sleep 5
