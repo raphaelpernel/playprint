@@ -2,12 +2,13 @@ import { useDeferredValue, useEffect, useRef, useState } from "react";
 import { setIgnored, type Game, type Overview } from "../api";
 import { ActivateButton } from "../ActivateButton";
 import { count, hourText } from "../format";
-import { question, type Origin } from "../gameText";
+import { question, sourceLine, type Origin } from "../gameText";
 import { Icon } from "../icons";
 import { statusDetail } from "../status";
 import { openSession } from "../timer";
 import { Notice } from "../ui/Notice";
 import { Select } from "../ui/Select";
+import type { Refresh } from "../ui/useRefresh";
 import { AddGame } from "./AddGame";
 import { ChooseFile } from "./ChooseFile";
 import { GameCard } from "./GameCard";
@@ -38,6 +39,7 @@ export function Games(props: {
   adding: boolean;
   onAdding: (adding: boolean) => void;
   onOpen: (game: number) => void;
+  refresh: Refresh;
 }) {
   const { overview, error } = props;
   const [stores, setStores] = useState(false);
@@ -98,7 +100,14 @@ export function Games(props: {
         <Content {...props} overview={overview} done={done} onDone={setDone} />
       )}
       {stores && overview && (
-        <Stores overview={overview} onClose={() => setStores(false)} />
+        <Stores
+          overview={overview}
+          onClose={() => setStores(false)}
+          onRefresh={() => {
+            setDone("");
+            props.refresh.start();
+          }}
+        />
       )}
       {props.adding && readable && (
         <AddGame
@@ -118,10 +127,11 @@ function Content(props: {
   onView: (view: View) => void;
   onAdding: (adding: boolean) => void;
   onOpen: (game: number) => void;
+  refresh: Refresh;
   done: string;
   onDone: (message: string) => void;
 }) {
-  const { overview, view, onView, onOpen, onDone } = props;
+  const { overview, view, onView, onOpen, onDone, refresh } = props;
   const { status, games, today } = overview;
   const [asking, setAsking] = useState<number>();
   const [failure, setFailure] = useState("");
@@ -167,6 +177,13 @@ function Content(props: {
 
   const asked = games.find(({ id }) => id === asking);
 
+  // What the window "Jeux installés" showed, now that it closes on "Actualiser".
+  const searching = refresh.asked && overview.detecting;
+  const troubled =
+    refresh.asked && !overview.detecting
+      ? overview.sources.filter(({ state }) => needsAttention(state))
+      : [];
+
   return (
     <>
       {status.kind === "inactive" && (
@@ -195,10 +212,24 @@ function Content(props: {
           </Notice>
         )
       )}
-      <p className={props.done ? "announce" : "sr-only"} role="status">
-        {props.done && <Icon name="check" />}
-        {props.done}
+      <p className={props.done || searching ? "announce" : "sr-only"} role="status">
+        {searching ? (
+          "Recherche des jeux installés…"
+        ) : (
+          <>
+            {props.done && <Icon name="check" />}
+            {props.done}
+          </>
+        )}
       </p>
+      {refresh.error && <Notice tone="error">{refresh.error}</Notice>}
+      {troubled.length > 0 && (
+        <Notice tone="check">
+          {troubled.map((source) => (
+            <p key={source.source}>{sourceLine(source)}</p>
+          ))}
+        </Notice>
+      )}
       {failure && <Notice tone="error">{failure}</Notice>}
 
       {games.length === 0 ? (

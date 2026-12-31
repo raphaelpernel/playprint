@@ -1,0 +1,422 @@
+// @vitest-environment jsdom
+/** The real page over a Rust that only answers what these tests need. */
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { Overview, Period, Stats } from "./api";
+import { App } from "./App";
+import { statsOf } from "./preview/history";
+import { STATES } from "./preview/states";
+import base from "./styles/base.css?raw";
+import overviewCss from "./styles/overview.css?raw";
+
+const state = STATES["waiting"] as (typeof STATES)[string];
+let overview: Overview;
+let history: typeof state.history;
+/** What "refresh_games" does, and how many times it was asked. */
+let refreshAnswer: () => Promise<void>;
+let refreshes: number;
+/** How "stats" answers: at once, unless a test holds or refuses it. */
+let statsAnswer: (answer: () => Stats) => Stats | Promise<Stats>;
+let root: Root;
+
+const settle = () =>
+  act(async () => {
+    for (let turn = 0; turn < 5; turn++) await new Promise((done) => setTimeout(done, 0));
+  });
+
+const change = async (part: Partial<Overview>) => {
+  overview = { ...overview, ...part };
+  await act(() => emit("overview-changed"));
+  await settle();
+};
+
+const find = <T extends Element = HTMLElement>(selector: string) =>
+  document.querySelector<T & HTMLElement>(selector);
+
+function need<T extends Element = HTMLElement>(selector: string) {
+  const target = find<T>(selector);
+  if (!target) throw new Error(`Nothing at ${selector}`);
+  return target;
+}
+
+/** As a click does in Chromium: the control takes the focus first. */
+const click = async (selector: string) => {
+  const target = need(selector);
+  await act(async () => {
+    target.focus();
+    target.click();
+  });
+  await settle();
+};
+
+const period = (place: number) => `.picker label:nth-of-type(${place}) input`;
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  // jsdom lays nothing out: each label is 80 wide, side by side.
+  Object.defineProperties(HTMLElement.prototype, {
+    offsetLeft: {
+      configurable: true,
+      get(this: HTMLElement) {
+        return [...(this.parentElement?.querySelectorAll("label") ?? [])].indexOf(
+          this as HTMLLabelElement,
+        ) * 80;
+      },
+    },
+    offsetWidth: { configurable: true, get: () => 80 },
+  });
+  Element.prototype.scrollTo = function (this: Element, _x?: unknown, y?: number) {
+    this.scrollTop = y ?? 0;
+  } as typeof Element.prototype.scrollTo;
+
+  overview = structuredClone(state.overview);
+  history = state.history;
+  refreshAnswer = () => Promise.resolve();
+  refreshes = 0;
+  statsAnswer = (answer) => answer();
+  mockWindows("main");
+  mockIPC(
+    (command, payload) => {
+      switch (command) {
+        case "overview":
+          return structuredClone(overview);
+        case "stats":
+        {
+          const { period } = payload as { period: Period };
+          return statsAnswer(() => statsOf(history, period, state.since));
+        }
+        case "refresh_games":
+          refreshes++;
+          return refreshAnswer();
+        case "covers":
+          return [];
+        case "history":
+          return { sessions: [], total: 0, months: [] };
+      }
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+
+  const element = document.body.appendChild(document.createElement("div"));
+  root = createRoot(element);
+  await act(async () => root.render(<App />));
+  await settle();
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.innerHTML = "";
+  clearMocks();
+  vi.unstubAllGlobals();
+});
+
+const thumb = () => find(".picker-thumb")?.style.translate;
+
+test("the background of the period goes to the chosen label", async () => {
+  expect(thumb()).toBe("0px");
+  await click(period(3));
+  await click(period(2));
+  expect(thumb()).toBe("80px");
+  expect(find(".picker-thumb")?.getAttribute("aria-hidden")).toBe("true");
+});
+
+test("it only moves by a transition, which reduced motion stops", () => {
+  const rule = overviewCss.match(/\.picker-thumb \{[^}]*\}/)?.[0];
+  expect(rule).toMatch(/transition:\s*translate/);
+  expect(rule).not.toContain("animation");
+  expect(base).toMatch(
+    /prefers-reduced-motion: reduce[^@]*\*,[^{]*\{\s*transition: none !important/,
+  );
+});
+
+const openStores = async () => {
+  if (!find(".games-top")) await click("#nav-games");
+  await click("#stores");
+};
+const dialog = () => find('[role="dialog"]');
+const said = () => find(".games .announce, .games > [role=status]")?.textContent;
+
+test("Actualiser closes the window at once, and the search goes on", async () => {
+  await openStores();
+  await click("#refresh");
+  expect(dialog()).toBeNull();
+  expect(refreshes).toBe(1);
+  expect(document.activeElement).toBe(find("#stores"));
+
+  await change({ detecting: true });
+  expect(said()).toBe("Recherche des jeux installés…");
+  // A second one is not started while it runs.
+  await openStores();
+  expect(find("#refresh")?.getAttribute("aria-disabled")).toBe("true");
+  await click("#refresh");
+  expect(refreshes).toBe(1);
+  expect(dialog()).not.toBeNull();
+
+  await change({ detecting: false });
+  expect(document.body.textContent).not.toContain("Recherche des jeux installés…");
+  expect(find(".games .notice")).toBeNull();
+});
+
+test("one call at a time, even before the search is told", async () => {
+  refreshAnswer = () => new Promise(() => {});
+  await openStores();
+  await click("#refresh");
+  await openStores();
+  await click("#refresh");
+  expect(refreshes).toBe(1);
+});
+
+test("a store that could not be read is said on the screen", async () => {
+  await openStores();
+  await click("#refresh");
+  await change({ detecting: true });
+  await change({
+    detecting: false,
+    sources: overview.sources.map((source) =>
+      source.source === "steam" ? { ...source, state: "unreadable" } : source,
+    ),
+  });
+  expect(find(".games .notice")?.textContent).toContain(
+    "Steam : ses fichiers ne peuvent pas être lus",
+  );
+  await click("#nav-overview");
+  await click("#nav-games");
+  expect(find(".games .notice")?.textContent).toContain("Steam");
+});
+
+test("a refused search keeps its reason, across screens", async () => {
+  refreshAnswer = () => Promise.reject("La recherche n’a pas pu être lancée.");
+  await openStores();
+  await click("#refresh");
+  expect(dialog()).toBeNull();
+  await click("#nav-overview");
+  await click("#nav-games");
+  expect(find('.games [role="alert"]')?.textContent).toContain(
+    "La recherche n’a pas pu être lancée.",
+  );
+});
+
+const firstRank = () => need<HTMLButtonElement>(".rank");
+const named = (element: Element) =>
+  document.getElementById(element.getAttribute("aria-labelledby") ?? "")?.textContent;
+
+test("a game of the Top 3 opens its page, and Aperçu comes back as it was", async () => {
+  await click(period(2));
+  const rank = firstRank();
+  const name = named(rank);
+  const { id } = rank;
+  expect(rank.tagName).toBe("BUTTON");
+  need(".content").scrollTop = 120;
+
+  await click(`#${id}`);
+  expect(find("h1")?.textContent).toBe(name);
+  expect(find("#back")?.textContent).toBe("Aperçu");
+  expect(document.activeElement).toBe(find("#back"));
+
+  await click("#back");
+  expect(find<HTMLInputElement>(period(2))?.checked).toBe(true);
+  expect(document.activeElement).toBe(find(`#${id}`));
+  expect(find(".content")?.scrollTop).toBe(120);
+});
+
+test("the focus stays in Aperçu when the game left the Top 3", async () => {
+  await click(`#${firstRank().id}`);
+  history = [];
+  await change({});
+  await click("#back");
+  expect(document.activeElement).toBe(find(".content"));
+});
+
+test("the menu leads to the top of Jeux from a page opened in Aperçu", async () => {
+  need(".content").scrollTop = 120;
+  await click(`#${firstRank().id}`);
+  await click("#nav-games");
+  expect(find(".games-top")).not.toBeNull();
+  expect(find(".content")?.scrollTop).toBe(0);
+});
+
+test("from Jeux, the back button still says Jeux and returns there", async () => {
+  await click("#nav-games");
+  const card = need(".card").id;
+  await click(`#${card}`);
+  expect(find("#back")?.textContent).toBe("Jeux");
+  await click("#back");
+  expect(document.activeElement).toBe(find(`#${card}`));
+});
+
+/** A click of the mouse: `detail` is its place in a double or triple click. */
+const press = async (target: Element, detail: number) => {
+  let allowed = true;
+  await act(async () => {
+    const init = { bubbles: true, cancelable: true, detail };
+    allowed = target.dispatchEvent(new MouseEvent("mousedown", init));
+    target.dispatchEvent(new MouseEvent("click", init));
+    if (detail === 2) target.dispatchEvent(new MouseEvent("dblclick", init));
+  });
+  await settle();
+  return allowed;
+};
+
+test.each([
+  ["Actualiser", "#refresh", 1],
+  ["Fermer", ".dialog-end button:first-child", 0],
+])("a double click on %s closes the window and nothing under it", async (_, button, calls) => {
+  await openStores();
+  await press(need(button), 1);
+  expect(dialog()).toBeNull();
+
+  // The rest of the double click lands on the card that was under the window.
+  expect(await press(need(".card"), 2)).toBe(false);
+  await press(need(".card"), 3);
+  expect(find("#back")).toBeNull();
+  expect(refreshes).toBe(calls);
+
+  // A click a moment later is a new one, and so is a key.
+  await press(need(".card"), 1);
+  expect(find("#back")).not.toBeNull();
+  await press(need("#back"), 1);
+  await openStores();
+  await click(button);
+  await click(".card");
+  expect(find("#back")).not.toBeNull();
+});
+
+/** Holds every answer of "stats" until the test gives or refuses it. */
+function holdStats() {
+  const held: { give: () => void; refuse: (reason: string) => void }[] = [];
+  statsAnswer = (answer) =>
+    new Promise((resolve, reject) => {
+      held.push({ give: () => resolve(answer()), refuse: reject });
+    });
+  const last = async (act_: (one: (typeof held)[number]) => void) => {
+    const one = held.at(-1);
+    if (!one) throw new Error("No stats asked");
+    await act(async () => act_(one));
+    await settle();
+  };
+  return {
+    held,
+    give: () => last((one) => one.give()),
+    refuse: (reason: string) => last((one) => one.refuse(reason)),
+  };
+}
+
+const total = () => find(".total")?.textContent;
+const stale = () => find(".page.overview[data-stale]") !== null;
+const openAndReturn = async () => {
+  await click(`#${firstRank().id}`);
+  await click("#back");
+};
+
+test("kept figures are drawn at once when nothing changed", async () => {
+  const before = total();
+  const stats = holdStats();
+  const { id } = firstRank();
+  need(".content").scrollTop = 120;
+  await openAndReturn();
+  expect(total()).toBe(before);
+  expect(stale()).toBe(false);
+  expect(document.activeElement).toBe(find(`#${id}`));
+  expect(find(".content")?.scrollTop).toBe(120);
+  await stats.give();
+  expect(total()).toBe(before);
+});
+
+test.each([
+  ["a session ended or deleted", () => ({ totalMs: overview.totalMs - 60_000 })],
+  [
+    "a game renamed or ignored",
+    () => ({
+      games: overview.games.map((game, place) =>
+        place === 0 ? { ...game, ignored: true, name: "Nouveau Nom" } : game,
+      ),
+    }),
+  ],
+  ["the day changed", () => ({ today: "2026-12-14" })],
+])("kept figures are not drawn when %s, and the way back holds", async (_, what) => {
+  const { id } = firstRank();
+  need(".content").scrollTop = 120;
+  await click(`#${id}`);
+  await change(what());
+  const stats = holdStats();
+  await click("#back");
+  expect(total()).toBeUndefined();
+  expect(find('[role="alert"], .message, .empty-period')).toBeNull();
+  expect(document.activeElement).toBe(find(".content"));
+
+  await stats.give();
+  expect(total()).toBeDefined();
+  expect(document.activeElement).toBe(find(`#${id}`));
+  expect(find(".content")?.scrollTop).toBe(120);
+});
+
+test("kept figures go when a change is told after the return", async () => {
+  const stats = holdStats();
+  const { id } = firstRank();
+  await openAndReturn();
+  await change({ totalMs: overview.totalMs - 60_000 });
+  expect(total()).toBeUndefined();
+  await stats.give();
+  expect(document.activeElement).toBe(find(`#${id}`));
+});
+
+test("a refused read says why, on return and on a change of period", async () => {
+  await click(`#${firstRank().id}`);
+  await change({ today: "2026-12-14" });
+  const stats = holdStats();
+  await click("#back");
+  expect(find('[role="alert"]')).toBeNull();
+  await stats.refuse("La base est occupée.");
+  expect(find('[role="alert"]')?.textContent).toContain("La base est occupée.");
+  expect(total()).toBeUndefined();
+});
+
+test("the figures of a period are never shown as those of another", async () => {
+  const week = total();
+  const stats = holdStats();
+  await click(period(2));
+  expect(stale()).toBe(true);
+  expect(find<HTMLInputElement>(period(2))?.checked).toBe(true);
+  expect(find('[role="alert"], .empty-period')).toBeNull();
+  await stats.give();
+  expect(stale()).toBe(false);
+  expect(total()).not.toBe(week);
+
+  // An answer for a period left meanwhile changes nothing.
+  await click(period(3));
+  await click(period(1));
+  await act(async () => stats.held.at(-2)?.give());
+  await settle();
+  expect(stale()).toBe(true);
+  await stats.give();
+  expect(total()).toBe(week);
+});
+
+test("figures of a period left before its answer are not those of the new one", async () => {
+  const stats = holdStats();
+  await click(period(2));
+  await click("#nav-games");
+  await click("#nav-overview");
+  expect(stale() || total() === undefined).toBe(true);
+  await stats.give();
+  expect(stale()).toBe(false);
+});
+
+test("a refused read of a new period does not leave the old figures", async () => {
+  const stats = holdStats();
+  await click(period(2));
+  await stats.refuse("La base est occupée.");
+  expect(total()).toBeUndefined();
+  expect(find('[role="alert"]')?.textContent).toContain("La base est occupée.");
+});

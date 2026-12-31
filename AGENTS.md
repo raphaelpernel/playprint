@@ -115,6 +115,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 - The first launch and the consent are rows of `preferences`, written only when a database is created: without them, Playprint was already in use and tracks as before. `Store::keep_games` and `finish_first_launch` record a step whole or not at all.
 - `src-tauri/src/startup.rs` opens Playprint with Windows (`--hidden`). `installer/hooks.nsh` keeps the entry through an update; the uninstaller removes it.
 - What Réglages says about the network is `src/settings/leaves.ts`, compared with the code by its test: change them together.
+- The behaviour of the screens is tested in `src/app.test.tsx`: the real `App` in `jsdom`, over a mocked Rust. What a browser must lay out or paint is checked in the preview.
 - The history of a game is `history.rs`. Deleting a session is `Store::delete_session`, one transaction, never the running one.
 - A detected title and its game record are linked in `store.rs` (`apply_titles`): a refresh never renames, duplicates, resets or un-ignores a game.
 - Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db`, `lot-2b.db`, `lot-2b-empty.db` and `lot-3c.db` were created by the code of those lots: never regenerate them.

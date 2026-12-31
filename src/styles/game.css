@@ -63,28 +63,87 @@
 }
 
 /* Three jobs: the words on the left, the buttons of the window at the top, and
-   the end of the picture at the bottom. */
+   the end of the picture at the bottom. The stops draw curves: a straight fade
+   leaves a line where it starts and where it ends, plain on a light picture. */
 .art > .cover[data-art="wide"] ~ .veil {
   --words-end: calc(40px + var(--words));
-  --strong: color-mix(in srgb, var(--canvas) var(--veil-text), transparent);
   --bar: color-mix(in srgb, var(--canvas) var(--veil-bar), transparent);
   --clear: color-mix(in srgb, var(--canvas) 0%, transparent);
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(var(--bar) 34px, var(--clear) 96px),
+    linear-gradient(
+      var(--bar) 34px,
+      color-mix(in srgb, var(--canvas) calc(var(--veil-bar) * 0.957), transparent)
+        48.5px,
+      color-mix(in srgb, var(--canvas) calc(var(--veil-bar) * 0.844), transparent)
+        63px,
+      color-mix(in srgb, var(--canvas) calc(var(--veil-bar) * 0.684), transparent)
+        77.5px,
+      color-mix(in srgb, var(--canvas) calc(var(--veil-bar) * 0.500), transparent)
+        92px,
+      color-mix(in srgb, var(--canvas) calc(var(--veil-bar) * 0.316), transparent)
+        106.5px,
+      color-mix(in srgb, var(--canvas) calc(var(--veil-bar) * 0.156), transparent)
+        121px,
+      color-mix(in srgb, var(--canvas) calc(var(--veil-bar) * 0.043), transparent)
+        135.5px,
+      var(--clear) 150px
+    ),
     linear-gradient(
       90deg,
       var(--canvas) 180px,
-      var(--strong) var(--words-end),
-      var(--clear) calc(var(--words-end) + 260px)
+      color-mix(in srgb, var(--canvas) calc(100% - (100% - var(--veil-text)) * 0.0625), transparent)
+        calc(180px + (var(--words-end) - 180px) * 0.25),
+      color-mix(in srgb, var(--canvas) calc(100% - (100% - var(--veil-text)) * 0.25), transparent)
+        calc(180px + (var(--words-end) - 180px) * 0.5),
+      color-mix(in srgb, var(--canvas) calc(100% - (100% - var(--veil-text)) * 0.5625), transparent)
+        calc(180px + (var(--words-end) - 180px) * 0.75),
+      color-mix(in srgb, var(--canvas) var(--veil-text), transparent) var(--words-end),
+      color-mix(in srgb, var(--canvas) calc(var(--veil-text) * 0.93), transparent)
+        calc(var(--words-end) + 42.5px),
+      color-mix(in srgb, var(--canvas) calc(var(--veil-text) * 0.81), transparent)
+        calc(var(--words-end) + 85px),
+      color-mix(in srgb, var(--canvas) calc(var(--veil-text) * 0.65), transparent)
+        calc(var(--words-end) + 127.5px),
+      color-mix(in srgb, var(--canvas) calc(var(--veil-text) * 0.47), transparent)
+        calc(var(--words-end) + 170px),
+      color-mix(in srgb, var(--canvas) calc(var(--veil-text) * 0.3), transparent)
+        calc(var(--words-end) + 212.5px),
+      color-mix(in srgb, var(--canvas) calc(var(--veil-text) * 0.145), transparent)
+        calc(var(--words-end) + 255px),
+      color-mix(in srgb, var(--canvas) calc(var(--veil-text) * 0.04), transparent)
+        calc(var(--words-end) + 297.5px),
+      var(--clear) calc(var(--words-end) + 340px)
     ),
-    linear-gradient(0deg, var(--canvas) 6px, var(--clear) 130px);
+    linear-gradient(
+      0deg,
+      var(--canvas) 6px,
+      color-mix(in srgb, var(--canvas) 95.7%, transparent) 27.75px,
+      color-mix(in srgb, var(--canvas) 84.4%, transparent) 49.5px,
+      color-mix(in srgb, var(--canvas) 68.4%, transparent) 71.25px,
+      color-mix(in srgb, var(--canvas) 50.0%, transparent) 93px,
+      color-mix(in srgb, var(--canvas) 31.6%, transparent) 114.75px,
+      color-mix(in srgb, var(--canvas) 15.6%, transparent) 136.5px,
+      color-mix(in srgb, var(--canvas) 4.3%, transparent) 158.25px,
+      var(--clear) 180px
+    );
 }
 
 @container content (min-width: 1281px) {
   .art:has(> .cover[data-art="wide"]) {
-    mask-image: linear-gradient(90deg, #000 78%, transparent);
+    mask-image: linear-gradient(
+      90deg,
+      #000 72%,
+      rgb(0 0 0 / 95.7%) 75.5%,
+      rgb(0 0 0 / 84.4%) 79%,
+      rgb(0 0 0 / 68.4%) 82.5%,
+      rgb(0 0 0 / 50.0%) 86%,
+      rgb(0 0 0 / 31.6%) 89.5%,
+      rgb(0 0 0 / 15.6%) 93%,
+      rgb(0 0 0 / 4.3%) 96.5%,
+      transparent
+    );
   }
 }
 

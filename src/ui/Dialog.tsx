@@ -6,6 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { swallowRestOfClick } from "./restOfClick";
 
 /** Over the page, which stops answering. The buttons of the window still do:
  *  that is why this is not `showModal`, which would freeze them too.
@@ -31,6 +32,7 @@ export function Dialog(props: {
       box.current?.querySelector<HTMLElement>("button, input, select");
     first?.focus();
     return () => {
+      swallowRestOfClick();
       for (const element of behind) element.inert = false;
       if (before instanceof HTMLElement && before.isConnected) {
         before.focus({ preventScroll: true });
