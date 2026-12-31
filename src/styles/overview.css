@@ -56,7 +56,25 @@
   background: var(--picker);
 }
 
+.picker {
+  position: relative;
+}
+
+/* The background of the chosen period, which slides under the labels. */
+.picker-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 18px;
+  background: var(--picker-active);
+  transition:
+    translate var(--smooth),
+    width var(--smooth);
+}
+
 .picker label {
+  position: relative;
   display: grid;
   align-content: center;
   place-items: center;
@@ -73,7 +91,6 @@
 
 .picker label:has(:checked) {
   color: var(--text);
-  background: var(--picker-active);
   font-weight: 700;
 }
 
