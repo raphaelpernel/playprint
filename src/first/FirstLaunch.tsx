@@ -229,8 +229,9 @@ function Background(props: {
             on={props.updates}
             onChange={props.onUpdates}
           >
-            Une fois par jour, Playprint demande à GitHub si une nouvelle version existe,
-            sans rien dire de toi ni de tes jeux. Rien ne s’installe sans ton clic.
+            Au démarrage, puis une fois par jour, Playprint demande à GitHub si une
+            nouvelle version existe, sans rien dire de toi ni de tes jeux. Rien ne
+            s’installe sans ton clic.
           </SwitchSetting>
           <p className="small">Tu peux changer d’avis dans Réglages.</p>
         </div>

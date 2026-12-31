@@ -200,6 +200,8 @@ export interface Update {
   outcome: { kind: "updated" | "notInstalled"; version: string } | null;
   /** Whether Playprint asks by itself, null until the player was told. */
   automatic: boolean | null;
+  /** Allowed to, but not before the tracking is activated or a first click. */
+  waiting: boolean;
   /** The last time GitHub answered. */
   lastCheckUtcMs: number | null;
 }

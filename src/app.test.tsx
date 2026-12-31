@@ -103,6 +103,7 @@ beforeEach(async () => {
     failure: null,
     outcome: null,
     automatic: true,
+    waiting: false,
     lastCheckUtcMs: null,
   };
   mockWindows("main");
@@ -645,18 +646,39 @@ test("Réglages has the choice, the check and all the notes", async () => {
   expect(strip()).toBeNull();
   expect(document.querySelectorAll(".settings .notes li")).toHaveLength(3);
   const privacy = () => need("[aria-labelledby=part-privacy]").textContent;
-  expect(privacy()).toContain("Une fois par jour");
+  expect(privacy()).toContain("Au démarrage, puis une fois par jour");
 
   await click("#check-update");
   const heard = [...document.querySelectorAll("[role=status]")].map((one) => one.textContent);
   expect(heard).toContain("Playprint 9.1.0 est disponible");
   await click("#update-check");
   await updateTo({ automatic: false });
-  expect(privacy()).not.toContain("Une fois par jour");
+  expect(privacy()).not.toContain("une fois par jour");
   expect(asked).toEqual([
     ["check_update", {}],
     ["set_update_check", { automatic: false }],
   ]);
+});
+
+test("before the tracking, Réglages says that nothing is asked yet", async () => {
+  await updateTo({ phase: { kind: "available" }, offer, waiting: true });
+  await click(".update-strip .link");
+  const part = (id: string) => need(`[aria-labelledby=${id}]`).textContent;
+  expect(part("part-updates")).toContain("Il commencera quand tu activeras le suivi");
+  expect(part("part-privacy")).toContain("que si tu cliques sur «\u00a0Vérifier maintenant");
+  await updateTo({ waiting: false });
+  expect(part("part-updates")).not.toContain("Il commencera");
+  expect(part("part-privacy")).toContain("Au démarrage, puis une fois par jour");
+});
+
+test("a version that waits lets the player look for another one", async () => {
+  await updateTo({ phase: { kind: "ready" }, offer: { version: "9.1.0", notes: ["1", "2", "3"] } });
+  await click(".update-strip .link");
+  expect(need("#check-update").getAttribute("aria-disabled")).toBe("false");
+  await click("#check-update");
+  expect(asked).toEqual([["check_update", {}]]);
+  await updateTo({ phase: { kind: "installing" } });
+  expect(need("#check-update").getAttribute("aria-disabled")).toBe("true");
 });
 
 test("without readable data, nothing is said of the updates", async () => {

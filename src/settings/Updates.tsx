@@ -35,9 +35,11 @@ export function Updates({ version }: { version: string }) {
         error={automatic.error}
         onChange={automatic.choose}
       >
-        Une fois par jour, Playprint demande à GitHub si une nouvelle version existe. Rien
-        ne se télécharge ni ne s’installe sans ton clic. Désactivé, il ne demande plus rien
-        de lui-même.
+        Au démarrage, puis une fois par jour, Playprint demande à GitHub si une nouvelle
+        version existe. Rien ne se télécharge ni ne s’installe sans ton clic. Désactivé, il
+        ne demande plus rien de lui-même.
+        {update.waiting &&
+          " Il commencera quand tu activeras le suivi, ou après ta première vérification."}
       </SwitchSetting>
       <Setting
         title={`Tu utilises Playprint ${version}`}
@@ -47,9 +49,9 @@ export function Updates({ version }: { version: string }) {
             type="button"
             id="check-update"
             className="button"
-            aria-disabled={checking || working || phase.kind === "ready"}
+            aria-disabled={checking || working}
             onClick={() => {
-              if (!checking && !working && phase.kind !== "ready") void checkUpdate();
+              if (!checking && !working) void checkUpdate();
             }}
           >
             Vérifier maintenant
@@ -94,7 +96,10 @@ export function Updates({ version }: { version: string }) {
           {phase.kind === "downloading" && <Progress phase={phase} />}
           <div className="setting-about">
             <Notes notes={offer.notes} />
-            <p>Playprint se ferme un instant, puis se rouvre. Tes heures ne bougent pas.</p>
+            <p>
+              Playprint regarde si un de tes jeux est ouvert. Sinon, il se ferme un instant,
+              puis se rouvre. Tes heures ne bougent pas.
+            </p>
           </div>
           <p className="saved" role="status">
             {update.cancelled && (

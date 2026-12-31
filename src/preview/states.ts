@@ -594,6 +594,17 @@ export const STATES: Record<string, State> = {
     phase: { kind: "idle" },
     lastCheckUtcMs: null,
   }),
+  updateWaiting: updateState(
+    "en attente du suivi",
+    { phase: { kind: "idle" }, waiting: true, lastCheckUtcMs: null },
+    {
+      overview: {
+        ...overviewOf(usual, live, STORES),
+        active: false,
+        status: { kind: "inactive" },
+      },
+    },
+  ),
   updateNone: updateState("à jour", {}),
   updateChecking: updateState("recherche en cours", { checking: true }),
   updateAvailable: updateState("disponible", available),

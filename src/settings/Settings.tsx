@@ -114,7 +114,8 @@ function Content(props: {
   const [deleted, setDeleted] = useState(false);
   const theme = useChoice(choices.theme, setTheme, read);
   const download = useChoice(choices.coverDownload, setCoverDownload, read);
-  const updates = useUpdate()?.automatic ?? false;
+  const update = useUpdate();
+  const updates = (update?.automatic ?? false) && !update?.waiting;
 
   return (
     <>

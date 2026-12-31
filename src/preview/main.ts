@@ -122,6 +122,7 @@ let update: Update = {
   failure: null,
   outcome: null,
   automatic: true,
+  waiting: false,
   lastCheckUtcMs: Date.parse("2026-12-13T18:42:00"),
   ...state.update,
 };

@@ -91,8 +91,9 @@ function Content(props: {
           }
         >
           <p>
-            Il le demande à GitHub une fois par jour, sans rien dire de toi ni de tes jeux.
-            Rien ne s’installe sans ton clic. Tu peux changer d’avis dans Réglages.
+            Il le demande à GitHub au démarrage, puis une fois par jour, sans rien dire de
+            toi ni de tes jeux. Rien ne s’installe sans ton clic. Tu peux changer d’avis
+            dans Réglages.
           </p>
         </Row>
       );

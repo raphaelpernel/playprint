@@ -10,8 +10,8 @@ const said = (download: boolean, updates: boolean) =>
 test("what leaves the PC follows the choices, and names the only places asked", () => {
   expect(said(true, true)).toContain("Steam");
   expect(said(false, true)).not.toContain("Steam");
-  expect(said(false, true)).toContain("Une fois par jour");
-  expect(said(false, false)).not.toContain("Une fois par jour");
+  expect(said(false, true)).toContain("Au démarrage, puis une fois par jour");
+  expect(said(false, false)).not.toContain("une fois par jour");
   expect(said(false, false)).toContain("que si tu cliques sur «\u00a0Vérifier maintenant\u00a0»");
   for (const updates of [true, false]) {
     expect(said(true, updates)).toContain("que si tu cliques sur «\u00a0Mettre à jour\u00a0»");

@@ -11,6 +11,7 @@ const quiet: Update = {
   failure: null,
   outcome: null,
   automatic: true,
+  waiting: false,
   lastCheckUtcMs: null,
 };
 const offered: Update = {
