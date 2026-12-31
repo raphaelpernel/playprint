@@ -100,7 +100,7 @@ impl<'a> Whole<'a> {
             tracking: app.state::<Tracking>().inner(),
             gallery: app.state::<Gallery>().inner(),
             updates: app.state::<Arc<Updates>>().inner(),
-            images: app.state::<Images>().inner(),
+            images: app.state::<Arc<Images>>().inner(),
         }
     }
 
@@ -227,6 +227,8 @@ impl<'a> Whole<'a> {
             return Problem::Data(error);
         }
         let problem = match self.no_game() {
+            // One may have come since the others ended: it waits, and would be lost.
+            Ok(()) if self.images.is_awaited() => Problem::Data(IMAGE.into()),
             Ok(()) => setup.authorize(since),
             Err(problem) => problem,
         };
@@ -490,7 +492,7 @@ mod tests {
     use crate::clipboard::{Board, Copied, Format, tests::png};
     use crate::covers::tests::{question, with_network};
     use crate::covers::{Question, questions_of};
-    use crate::share::target_of;
+    use crate::share::{self, target_of};
     use crate::update::{Host, Release, Source};
 
     const SAID: &str = "2027-01-15 09h00m00";
@@ -504,7 +506,7 @@ mod tests {
         tracking: Tracking,
         gallery: Gallery,
         updates: Updates,
-        images: Images,
+        images: Arc<Images>,
         github: Arc<Delayed>,
         image: PlayerImage,
     }
@@ -644,7 +646,7 @@ mod tests {
             let gallery = with_network(&root, network);
             let (github, own) = (Arc::<Delayed>::default(), Arc::<OnceLock<_>>::default());
             let pc = Self {
-                images: Images::new(root),
+                images: Arc::new(Images::new(root)),
                 folder,
                 vault,
                 tracking,
@@ -1720,7 +1722,7 @@ mod tests {
         let has_ended = AtomicBool::new(false);
         thread::scope(|scope| {
             let copy = scope.spawn(|| {
-                let copied = pc.images.copy(1, &card, &mut Held(&clipboard));
+                let copied = pc.images.ask(1).copy(&card, &mut Held(&clipboard));
                 has_ended.store(true, Ordering::SeqCst);
                 copied
             });
@@ -1741,7 +1743,7 @@ mod tests {
             let mut save = None;
             let problem = update(&pc, &mut || {
                 assert!(has_ended.load(Ordering::SeqCst), "cut in the middle");
-                save = Some(scope.spawn(|| pc.images.save(2, &target, &card)));
+                save = Some(scope.spawn(|| pc.images.ask(2).save(&target, &card)));
                 thread::sleep(Duration::from_millis(200));
                 assert_eq!(files(), 0, "Playprint may end now");
                 Problem::Refused
@@ -1760,7 +1762,7 @@ mod tests {
         let card = png(1600, 900);
         let clipboard = Delayed::default();
         thread::scope(|scope| {
-            let copy = scope.spawn(|| pc.images.copy(1, &card, &mut Held(&clipboard)));
+            let copy = scope.spawn(|| pc.images.ask(1).copy(&card, &mut Held(&clipboard)));
             clipboard.asked.wait();
             let problem = update(&pc, &mut || unreachable!());
             assert_eq!(problem, Problem::Data(IMAGE.into()));
@@ -1772,6 +1774,80 @@ mod tests {
         // Once it ended, the same click works.
         let mut launches = 0;
         update(&pc, &mut || {
+            launches += 1;
+            Problem::Refused
+        });
+        assert_eq!(launches, 1);
+    }
+
+    /// Neither holds a turn yet: the folder is only looked at.
+    #[test]
+    fn an_image_counts_from_the_moment_it_is_asked() {
+        for (answers, is_dropped) in [(true, false), (false, false), (false, true)] {
+            let which = (answers, is_dropped);
+            let pc = Pc::new();
+            let card = png(1600, 900);
+            let shown = pc.folder.path().join("shown");
+            std::fs::create_dir(&shown).unwrap();
+            let file = shown.join("a.png");
+            let target = target_of(&file.to_string_lossy()).unwrap();
+            let checks = Checks::default();
+            let drive = Arc::<Delayed>::default();
+            thread::scope(|scope| {
+                let save = scope.spawn(|| {
+                    let drive = Arc::clone(&drive);
+                    let look = move |_: &Path| drive.answer();
+                    share::save(&pc.images.ask(1), &checks, &target, &card, look)
+                });
+                drive.asked.wait();
+                if is_dropped {
+                    pc.images.drop_up_to(1);
+                }
+                if answers {
+                    scope.spawn(|| {
+                        thread::sleep(Duration::from_millis(500));
+                        drive.let_go.comes();
+                    });
+                }
+                let mut launches = 0;
+                let problem = update(&pc, &mut || {
+                    launches += 1;
+                    assert_eq!(file.exists(), answers, "{which:?}: lost");
+                    Problem::Refused
+                });
+                let is_ready = answers || is_dropped;
+                let expected = match is_ready {
+                    true => Problem::Refused,
+                    false => Problem::Data(IMAGE.into()),
+                };
+                assert_eq!(
+                    (problem, launches),
+                    (expected, u32::from(is_ready)),
+                    "{which:?}"
+                );
+                assert_eq!(left(&pc), (0, None));
+                if !answers {
+                    drive.let_go.comes();
+                }
+                let saved = save.join().unwrap().unwrap();
+                assert_eq!(saved.is_some(), !is_dropped, "{which:?}");
+            });
+            assert!(!pc.images.is_awaited(), "{which:?}");
+        }
+    }
+
+    /// The last look: the turns are taken, and the image waits for them.
+    #[test]
+    fn an_image_asked_at_the_last_moment_refuses_the_update() {
+        let pc = Pc::new();
+        let asked = pc.images.ask(1);
+        let data = pc.tracking.data().ok();
+        let whole = pc.whole();
+        let refused = whole.hand_over(&whole.close(), data, &mut || unreachable!());
+        assert_eq!(refused, Problem::Data(IMAGE.into()));
+        drop(asked);
+        let mut launches = 0;
+        whole.hand_over(&whole.close(), data, &mut || {
             launches += 1;
             Problem::Refused
         });

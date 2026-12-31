@@ -107,7 +107,7 @@ fn main() {
         })
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;
-            app.manage(Images::new(data.clone()));
+            app.manage(Arc::new(Images::new(data.clone())));
             let vault = Vault::new(data);
             let tracking = Tracking::open(&vault);
             let covers = tracking.with(|tracker| tracker.covers_folder());
