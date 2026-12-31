@@ -490,7 +490,10 @@ mod tests {
             figures(sessions, &[], period, "2026-12-31").outside_two_days_ms
         };
         assert_eq!(outside(&sessions, YEAR), 0);
-        sessions.push(played(1, "2026-12-31T10:00:00Z", 1_000));
+        // Its first second counts while it runs.
+        let mut running = played(1, "2026-12-31T10:00:00Z", 1_000);
+        running.closed = false;
+        sessions.push(running);
         assert_eq!(outside(&sessions, YEAR), 1_000);
         assert_eq!(outside(&sessions, Period::Month), 1_000);
         sessions.push(played(1, "2026-12-30T10:00:00Z", 4 * HOUR));
