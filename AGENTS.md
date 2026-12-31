@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 (shell, light and dark themes, first launch, overview, games, page of a game, covers, settings) and lot 4 part A (backup, restore, erase). Rewind and sharing come later in lot 4.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 (shell, light and dark themes, first launch, overview, games, page of a game, covers, settings) and lot 4 parts A (backup, restore, erase) and B (updates inside the app). Rewind and sharing come later in lot 4.
 
 ## Stack
 
@@ -12,6 +12,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
   - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
   - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `games`, `game` (page of one), `first` (first launch), `settings`, `ui` (dialog, menu, select, switch), `styles`, and `preview` (invented data, never built).
   - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
+  - `release`: signed setup, `latest.json` and its checks, and a real try of an update with the test identity (`docs/RELEASING.md`).
   - `scripts`: real Windows validations. `pass.ps1` is the main one, its blocks are in `pass/`.
 
 ## Commands
@@ -28,13 +29,14 @@ Install the tools listed in `README.md`, then `npm ci`.
 - Core tests only, fastest loop: `cargo test -p playprint-core`
 - Setup: `npm run app:build` gives `target/release/bundle/nsis/Playprint_<version>_x64-setup.exe`
 - Setup of the test identity, which can be installed beside the real one: `npm run app:setup:test`
+- Signed setup of a release, only when the owner asks: `npm run app:release`, see `docs/RELEASING.md`. No other command needs the key.
 - What the detection finds on this PC, counts only: `cargo run --release -p playprint-core --example detect`
 - Which covers are on this PC, counts only, without any request: `cargo run --release -p playprint-core --example covers`
 - Covers from the real network, on demand only, never part of `npm run check`: `cargo test -p playprint-core live_covers -- --ignored --nocapture`
 
 ## How to see the result
 
-- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. The page of a game is `screen=game&game=2` (its place in the list of the state), and `file=slow`, `unreachable`, `missing` or `used` is what choosing a file gives. `screen=settings` is Réglages. The steps of the first launch are states (`welcome`, `welcomeGames`, `welcomeBackground`), as is `inactive`. The states of "Tes données" start with `data` and need `screen=settings`: the page presses the buttons by itself. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
+- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. The page of a game is `screen=game&game=2` (its place in the list of the state), and `file=slow`, `unreachable`, `missing` or `used` is what choosing a file gives. `screen=settings` is Réglages. The steps of the first launch are states (`welcome`, `welcomeGames`, `welcomeBackground`), as is `inactive`. Those of the updates start with `update`. The states of "Tes données" start with `data` and need `screen=settings`: the page presses the buttons by itself. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
 - The real window is only needed for what a browser cannot show (snap layouts, edges, notification icon, first paint): `npm run pass`, and `docs/lot-3-verification.md` for the owner.
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
 - **The pass in the real window: `npm run pass`,** about 10 minutes, or some blocks with `npm run pass -- -Block update,screens,counting,window,idle`. Only on the owner's go, given for a moment away from the PC: an idle PC is not a go. It needs `npm run app:setup:test`, `npm run pass:tools` and the test setups of 0.1.0 and 0.2.0 in `.validation/setups` (built from 088b122 and c1503af, see the header of `validate-update.ps1`). It refuses to start while the installed Playprint runs (the owner quits it, the pass never does), when someone seems to play or used the PC in the last two minutes, and stops by itself when someone comes back (`scripts/guard.cs`). `-- -Check` only says whether it could start, `-- -Clean` removes what a killed pass left, and the pass asks for it when it finds something. One at a time: they share a lock. Report and captures are in `.validation/pass`. A page that stops answering is reported after 20 seconds, with the state of the app in `blocage-<time>` (`scripts/pass/evidence.ps1`).
@@ -65,7 +67,9 @@ Install the tools listed in `README.md`, then `npm ci`.
 ### Privacy and safety
 
 - Local data only: no account, server, telemetry or remote collection. The app works offline once installed.
-- The only network requests allowed fetch a cover from Steam (`covers/online.rs`), and only when downloading is allowed (a preference, on by default) and the player has confirmed that game: kept in the first launch, file chosen by hand, or a session that counts. A detected game is not confirmed, an ignored one no longer is. The question is read again before each request and before a result is kept (`Gallery::look`); a command that can take a permission away or change a title also calls `covers::permission_changed`. The engine itself defaults both to no (`Consent`): the shell gives them. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
+- Two kinds of network requests are allowed, and no other: covers and updates. The updates are asked of this repository's releases on GitHub (`src-tauri/src/update/`), always the same address, with nothing about the player, their games or their version. By itself only when `update_check` is `1`: absent means that the player was not told yet. Nothing is downloaded or installed without a click.
+- The signing key: only its public half is in the repository. Never print, copy or commit the private one or its password. A local or insecure address stays in `tauri.test.conf.json`.
+- The other requests fetch a cover from Steam (`covers/online.rs`), and only when downloading is allowed (a preference, on by default) and the player has confirmed that game: kept in the first launch, file chosen by hand, or a session that counts. A detected game is not confirmed, an ignored one no longer is. The question is read again before each request and before a result is kept (`Gallery::look`); a command that can take a permission away or change a title also calls `covers::permission_changed`. The engine itself defaults both to no (`Consent`): the shell gives them. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
 - Game images are never committed: tests make their own.
 - The app publishes nothing, to Discord or anywhere else. The player shares images themselves.
 - Nothing is observed before the player activates the tracking: `tick` in `tracker.rs` returns before any look. Not activated is never shown as a pause.
@@ -129,4 +133,10 @@ Install the tools listed in `README.md`, then `npm ci`.
   - A replacement is exclusive: whatever writes goes through the gate (`src-tauri/src/gate.rs`, lock order at its top). `Tracking::change` for what starts now, `same` or `with_same` for what waited for a drive, a cache or a server, which always stays outside: it may never answer. `Covers::find` holds nothing and writes nothing, `publish` enters. `follow` is for the tracker's own work only. Add each new write to "Who writes" in the plan of lot 4A.
   - An erasure writes `erase.pending` first, then only goes forward. It is finished at start, before any data is opened.
   - A new table goes in `TABLES` of `store.rs`, else a restore would leave it out. A new file or folder of the data folder must be known by the erasure.
+- Updates are `src-tauri/src/update/`: `mod.rs` decides (no Tauri, no network), `github.rs` asks, downloads and verifies, `shell.rs` links them to the app. The plan of lot 4B has the decisions. Rules to keep:
+  - Never announced by Windows, never during a game: `Tracker::running_game` also knows a game left behind other windows.
+  - `replace_app` in `data.rs` is the only way to install: alone, gate closed, session ended, data copied, game looked at again. Coming back from it means that nothing changed.
+  - The setup is started without this start's arguments: `--hidden` would hide the window.
+  - `installer/hooks.nsh` keeps the old program until the new one is in place, and opens it again after a failure.
+  - `update_check`, `update_checked` and `update_installing` belong to this PC: a restore keeps them.
 - Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db`, `lot-2b.db`, `lot-2b-empty.db` and `lot-3c.db` were created by the code of those lots: never regenerate them.

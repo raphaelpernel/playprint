@@ -60,6 +60,9 @@ Every write to the database, the pictures or Windows' startup list, and how it r
 | Opening the data again when it could not be read | `Whole::is_readable` | with the gate closed, with the change of pictures folder |
 | Restore, recovery, erasure | `Whole` in `data.rs` | each needs the closed gate as an argument |
 | Migrations, end of an interrupted erasure or recovery, `tidy` | start | before any other thread and before the page |
+| Choice about updates | command | `Tracking::change` |
+| Date of the last check | updates thread | `Tracking::change`: not written while the gate is closed, the next one will be |
+| Copy before an update, and the mark of the version being installed | `Whole::replace_app` | alone and with the closed gate, after `Tracker::hold`; both undone if the setup does not start |
 | Backup | command | reads only, writes its own files |
 
 `Tracking::with` only gives a tracker that cannot be changed: a new write has to choose one of the ways above.
