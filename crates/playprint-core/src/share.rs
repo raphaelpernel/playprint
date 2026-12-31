@@ -19,7 +19,7 @@ const ENOUGH: usize = 3;
 /// What a card is made from, read once: nothing moves while the player chooses
 /// what to show, neither a running session nor the day at midnight.
 pub(crate) struct Reading {
-    /// Which one it is, as the page numbers them.
+    /// Which one it is, as the page numbers them. The Rewind keeps none.
     pub opening: u64,
     pub sessions: Vec<SessionRecord>,
     pub names: HashMap<GameId, String>,
@@ -40,6 +40,19 @@ pub struct OpenCard {
     /// Every game of the period, hidden or not, to choose from. Never drawn.
     pub games: Vec<RankedGame>,
     /// Those of other periods too.
+    pub hidden: BTreeSet<GameId>,
+    pub choice: CardChoice,
+}
+
+/// All that the Rewind shows, read at one instant. It is private: no game is left
+/// out, and the figures of a year are those of Aperçu.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rewind {
+    pub today: NaiveDate,
+    /// The years with some play, oldest first.
+    pub years: Vec<ShareFigures>,
+    /// The games that the shared card will leave out, of any period.
     pub hidden: BTreeSet<GameId>,
     pub choice: CardChoice,
 }

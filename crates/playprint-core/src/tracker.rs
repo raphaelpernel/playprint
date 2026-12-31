@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::{NaiveDate, TimeZone};
+use chrono::{Datelike, NaiveDate, TimeZone};
 use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -15,7 +15,7 @@ use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, local_day, report};
 use crate::rules::{Decision, Rules, decide};
-use crate::share::{OpenCard, Reading, ShareFigures, share_figures};
+use crate::share::{OpenCard, Reading, Rewind, ShareFigures, share_figures};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
 use crate::stats::{Period, PeriodStats, days_of, period_stats};
 use crate::store::{
@@ -830,6 +830,34 @@ impl Tracker {
             .transpose()
     }
 
+    /// Every year that has some play, from one reading: the page keeps it while the
+    /// player watches. A year after today is not one that Aperçu can show: the clock
+    /// of Windows went back.
+    pub fn rewind<Tz: TimeZone>(&self, timezone: &Tz) -> Result<Rewind, StoreError> {
+        let today = self.today(timezone);
+        let mut sessions = self.store.sessions()?;
+        self.include_unsaved_time(&mut sessions);
+        let months = report(&sessions, timezone).by_month;
+        let played: BTreeSet<i32> = months.keys().map(|(year, _)| *year).collect();
+        let reading = Reading {
+            opening: 0,
+            sessions,
+            names: self.names.clone(),
+            today,
+        };
+        let nothing = BTreeSet::new();
+        let years = played.range(..=today.year()).map(|year| {
+            let period = Period::Year { year: *year };
+            self.figures_of(&reading, period, &nothing, timezone)
+        });
+        Ok(Rewind {
+            today,
+            years: years.collect::<Result<_, _>>()?,
+            hidden: self.store.hidden_games()?,
+            choice: self.store.card_choice()?,
+        })
+    }
+
     fn figures_of<Tz: TimeZone>(
         &self,
         reading: &Reading,
@@ -1316,6 +1344,43 @@ mod tests {
     }
 
     #[test]
+    fn the_rewind_says_what_apercu_says_of_each_year() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.tracker.rewind(&Utc).unwrap().years, []);
+        let one = bench.exe("one.exe");
+        let game = bench.add("Lune Rousse", &one);
+        bench.show(Some(&one), 100);
+        bench.show(None, 200);
+        // A year without any play, then a session that is still going on.
+        bench.sleep(2 * 366 * 24 * 3_600);
+        bench.show(Some(&one), 60);
+        bench.tracker.set_hidden_games(&[game].into()).unwrap();
+
+        let rewind = bench.tracker.rewind(&Utc).unwrap();
+        assert_eq!(rewind.today, bench.tracker.today(&Utc));
+        assert_eq!(rewind.hidden, BTreeSet::from([game]));
+        let first = &rewind.years[0];
+        let last = &rewind.years[1];
+        assert_eq!(rewind.years.len(), 2);
+        assert!(last.from.year() - first.from.year() >= 2);
+        for shown in &rewind.years {
+            let year = shown.from.year();
+            let stats = bench.tracker.stats(Period::Year { year }, &Utc).unwrap();
+            assert_eq!(
+                (shown.total_ms, shown.sessions, shown.tracking_since),
+                (stats.total_ms, stats.sessions, stats.tracking_since)
+            );
+            assert_eq!(shown.games[0].percent, stats.top[0].percent);
+            // Hidden from the cards, not from the player.
+            assert_eq!((shown.games.len(), shown.empty), (1, None));
+        }
+        assert!(last.total_ms > 0, "the session in progress counts");
+        let sent = serde_json::to_value(&rewind).unwrap();
+        assert_eq!(sent["years"][0]["games"][0]["name"], "Lune Rousse");
+        assert_eq!(sent["choice"]["withNickname"], true);
+    }
+
+    #[test]
     fn the_card_only_names_a_running_game_that_it_counts() {
         let (mut bench, game) = Bench::playing();
         let running = |bench: &mut Bench, opening: u64, period: Period| {
@@ -1323,7 +1388,7 @@ mod tests {
             opened.unwrap().unwrap().running
         };
         assert_eq!(running(&mut bench, 1, Period::Week), Some(1));
-        let year = chrono::Datelike::year(&bench.tracker.today(&Utc)) - 1;
+        let year = bench.tracker.today(&Utc).year() - 1;
         assert_eq!(running(&mut bench, 2, Period::Year { year }), None);
         bench.show(None, 200);
         assert_eq!(running(&mut bench, 3, Period::Week), None);

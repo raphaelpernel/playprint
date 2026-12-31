@@ -73,6 +73,7 @@ fn main() {
             commands::erase_data,
             commands::safety_copy,
             commands::unreadable_files,
+            share::rewind,
             share::open_card,
             share::share_figures,
             share::set_hidden_games,

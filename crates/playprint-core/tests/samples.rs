@@ -255,3 +255,52 @@ fn a_shared_year_has_the_totals_of_apercu() {
         assert_eq!(figures.sessions, stats.sessions);
     }
 }
+
+/// One second before midnight on 31 December, or one after.
+struct NewYear {
+    after: bool,
+}
+
+impl Clock for NewYear {
+    fn now(&self) -> Moment {
+        let midnight = DateTime::parse_from_rfc3339("2027-01-01T00:00:00+01:00").unwrap();
+        Moment {
+            mono_ms: 0,
+            utc_ms: midnight.timestamp_millis() + if self.after { 1_000 } else { -1_000 },
+        }
+    }
+}
+
+/// The way of the app, on both sides of New Year.
+#[test]
+fn the_rewind_of_the_year_has_the_figures_of_apercu() {
+    let sample: Value = serde_json::from_str(include_str!("data/annee.json")).unwrap();
+    let rewind = |after| {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("sample.db")).unwrap();
+        fill(&mut store, &sample);
+        let clock = Box::new(NewYear { after });
+        let tracker = Tracker::new(store, clock, Box::new(SundayEvening)).unwrap();
+        let stats = tracker.stats(Period::Year { year: 2026 }, &Paris).unwrap();
+        let mut rewind = tracker.rewind(&Paris).unwrap();
+        assert_eq!(rewind.years.len(), 1, "2027 has no play yet");
+        let year = rewind.years.remove(0);
+        assert_eq!((year.total_ms, year.sessions), (stats.total_ms, 226));
+        assert_eq!(year.games.len(), stats.games);
+        assert_eq!(year.others, stats.others);
+        for (game, top) in year.games.iter().zip(&stats.top) {
+            assert_eq!(
+                (game.id, game.duration_ms, game.percent),
+                (top.id, top.duration_ms, top.percent)
+            );
+        }
+        for (zone, bar) in year.zones.iter().zip(&stats.bars) {
+            assert_eq!(zone.total_ms, bar.total_ms);
+        }
+        assert!(year.fact.is_some());
+        (rewind.today.to_string(), year)
+    };
+    let (before, after) = (rewind(false), rewind(true));
+    assert_eq!((&*before.0, &*after.0), ("2026-12-31", "2027-01-01"));
+    assert_eq!(before.1, after.1);
+}
