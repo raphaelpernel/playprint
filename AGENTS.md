@@ -67,8 +67,9 @@ Install the tools listed in `README.md`, then `npm ci`.
 ### Privacy and safety
 
 - Local data only: no account, server, telemetry or remote collection. The app works offline once installed.
-- Two kinds of network requests are allowed, and no other: covers and updates. The updates are asked of this repository's releases on GitHub (`src-tauri/src/update/`), always the same address, with nothing about the player, their games or their version. By itself only when `update_check` is `1`: absent means that the player was not told yet. Nothing is downloaded or installed without a click.
-- The signing key: only its public half is in the repository. Never print, copy or commit the private one or its password. A local or insecure address stays in `tauri.test.conf.json`.
+- Two kinds of network requests are allowed, and no other: covers and updates. The updates are asked of this repository's releases on GitHub (`src-tauri/src/update/`), always the same address, with nothing about the player, their games or their version. By itself only when `update_check` is `1` (absent means that the player was not told yet), and never before the tracking was activated once or "Vérifier maintenant" got an answer. Nothing is downloaded or installed without a click.
+- The signing key: only its public half is in the repository. Never print, copy or commit the private one or its password. A local or insecure address stays in `tauri.test.conf.json`, whose public key is never the real one.
+- A setup that leaves this PC holds no path of it: `npm run app:release` refuses it, and any other one goes through `npm run setup:check -- <setup>`.
 - The other requests fetch a cover from Steam (`covers/online.rs`), and only when downloading is allowed (a preference, on by default) and the player has confirmed that game: kept in the first launch, file chosen by hand, or a session that counts. A detected game is not confirmed, an ignored one no longer is. The question is read again before each request and before a result is kept (`Gallery::look`); a command that can take a permission away or change a title also calls `covers::permission_changed`. The engine itself defaults both to no (`Consent`): the shell gives them. Only Steam's public image and title search addresses, over HTTPS, redirections kept on Steam's hosts. A request carries the AppID or the game's title and nothing else: no cookie, identifier or account. Never for an unknown application. No key, no other service. Automated tests use a fake network.
 - Game images are never committed: tests make their own.
 - The app publishes nothing, to Discord or anywhere else. The player shares images themselves.
@@ -134,9 +135,10 @@ Install the tools listed in `README.md`, then `npm ci`.
   - An erasure writes `erase.pending` first, then only goes forward. It is finished at start, before any data is opened.
   - A new table goes in `TABLES` of `store.rs`, else a restore would leave it out. A new file or folder of the data folder must be known by the erasure.
 - Updates are `src-tauri/src/update/`: `mod.rs` decides (no Tauri, no network), `github.rs` asks, downloads and verifies, `shell.rs` links them to the app. The plan of lot 4B has the decisions. Rules to keep:
-  - Never announced by Windows, never during a game: `Tracker::running_game` also knows a game left behind other windows.
+  - Never announced by Windows, never during a game: `Tracker::running_game` also knows a game left behind other windows. `Tracker::open_game` looks at all the programs, only for a click and right before the setup starts: never by itself.
+  - The setup is started from `held.rs`, never by its path once let go. `latest.json` is asked by `github.rs`, which limits its size.
   - `replace_app` in `data.rs` is the only way to install: alone, gate closed, session ended, data copied, game looked at again. Coming back from it means that nothing changed.
   - The setup is started without this start's arguments: `--hidden` would hide the window.
-  - `installer/hooks.nsh` keeps the old program until the new one is in place, and opens it again after a failure.
+  - `installer/hooks.nsh` keeps the old program until the new one has started, opens it again after a failure, and never runs a program that may be broken. `release/hooks.test.mjs` runs its steps on an invented disk: teach it each new instruction.
   - `update_check`, `update_checked` and `update_installing` belong to this PC: a restore keeps them.
 - Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db`, `lot-2b.db`, `lot-2b-empty.db` and `lot-3c.db` were created by the code of those lots: never regenerate them.

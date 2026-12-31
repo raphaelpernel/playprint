@@ -36,7 +36,7 @@ A request leaves only for a game you confirmed: you kept it in the first launch,
 
 ### Updates
 
-Playprint asks GitHub whether a new version exists, shortly after it starts, then once a day. **This is on by default for a new installation**: the switch is in the last step of the first launch and in Réglages. If you already used Playprint, it tells you once and asks nothing by itself before you answer. "Vérifier maintenant" always works.
+Playprint asks GitHub whether a new version exists, shortly after it starts, then once a day. **This is on by default for a new installation**: the switch is in the last step of the first launch and in Réglages. If you already used Playprint, it tells you once and asks nothing by itself before you answer. Nor does it before you activated the tracking or used "Vérifier maintenant", which always works. When you ask for an update, Playprint looks once at the programs that are open, to be sure that none of your games is: it keeps nothing of them.
 
 The request is the same for everyone and says nothing about you or your games, not even your version. A new version is only announced inside the window, never during a game. Nothing is downloaded or installed without a click. Playprint only takes a higher version, from this repository's releases, signed with our key. It ends the session, copies your data, closes, installs and opens again. Whatever fails, the version you have goes on.
 

@@ -22,27 +22,34 @@
 | Subject | Decision |
 | --- | --- |
 | Address | `https://github.com/raphaelpernel/playprint/releases/latest/download/latest.json`. GitHub's "latest" already leaves prereleases out; the comparison refuses them again. The address carries no variable, not even the version. |
-| Where a file may come from | The address in `latest.json` must be under this repository's `releases/download/`. Redirections stay on `github.com` and `*.githubusercontent.com`, over HTTPS. With another endpoint (test identity), only that same origin. |
+| Where a file may come from | The address in `latest.json` must be under this repository's `releases/download/`. Redirections stay, over HTTPS, under this repository's `releases/download/` and `releases/latest/download/`, or on the hosts that serve the files: `release-assets.githubusercontent.com` ("Needed for downloading release assets" in GitHub's documentation, [Self-hosted runners reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners); also where a public release sent us on 2026-12-31) and `objects.githubusercontent.com` (same page, for the updates of GitHub's own runner, which are release files). Never `*.githubusercontent.com`, where anyone can put a file. With another endpoint (test identity), only that same origin. |
+| Size of the answers | `latest.json` is asked by our own request, since the plugin reads an answer of any size: 64 KB at most, whether the size is announced or not. The plugin then compares and chooses as usual (`restore_update`). 2,000 characters of the notes are read, six lines of 160 shown. The setup: 200 MB at most. |
 | Signature | `requireSignedVersion`: the version is inside the signature, so an old signed setup cannot be announced as a new one. |
 | Development build | No endpoint: it must never offer the real setup. |
-| Test identity | Local address and `dangerousInsecureTransportProtocol` only in `tauri.test.conf.json`. A real try replaces the public key by a throwaway one, so our key never signs a test setup. |
-| Consent | One preference, `update_check`: absent = not told yet, `1`, `0`. A new player answers it in the last step of the first launch (on by default). Everyone else sees one notice, and nothing is asked of GitHub by itself before they answer it. "Vérifier maintenant" is a click: it always works. |
+| Test identity | Local address, `dangerousInsecureTransportProtocol` and another public key only in `tauri.test.conf.json`: the key of the automated tests, whose private half no longer exists, so an ordinary test build accepts no setup at all, ours included. A real try replaces it by a throwaway one. |
+| Consent | One preference, `update_check`: absent = not told yet, `1`, `0`. A new player answers it in the last step of the first launch (on by default). Everyone else sees one notice, and nothing is asked of GitHub by itself before they answer it. Allowed or not, nothing either before the tracking was activated once, or GitHub answered to "Vérifier maintenant"; a pause does not stop the checks. "Vérifier maintenant" is a click: it always works. The permission is read again right before the request. |
 | Rhythm | 30 s after the start (Windows may still be connecting), then a day after the last try, whatever its result. A minute-long wait between two looks at the clock. Postponed while a game runs. A failure stays silent. |
-| A game is running | Not only the one in the foreground: the tracker remembers the processes of games it saw, and asks Windows whether they still run. Nothing new is observed. |
+| A game is running | Not only the one in the foreground: the tracker remembers the processes of games it saw, and asks Windows whether they still run. When the player clicks, and again as the very last step before the setup starts, Playprint also looks at the files of all the programs that run (`Tracker::open_game`): a game may have started during the copy, or during a pause, when nothing is observed. Nothing of it is kept, and nothing is looked at before the tracking was activated. A program that Windows refuses to identify is not recognised, as in the tracking. |
 | Game that starts during the download | The download ends, the installation waits for a click once the game is closed (`ready`). |
-| "Plus tard" | Kept in memory for that version: it comes back with the next version or the next start. Réglages always shows it. |
-| Before installing | One lock (`Data::alone`), gate closed, session ended and saved (`Tracker::hold`), game checked again, copy in `copies/Avant mise à jour <date>.playprint` (the last two are kept), mark `update_installing`. Any refusal undoes it all and the tracking goes on. |
-| Launch | By the plugin: `/P /UPDATE /R`, without the arguments of this start, since `--hidden` would hide the window. The icon near the clock is hidden just before, and comes back if Windows refuses. |
-| Setup that fails | `installer/hooks.nsh`: the program is copied before it is replaced, put back if the setup fails, and Playprint is opened again. It finds the mark with another version and says that nothing was installed. |
+| "Plus tard" | Kept in memory for that version: it comes back with the next version or the next start. Réglages always shows it. The daily check and "Vérifier maintenant" go on, also when the file is already there. The same version keeps its file if its signature still matches; any other answer of GitHub takes its place, a version taken back included. |
+| Before installing | One lock (`Data::alone`), gate closed, session ended and saved (`Tracker::hold`), game checked again, copy in `copies/Avant mise à jour <date>.playprint` (the last two are kept, once the new version has started), mark `update_installing`. Any refusal undoes it all and the tracking goes on. |
+| Launch | By us, not by the plugin (`update/held.rs`): the setup is written, kept open against writing and deletion, read again and verified through that handle, then started with `/P /UPDATE /R`. The arguments of this start stay out, since `--hidden` would hide the window. Limit: this is hardening. A program that runs as the player could already replace Playprint itself. The icon near the clock is hidden just before, and comes back if Windows refuses. |
+| Setup that fails | `installer/hooks.nsh`: the program is copied before it is replaced, put back if the setup fails, and Playprint is opened again. It finds the mark with another version and says that nothing was installed. A copy that cannot be put back runs nothing and says so. The new version deletes `.exe.old` when it starts. |
+| Traces of the PC that builds | `trim-paths` in the release profile. `release/traces.mjs` unpacks the setup and refuses it if it finds the user name, the profile or the project's folder. |
 | What belongs to this PC | `update_check`, `update_checked`, `update_installing` stay in a restore, like the pause. After a recovery the notice comes back. |
 | Page rights | None on the plugin: the page only calls our commands. |
+
+## Left for the installer
+
+The next task decides about a setup template of our own. A point for it: today the program is written in place, so a power cut during that second can leave one that does not open, and no hook runs after a power cut. The new program should be written beside, flushed to the disk, then take the place of the old one in one step (`ReplaceFile`, or `MoveFileEx` with replace and write-through). Until then, `docs/RELEASING.md` says what the player does.
 
 ## New dependencies
 
 | Crate | Why | Licence |
 | --- | --- | --- |
 | `tauri-plugin-updater` 2.14, `native-tls` and `system-proxy` only | Chosen by the owner. Windows' own TLS and certificates, like the covers; no `rustls`, no `zip` | MIT or Apache-2.0 |
-| `reqwest` 0.13, no feature | Already there through Tauri. Named only to refuse redirections elsewhere and to limit silences | MIT or Apache-2.0 |
+| `reqwest` 0.13, no feature | Already there through Tauri. Named to ask for `latest.json` with a limit, refuse redirections elsewhere and limit silences | MIT or Apache-2.0 |
+| `tempfile` 3 | Already there through the updater and the tests. The folder of the setup that is about to run | MIT or Apache-2.0 |
 
 No npm package.
 

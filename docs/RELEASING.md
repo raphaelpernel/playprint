@@ -36,7 +36,10 @@ The command above refuses to end if one of these is wrong. `npm run app:release 
 - the setup matches its signature, with the public key of the repository;
 - the address is the one the release will have;
 - the notes fit in the app;
-- the program holds the address of the releases, and not the local one of the tests.
+- the program inside the setup holds the address of the releases, and not the local one of the tests;
+- nothing in the setup tells who built it: neither the Windows user name, nor the user profile, nor the folder of the project, in 8 or 16 bits. The setup is unpacked for that, and only counts are shown. `trim-paths` in `Cargo.toml` keeps them out.
+
+Any other setup meant to be shared goes through the same search: `npm run setup:check -- "<the setup>"`.
 
 What it cannot check: install the setup over the previous version on a PC, by hand, before publishing.
 
@@ -47,6 +50,13 @@ What it cannot check: install the setup over the previous version on a PC, by ha
 3. Do not tick "pre-release": GitHub would not make it the latest one.
 4. Publish. A release without `latest.json` stops every update until the next one: Playprint then says that GitHub does not give the new version.
 5. Open `https://github.com/raphaelpernel/playprint/releases/latest/download/latest.json`: it must show the new version. Then click "Vérifier maintenant" in an older Playprint.
+
+## When a setup is interrupted
+
+- **The setup fails or is closed:** the old program takes its place again and Playprint opens. If it cannot be put back, nothing is run, a message says to install Playprint again, and the old program stays beside, as `playprint.exe.old`.
+- **The power goes out during the second when the program is written:** nothing runs afterwards to repair it, and Playprint may no longer open. The player downloads the setup from the releases page and runs it again, choosing "Ne pas désinstaller". Their hours are elsewhere and untouched, and Playprint also copied them just before. Say it like that to whoever asks.
+
+A replacement that a power cut cannot break needs the new program to be written beside the old one, then to take its name in one step. Tauri's setup template does not work like that: see "Left for the installer" in the plan of lot 4B.
 
 ## Take it back
 

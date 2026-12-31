@@ -62,6 +62,7 @@ Every write to the database, the pictures or Windows' startup list, and how it r
 | Migrations, end of an interrupted erasure or recovery, `tidy` | start | before any other thread and before the page |
 | Choice about updates | command | `Tracking::change` |
 | Date of the last check | updates thread | `Tracking::change`: not written while the gate is closed, the next one will be |
+| Copies made before earlier updates, and the program kept beside | `update::prepare` | at start, before the threads, once the new version runs |
 | Copy before an update, and the mark of the version being installed | `Whole::replace_app` | alone and with the closed gate, after `Tracker::hold`; both undone if the setup does not start |
 | Backup | command | reads only, writes its own files |
 

@@ -37,7 +37,9 @@ Pour revenir en arrière : désinstalle Playprint Test sans cocher la suppressio
     **Attendu :** c'est refusé, et le message dit quel jeu fermer. Le jeu reste ouvert, le suivi continue.
 11. Ferme le jeu, lance la mise à jour, et rouvre le jeu pendant que la barre avance.
     **Attendu :** le téléchargement finit, mais rien ne s'installe. Le bouton « Installer » attend que tu fermes le jeu.
-12. Mets le suivi en pause, ferme la fenêtre avec la croix, rouvre-la depuis l'icône, puis installe.
+12. Mets le suivi en pause, ouvre ton « jeu », puis clique sur « Installer ».
+    **Attendu :** c'est refusé aussi, avec le nom du jeu, même en pause.
+13. Ferme le jeu, laisse le suivi en pause, ferme la fenêtre avec la croix, rouvre-la depuis l'icône, puis installe.
     **Attendu :** après la mise à jour, le suivi est toujours en pause et la fenêtre est visible.
 
 ## Quand ça se passe mal (5 min)
@@ -56,13 +58,15 @@ Reviens à la 9.0.0. Pour chaque ligne, arrête le serveur avec Ctrl+C, relance-
 
 ## Ranger
 
-13. Arrête le serveur, désinstalle Playprint Test en cochant la suppression des données, et supprime le dossier `.validation/update-try`.
+14. Arrête le serveur, désinstalle Playprint Test en cochant la suppression des données, et supprime le dossier `.validation/update-try`.
 
 **Si Playprint Test ne se rouvre pas ou si un total change, arrête-toi là et dis-le-moi.** Ne publie rien avant.
 
 ## Bon à savoir
 
-- Avant chaque installation, Playprint garde une copie de tes données dans son dossier `copies`. Il garde les deux dernières.
-- Si l'installateur s'arrête au milieu, il doit remettre l'ancien programme et rouvrir Playprint, qui dit alors que rien n'a été installé. Ce cas est écrit mais n'a pas été vu en vrai : il est difficile à provoquer sans risque.
+- Avant chaque installation, Playprint garde une copie de tes données dans son dossier `copies`. Une fois la nouvelle version ouverte, il ne garde que les deux dernières.
+- Si l'installateur s'arrête au milieu, il doit remettre l'ancien programme et rouvrir Playprint, qui dit alors que rien n'a été installé. S'il n'y arrive pas, il n'ouvre rien et te demande d'installer Playprint à nouveau. Ces cas ont été simulés, pas vus en vrai.
+- **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le, en choisissant « Ne pas désinstaller ». Tes heures ne sont pas dans ce fichier : elles sont intactes.
+- « Explorer sans activer » : Playprint ne demande rien à GitHub de lui-même tant que tu n'as pas activé le suivi ou cliqué sur « Vérifier maintenant ».
 - La première version qui sait se mettre à jour s'installe encore à la main.
 - Windows peut avertir au premier lancement d'un installateur téléchargé à la main : Playprint n'a pas de certificat payant.
