@@ -22,6 +22,8 @@ export function Rewind(props: {
   onShare: (year: number) => void;
   onGames: () => void;
   onClose: () => void;
+  /** Whether the views fill the window: nothing else speaks then. */
+  onPlaying: (playing: boolean) => void;
 }) {
   const { overview, error } = props;
   const [read, setRead] = useState<{ data?: Data; failure?: string }>({});
@@ -60,6 +62,7 @@ export function Rewind(props: {
         back={props.year}
         onShare={props.onShare}
         onClose={props.onClose}
+        onPlaying={props.onPlaying}
       />
     );
   }

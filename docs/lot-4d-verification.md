@@ -35,4 +35,5 @@ Environ 4 minutes.
 - Le Rewind compte tous tes jeux, même ceux masqués au partage : il est pour toi. L'image partagée, elle, les laisse de côté.
 - Le choix de l'année n'apparaît que si tu as joué pendant au moins deux années.
 - Si Windows est réglé pour réduire les animations, tout s'affiche d'un coup.
+- Une nouvelle version ne se montre pas pendant le Rewind : son message t'attend quand tu le quittes. Si tu viens de cliquer sur « Mettre à jour » ou « Installer », Playprint se ferme quand même dès que tout est prêt, puis se rouvre.
 - Il n'y a aucun son.

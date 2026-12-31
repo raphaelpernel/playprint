@@ -913,6 +913,15 @@ export const STATES: Record<string, State> = {
   rewindAllHidden: rewindState("tout masqué au partage", twelve, { share: { hidden: MANY.slice(0, 12) } }),
   rewindStill: rewindState("mouvements réduits", twelve, { rewind: { still: true } }),
   rewindEmpty: rewindState("jamais joué", []),
+  rewindUpdate: {
+    ...rewindState("nouvelle version prête, à retrouver en partant", twelve),
+    update: { ...available, phase: { kind: "ready" } },
+  },
+  rewindUpdateDone: {
+    ...rewindState("mise à jour faite, à retrouver en partant", twelve),
+    update: { phase: { kind: "idle" }, outcome: { kind: "updated", version: "9.1.0" } },
+  },
+  rewindUpdateEmpty: { ...rewindState("jamais joué, nouvelle version", []), update: available },
   rewindAhead: rewindState("horloge corrigée, rien à montrer", [{ day: "2027-01-01", game: A, minutes: 90 }]),
   rewindInactive: newcomer("Rewind : suivi non activé", known, null),
   rewindRefused: rewindState("illisible, puis réessayé", twelve, {

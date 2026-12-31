@@ -5,7 +5,7 @@ import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { CardChoice, Overview, Period } from "../api";
+import type { CardChoice, Overview, Period, Update } from "../api";
 import { App } from "../App";
 import { figuresOf } from "../preview/figures";
 import { daysOf, idOf, overviewOf, statsOf, TODAY, type Played } from "../preview/history";
@@ -564,6 +564,129 @@ test("Partager opens the card of that year, and its way back the last view", asy
   expect(document.activeElement).toBe(find("#rewind-next"));
   await key("Escape");
   expect(text("h1")).toBe("Réglages");
+});
+
+const UP_TO_DATE: Update = {
+  phase: { kind: "upToDate" },
+  checking: false,
+  offer: null,
+  postponed: false,
+  cancelled: false,
+  failure: null,
+  outcome: null,
+  automatic: true,
+  waiting: false,
+  lastCheckUtcMs: null,
+};
+const offer = { version: "9.1.0", notes: [] };
+const updateTo = async (part: Partial<Update>) => {
+  answers["update_state"] = () => ({ ...UP_TO_DATE, ...part });
+  await act(() => emit("update-changed"));
+  await settle();
+};
+const strip = () => find(".update-strip");
+const UPDATES = /^(download|install|cancel|postpone|dismiss)_update$|^set_update_check$/;
+
+const SAID: [string, Partial<Update>, string][] = [
+  ["a new version", { phase: { kind: "available" }, offer }, "9.1.0 est disponible"],
+  ["one that is ready", { phase: { kind: "ready" }, offer }, "prêt à être installé"],
+  ["a download", { phase: { kind: "downloading", received: 1, total: 4 }, offer }, "Téléchargement"],
+  ["a refusal", { phase: { kind: "ready" }, offer, failure: "Un jeu était ouvert." }, "Un jeu était ouvert."],
+  ["the question", { phase: { kind: "idle" }, automatic: null }, "GitHub"],
+  ["an update that was made", { outcome: { kind: "updated", version: "9.1.0" } }, "est à jour : version 9.1.0"],
+  ["one that was not", { outcome: { kind: "notInstalled", version: "9.1.0" } }, "n’a pas été installé"],
+];
+test.each(SAID)("the Rewind plays without a word of %s, found again on leaving", async (_, part, words) => {
+  await start();
+  await updateTo(part);
+  expect(text(".update-strip")).toContain(words);
+  await click("#nav-rewind");
+  expect(strip()).toBeNull();
+  // Nor when it comes meanwhile, nor for a screen reader.
+  await updateTo(part);
+  const heard = () => [...document.querySelectorAll("[role=status]")].map((one) => one.textContent).join();
+  for (const name of ["ArrowRight", " ", "Enter", "ArrowRight", " "]) {
+    await key(name);
+    expect(strip()).toBeNull();
+    expect(heard()).not.toContain("Playprint 9.1.0");
+  }
+  expect(view()).toBe("print");
+  await click(".rewind-last");
+  await key("Escape");
+  expect(find(".rewind")).toBeNull();
+  expect(text(".update-strip")).toContain(words);
+  expect(document.activeElement).toBe(find("#nav-rewind"));
+  expect(sent.filter((command) => UPDATES.test(command))).toEqual([]);
+});
+
+test("a second click meant for the Rewind does not start the update that comes under it", async () => {
+  await open();
+  await updateTo({ phase: { kind: "ready" }, offer });
+  await click("#rewind-card");
+  await click("#rewind-next");
+  expect(text("#back")).toBe("Rewind");
+  expect(strip()?.hasAttribute("inert")).toBe(true);
+  await settle(800);
+  expect(strip()?.hasAttribute("inert")).toBe(false);
+  await click("#update-now");
+  expect(sent).toContain("install_update");
+  // Back to the last view, and away again.
+  await click("#back");
+  expect(strip()).toBeNull();
+  await click("#rewind-close");
+  expect(strip()?.hasAttribute("inert")).toBe(true);
+});
+
+test("what an update refused is still said after the Rewind", async () => {
+  await start();
+  await updateTo({ phase: { kind: "ready" }, offer });
+  answers["install_update"] = () => {
+    throw "Une autre action est en cours.";
+  };
+  await click("#update-now");
+  await click("#nav-rewind");
+  await click("#rewind-close");
+  expect(text(".update-strip")).toContain("Une autre action est en cours.");
+});
+
+test("without a year to play, the strip stays under the page", async () => {
+  play([]);
+  await open();
+  await updateTo({ phase: { kind: "available" }, offer });
+  expect(find(".rewind-empty")).not.toBeNull();
+  expect(strip()?.hasAttribute("inert")).toBe(false);
+});
+
+test("after a restore or an erasure, the Rewind reads the data that came", async () => {
+  const change = async (played: Played[]) => {
+    play(played);
+    await act(() => emit("overview-changed"));
+    await settle();
+  };
+  await open();
+  await chooseYear("0");
+  await click("#rewind-close");
+  await click("#nav-settings");
+  await click("#erase-data");
+  await click("#confirm-erase");
+  await change([]);
+  await click("#nav-rewind");
+  expect(text(".rewind-empty")).toContain("Ton Rewind t’attend");
+  await change([{ day: "2026-03-02", game: B, minutes: 300 }]);
+  await click("#rewind-start");
+  expect(text("h1")).toBe("Ton année · 2026");
+  expect(text(".rewind-counts")).toContain("1 jeu");
+  // Refused while the data is replaced, then asked again.
+  await click("#rewind-close");
+  answers["rewind"] = () => {
+    throw "Une autre action sur tes données est en cours.";
+  };
+  await click("#nav-rewind");
+  expect(text(".rewind-page")).toContain("Une autre action sur tes données est en cours.");
+  delete answers["rewind"];
+  await change([{ day: "2025-03-02", game: A, minutes: 90 }]);
+  await click("#rewind-retry");
+  expect(text("h1")).toBe("Ton année · 2025");
 });
 
 test("without any play, the page says how to get one, then offers it", async () => {

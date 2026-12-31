@@ -37,8 +37,9 @@ export function Sequence(props: {
   back: number | undefined;
   onShare: (year: number) => void;
   onClose: () => void;
+  onPlaying: (playing: boolean) => void;
 }) {
-  const { rewind, back, onClose } = props;
+  const { rewind, back, onClose, onPlaying } = props;
   const { years } = rewind;
   const [year, setYear] = useState(() =>
     Math.max(0, back === undefined ? years.length - 1 : years.findIndex((one) => yearOf(one) === back)),
@@ -55,6 +56,11 @@ export function Sequence(props: {
   // Another year may have no anecdote.
   const view = views.includes(asked) ? asked : "podium";
   const at = views.indexOf(view);
+
+  useLayoutEffect(() => {
+    onPlaying(true);
+    return () => onPlaying(false);
+  }, [onPlaying]);
 
   // A row that leaves the page says nothing: the hover ends with what showed it.
   const rows = `${view} ${year} ${open}`;

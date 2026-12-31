@@ -58,6 +58,8 @@ export function App() {
   const [period, setPeriod] = useState<Period>({ kind: "week" });
   const [view, setView] = useState<View>(FIRST_VIEW);
   const [adding, setAdding] = useState(false);
+  /** The views of the Rewind are playing, over everything else. */
+  const [rewinding, setRewinding] = useState(false);
   const content = useRef<HTMLElement>(null);
   /** Of Jeux, when a game page was opened. */
   const left = useRef(0);
@@ -250,6 +252,7 @@ export function App() {
             onShare={shareYear}
             onGames={openGames}
             onClose={leaveRewind}
+            onPlaying={setRewinding}
           />
         ) : visit.screen === "overview" ? (
           <Overview
@@ -304,6 +307,7 @@ export function App() {
         <UpdateStrip
           playing={overview.running !== null || overview.status.kind === "inGame"}
           settings={visit.screen === "settings"}
+          away={rewinding}
           onDetails={() => setVisit({ screen: "settings", focus: "part-updates" })}
         />
       )}
