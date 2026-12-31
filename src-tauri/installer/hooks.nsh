@@ -31,15 +31,41 @@ Var StartupCommand
 ; 1 as soon as the program may no longer be whole.
 Var Replacing
 
-; Playprint starts the setup of an update, and only closes once that setup has set
-; the event of Windows named here: a setup that ends before leaves it open. Until
-; then a refusal is a code, which Playprint says in its own words (github.rs), and
-; the setup leaves no window. Empty when the setup was started by hand.
+; Playprint starts the setup of an update, goes on tracking, and gives it three
+; handles (src/update/held.rs). Empty when the setup was started by hand.
+;
+; - WaitedBy, an event: set here once all that can refuse is behind, and nothing
+;   was written.
+; - Decision, a token that Windows gives once: Playprint takes it to authorize this
+;   setup, which takes it to give up. Whoever comes second knows it, so that the
+;   two sides can never decide differently.
+; - Ending: that Playprint, whose end this setup waits for before it writes.
+;
+; Until it is authorized, a refusal is a code, which Playprint says in its own words
+; (github.rs), and the setup leaves no window. After, Playprint is gone: a failure
+; opens it again.
 Var WaitedBy
-Var Sign
+Var Decision
+Var Ending
+Var IsAuthorized
+Var Answer
+Var Program
+Var Needed
+Var Room
 !define NO_ROOM 3
 !define NOT_OURS 4
 !define NOBODY_WAITS 5
+!define NO_PROGRAM 6
+!define NOT_CLOSED 7
+; Playprint copies the player's data meanwhile, which may take long. If it dies, its
+; end is seen at once.
+!ifndef AUTHORIZATION_MS
+  !define AUTHORIZATION_MS 600000
+!endif
+; Once authorized, for Playprint to end.
+!ifndef CLOSING_MS
+  !define CLOSING_MS 30000
+!endif
 
 ; The real Playprint and the one of the tests never share a folder, whether it
 ; comes from an earlier installation, from /D or from the page of the folder. The
@@ -52,6 +78,8 @@ Var Uninstaller
 
 !macro REFUSE_FOLDER_OF_OTHERS
   ${GetOptions} $InstallerArgs "/WAITED=" $WaitedBy
+  ${GetOptions} $InstallerArgs "/DECISION=" $Decision
+  ${GetOptions} $InstallerArgs "/ENDING=" $Ending
   StrCpy $IsOfOthers 0
   ${If} ${FileExists} "$INSTDIR\${OTHER_PROGRAM}"
     StrCpy $IsOfOthers 1
@@ -96,6 +124,12 @@ Var Uninstaller
   SectionEnd
 
   Function .onInstFailed
+    ${If} $WaitedBy != ""
+      ${If} $IsAuthorized <> 1
+        ; Playprint never closed.
+        Return
+      ${EndIf}
+    ${EndIf}
     ${If} $UpdateMode = 1
       ${If} $Replacing = 1
         ClearErrors
@@ -111,9 +145,62 @@ Var Uninstaller
   FunctionEnd
 !macroend
 
+; Everything that can refuse, without writing anything: a copy of the program, and
+; the new one that takes its place, need twice its size and a little more. Then
+; Playprint is told, and decides.
+!macro ASK_PLAYPRINT
+  ClearErrors
+  FileOpen $Program "${PROGRAM}" r
+  ${If} ${Errors}
+    SetErrorLevel ${NO_PROGRAM}
+    Quit
+  ${EndIf}
+  FileSeek $Program 0 END $Needed
+  FileClose $Program
+  IntOp $Needed $Needed / 524288
+  IntOp $Needed $Needed + 16
+  ${GetRoot} "$INSTDIR" $Room
+  ClearErrors
+  ${DriveSpace} "$Room\" "/D=F /S=M" $Room
+  ${IfNot} ${Errors}
+    ${If} $Room < $Needed
+      SetErrorLevel ${NO_ROOM}
+      Quit
+    ${EndIf}
+  ${EndIf}
+  System::Call 'kernel32::SetEvent(p $WaitedBy) i .s'
+  Pop $Answer
+  ${If} $Answer = 0
+    SetErrorLevel ${NOBODY_WAITS}
+    Quit
+  ${EndIf}
+  ; Playprint takes the decision, then ends. This also ends when it dies.
+  System::Call 'kernel32::WaitForSingleObject(p $Ending, i ${AUTHORIZATION_MS}) i .s'
+  Pop $Answer
+  System::Call 'kernel32::WaitForSingleObject(p $Decision, i 0) i .s'
+  Pop $Answer
+  ; 258: already taken, so by Playprint. Any other answer: this setup gives up, and
+  ; Playprint cannot authorize it any more.
+  ${If} $Answer <> 258
+    SetErrorLevel ${NOBODY_WAITS}
+    Quit
+  ${EndIf}
+  StrCpy $IsAuthorized 1
+  System::Call 'kernel32::WaitForSingleObject(p $Ending, i ${CLOSING_MS}) i .s'
+  Pop $Answer
+  ${If} $Answer <> 0
+    nsis_tauri_utils::RunAsUser "${PROGRAM}" ""
+    SetErrorLevel ${NOT_CLOSED}
+    Quit
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ; "Ignore" would end on a program that is half the old one.
   AllowSkipFiles off
+  ${If} $WaitedBy != ""
+    !insertmacro ASK_PLAYPRINT
+  ${EndIf}
   ${If} $UpdateMode = 1
     ${If} ${FileExists} "${PROGRAM}"
       Delete "${PROGRAM}.old.part"
@@ -126,6 +213,8 @@ Var Uninstaller
       ${If} ${Errors}
         Delete "${PROGRAM}.old.part"
         ${If} $WaitedBy != ""
+          ; Nothing was replaced: Playprint opens again without waiting for a click.
+          nsis_tauri_utils::RunAsUser "${PROGRAM}" ""
           SetErrorLevel ${NO_ROOM}
           Quit
         ${EndIf}
@@ -133,20 +222,6 @@ Var Uninstaller
       ${EndIf}
     ${EndIf}
     StrCpy $Replacing 1
-  ${EndIf}
-  ; Everything that could refuse is behind: Playprint may close. Tauri's template
-  ; waits for its end right after, then writes the new program.
-  ${If} $WaitedBy != ""
-    System::Call 'kernel32::OpenEventW(i 2, i 0, w "$WaitedBy") p .s'
-    Pop $Sign
-    ${If} $Sign = 0
-      ; It gave up, or was closed: nothing changes any more.
-      Delete "${PROGRAM}.old"
-      SetErrorLevel ${NOBODY_WAITS}
-      Quit
-    ${EndIf}
-    System::Call 'kernel32::SetEvent(p $Sign)'
-    System::Call 'kernel32::CloseHandle(p $Sign)'
   ${EndIf}
 !macroend
 

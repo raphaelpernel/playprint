@@ -1,5 +1,5 @@
 ; The steps of installer/hooks.nsh, run by Windows on invented folders: see
-; installer.test.mjs. It installs nothing and shows nothing.
+; installer.test.mjs, and update/held/tests.rs for those shared with Playprint. It installs nothing and shows nothing.
 Unicode true
 SilentInstall silent
 RequestExecutionLevel user

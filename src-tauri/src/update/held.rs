@@ -1,26 +1,50 @@
-//! The setup, between the moment it is written and the moment it runs.
+//! The setup, from the moment it is written to the moment it is let go.
 //!
 //! The file is kept open against writing and deletion, read again through that
 //! same handle, and started from there: what runs is what was verified. A program
 //! that runs as the player could still replace Playprint itself.
 //!
-//! Starting is not enough to leave the player to it: the setup says that it is
-//! under way through an event of Windows, whose name it is given
-//! (`installer/hooks.nsh`). Without that sign it is ended, and Playprint stays.
+//! Then the two sides agree, with two events that have no name and that only the
+//! setup is given (`Signals`): there is nothing to find, to take or to imitate.
+//!
+//! - `ready`: the setup did all that can refuse, and wrote nothing.
+//! - `decision`: a token that Windows gives once. Playprint takes it to authorize
+//!   the setup (`Running::authorize`), the setup takes it to give up
+//!   (`installer/hooks.nsh`). Whoever comes second knows it: the two sides can
+//!   never decide differently.
+//!
+//! The setup writes nothing before Playprint has ended. Until it is authorized, it
+//! ends with all that it started (`Drop`).
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
-use std::process::{Child, Command};
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation, WAIT_OBJECT_0,
+};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
-use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
-use windows::core::HSTRING;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JobObjectBasicAccountingInformation, QueryInformationJobObject, TerminateJobObject,
+};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetCurrentProcessId, GetExitCodeProcess, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, ResumeThread, STARTUPINFOEXW, STARTUPINFOW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject,
+};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
+
+/// For what was ended by force to be gone.
+const END_PATIENCE: Duration = Duration::from_secs(10);
 
 pub struct Held {
     // Closed before its folder is deleted.
@@ -29,14 +53,32 @@ pub struct Held {
     _folder: TempDir,
 }
 
-/// What became of a program that was started.
-#[derive(Debug)]
-pub enum Start {
-    /// It gave the sign, and still runs.
-    UnderWay(Child),
+/// What the setup is given, as the numbers that Windows knows them by in it.
+pub struct Signals {
+    pub ready: usize,
+    pub decision: usize,
+    /// This Playprint, only to see it end.
+    pub ending: usize,
+}
+
+/// A program at work, that waits to be authorized.
+pub struct Running {
+    /// It, and all that it starts.
+    job: OwnedHandle,
+    process: OwnedHandle,
+    ready: OwnedHandle,
+    decision: OwnedHandle,
+    is_authorized: bool,
+    // Windows keeps the file of a program that runs: dropped after `drop`.
+    _held: Held,
+}
+
+/// Why a program is not left to go on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stop {
     /// It ended by itself, with this code.
-    Ended(Option<i32>),
-    /// It never gave the sign, and was ended.
+    Ended(u32),
+    /// It did not answer in time, or gave up.
     Silent,
 }
 
@@ -68,124 +110,244 @@ impl Held {
         Ok(bytes)
     }
 
-    /// Comes back with the sign, the end of the program, or its end by force
-    /// once `patience` is over. `arguments` gets the name of the event to set.
+    /// Starts it, with what `arguments` makes of its signals. `ending` is the
+    /// program whose end the setup waits for.
     pub fn start(
-        &self,
-        patience: Duration,
-        arguments: impl FnOnce(&str) -> Vec<String>,
-    ) -> io::Result<Start> {
-        // Chosen at random with the folder: nobody else has it.
-        let name = self.path.parent().and_then(|folder| folder.file_name());
-        let name = name.unwrap_or_default().to_string_lossy();
-        // SAFETY: the name outlives the call, and the handle is only owned here.
-        let sign = unsafe {
-            let sign = CreateEventW(None, true, false, &HSTRING::from(&*name))?;
-            OwnedHandle::from_raw_handle(sign.0)
+        self,
+        ending: &OwnedHandle,
+        arguments: impl FnOnce(&Signals) -> String,
+    ) -> io::Result<Running> {
+        let (ready, decision) = (event(false)?, event(true)?);
+        let given = [handle(&ready), handle(&decision), handle(ending)];
+        let [ready_number, decision_number, ending_number] =
+            given.map(|handle| handle.0.expose_provenance());
+        let arguments = arguments(&Signals {
+            ready: ready_number,
+            decision: decision_number,
+            ending: ending_number,
+        });
+        // SAFETY: no attribute and no name, and the handle is only owned here.
+        let job = unsafe { OwnedHandle::from_raw_handle(CreateJobObjectW(None, None)?.0) };
+        let line = format!("\"{}\" {arguments}", self.path.display());
+        let (process, thread) = suspended(&self.path, &line, &given)?;
+        // SAFETY: both handles are open.
+        if let Err(error) = unsafe { AssignProcessToJobObject(handle(&job), handle(&process)) } {
+            // SAFETY: the same. It did not run yet.
+            let _ = unsafe { TerminateProcess(handle(&process), 1) };
+            return Err(error.into());
+        }
+        let running = Running {
+            job,
+            process,
+            ready,
+            decision,
+            is_authorized: false,
+            _held: self,
         };
-        let mut child = Command::new(&self.path).args(arguments(&name)).spawn()?;
-        let both = [sign.as_raw_handle(), child.as_raw_handle()].map(HANDLE);
-        let patience = u32::try_from(patience.as_millis()).unwrap_or(u32::MAX - 1);
-        // SAFETY: both handles stay open until the end of the call.
-        let first = unsafe { WaitForMultipleObjects(&both, false, patience) };
-        // Also after the sign: it may have given it and died.
-        if first != WAIT_TIMEOUT
-            && let Some(status) = child.try_wait()?
-        {
-            return Ok(Start::Ended(status.code()));
+        // SAFETY: the thread is open, and suspended since it was made.
+        if unsafe { ResumeThread(handle(&thread)) } == u32::MAX {
+            return Err(io::Error::last_os_error());
         }
-        if first == WAIT_OBJECT_0 {
-            return Ok(Start::UnderWay(child));
-        }
-        // Too late, or Windows does not say: never two programs at work.
-        child.kill()?;
-        child.wait()?;
-        Ok(Start::Silent)
+        Ok(running)
     }
+}
+
+impl Running {
+    /// Waits for it to be ready. Nothing is decided yet.
+    pub fn wait_until_ready(&self, patience: Duration) -> Result<(), Stop> {
+        let both = [handle(&self.ready), handle(&self.process)];
+        // SAFETY: both handles stay open until the end of the call.
+        let first = unsafe { WaitForMultipleObjects(&both, false, millis(patience)) };
+        // It may have been ready, and died.
+        match self.ended() {
+            Some(code) => Err(Stop::Ended(code)),
+            None if first == WAIT_OBJECT_0 => Ok(()),
+            None => Err(Stop::Silent),
+        }
+    }
+
+    /// The only point of decision: once this is `Ok`, this Playprint has to end,
+    /// and the setup goes on. Else the setup writes nothing, ever.
+    pub fn authorize(&mut self) -> Result<(), Stop> {
+        self.authorize_after(|| ())
+    }
+
+    /// `taken` is called right after the decision, for the tests.
+    fn authorize_after(&mut self, taken: impl FnOnce()) -> Result<(), Stop> {
+        let is_taken = take(&self.decision);
+        taken();
+        // Dead, it wrote nothing: it was still waiting for our end.
+        if let Some(code) = self.ended() {
+            return Err(Stop::Ended(code));
+        }
+        if !is_taken {
+            return Err(Stop::Silent);
+        }
+        self.is_authorized = true;
+        Ok(())
+    }
+
+    fn ended(&self) -> Option<u32> {
+        let process = handle(&self.process);
+        // SAFETY: the process is open, and `code` lives through the call.
+        unsafe {
+            if WaitForSingleObject(process, 0) != WAIT_OBJECT_0 {
+                return None;
+            }
+            let mut code = 0;
+            let read = GetExitCodeProcess(process, &raw mut code);
+            Some(read.map_or(1, |()| code))
+        }
+    }
+
+    /// Ends it and all that it started, in a bounded time.
+    fn end(&self) {
+        let limit = Instant::now() + END_PATIENCE;
+        // SAFETY: both handles are open.
+        unsafe {
+            let _ = TerminateJobObject(handle(&self.job), 1);
+            WaitForSingleObject(handle(&self.process), millis(END_PATIENCE));
+        }
+        while count_of(&self.job) > 0 && Instant::now() < limit {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if !self.is_authorized {
+            self.end();
+        }
+    }
+}
+
+/// How many of its programs still run.
+fn count_of(job: &OwnedHandle) -> u32 {
+    let mut all = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: `all` is what this question fills, with its size.
+    let read = unsafe {
+        QueryInformationJobObject(
+            Some(handle(job)),
+            JobObjectBasicAccountingInformation,
+            (&raw mut all).cast(),
+            size_of_val(&all) as u32,
+            None,
+        )
+    };
+    read.map_or(0, |()| all.ActiveProcesses)
+}
+
+/// This Playprint, for the setup to see it end.
+pub fn own_process() -> io::Result<OwnedHandle> {
+    // SAFETY: the handle is only owned here.
+    unsafe {
+        let own = OpenProcess(PROCESS_SYNCHRONIZE, false, GetCurrentProcessId())?;
+        Ok(OwnedHandle::from_raw_handle(own.0))
+    }
+}
+
+/// Everything is saved. An ordinary exit first waits for what other threads may be
+/// holding, and could never come.
+pub fn end_now() -> ! {
+    // SAFETY: this is the end of this process.
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
+}
+
+/// Without a name: nothing can be there before, and nobody else can open it.
+/// `is_token`: set, for the first who takes it.
+fn event(is_token: bool) -> io::Result<OwnedHandle> {
+    // SAFETY: the handle is only owned here.
+    unsafe {
+        let event = CreateEventW(None, !is_token, is_token, None)?;
+        Ok(OwnedHandle::from_raw_handle(event.0))
+    }
+}
+
+/// Windows answers yes once, whoever asks, and in whatever order.
+fn take(decision: &OwnedHandle) -> bool {
+    // SAFETY: the handle is open.
+    unsafe { WaitForSingleObject(handle(decision), 0) == WAIT_OBJECT_0 }
+}
+
+fn handle(owned: &OwnedHandle) -> HANDLE {
+    HANDLE(owned.as_raw_handle())
+}
+
+fn millis(patience: Duration) -> u32 {
+    // The last value would mean "for ever".
+    u32::try_from(patience.as_millis()).unwrap_or(u32::MAX - 1)
+}
+
+/// The program and its first thread, that does not run yet. It gets the handles of
+/// `given` and no other one of this process.
+fn suspended(path: &Path, line: &str, given: &[HANDLE]) -> io::Result<(OwnedHandle, OwnedHandle)> {
+    let mut size = 0;
+    // SAFETY: only asks for the size, which it says by an error.
+    let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &raw mut size) };
+    let mut room = vec![0_usize; size.div_ceil(size_of::<usize>())];
+    let list = LPPROC_THREAD_ATTRIBUTE_LIST(room.as_mut_ptr().cast());
+    let inherit = |flags: HANDLE_FLAGS| {
+        // SAFETY: the handles of `given` are open.
+        let set =
+            |own: &HANDLE| unsafe { SetHandleInformation(*own, HANDLE_FLAG_INHERIT.0, flags) };
+        given.iter().try_for_each(set)
+    };
+    let (path, mut line) = (HSTRING::from(path), wide(line));
+    let mut made = PROCESS_INFORMATION::default();
+    // SAFETY: `room` has the size that Windows asked for. It, `given`, the path and
+    // the line live until the list is deleted. The two handles are only owned here.
+    unsafe {
+        InitializeProcThreadAttributeList(Some(list), 1, None, &raw mut size)?;
+        let started = UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            Some(given.as_ptr().cast()),
+            size_of_val(given),
+            None,
+            None,
+        )
+        .and_then(|()| inherit(HANDLE_FLAG_INHERIT))
+        .and_then(|()| {
+            let start = STARTUPINFOEXW {
+                StartupInfo: STARTUPINFOW {
+                    cb: size_of::<STARTUPINFOEXW>() as u32,
+                    ..Default::default()
+                },
+                lpAttributeList: list,
+            };
+            CreateProcessW(
+                PCWSTR(path.as_ptr()),
+                Some(PWSTR(line.as_mut_ptr())),
+                None,
+                None,
+                true,
+                // No console: only the tests start a program that has one.
+                CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                None,
+                None,
+                &raw const start.StartupInfo,
+                &raw mut made,
+            )
+        });
+        // No other program that Playprint starts meanwhile needs them.
+        let _ = inherit(HANDLE_FLAGS(0));
+        DeleteProcThreadAttributeList(list);
+        started?;
+        Ok((
+            OwnedHandle::from_raw_handle(made.hProcess.0),
+            OwnedHandle::from_raw_handle(made.hThread.0),
+        ))
+    }
+}
+
+fn wide(line: &str) -> Vec<u16> {
+    line.encode_utf16().chain([0]).collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::time::Instant;
-
-    use super::*;
-
-    const LONG: Duration = Duration::from_secs(20);
-
-    /// A program of Windows that shows nothing.
-    fn harmless(name: &str) -> Vec<u8> {
-        let system = std::env::var("SystemRoot").unwrap();
-        fs::read(format!(r"{system}\System32\{name}")).unwrap()
-    }
-
-    fn told(arguments: &[&str]) -> Vec<String> {
-        arguments.iter().map(ToString::to_string).collect()
-    }
-
-    #[test]
-    fn what_is_held_cannot_be_changed_and_still_runs() {
-        let program = harmless("cmd.exe");
-        let held = Held::write("essai.exe", &program).unwrap();
-        assert!(held.read().unwrap() == program);
-        let folder = held.path.parent().unwrap().to_path_buf();
-        assert!(fs::write(&held.path, "autre").is_err());
-        assert!(OpenOptions::new().append(true).open(&held.path).is_err());
-        assert!(fs::remove_file(&held.path).is_err());
-        assert!(fs::rename(&held.path, folder.join("autre.exe")).is_err());
-        let elsewhere = folder.with_extension("autre");
-        assert!(fs::rename(&folder, elsewhere).is_err());
-
-        let start = held.start(LONG, |_| told(&["/d", "/c", "exit 7"]));
-        assert!(matches!(start.unwrap(), Start::Ended(Some(7))));
-        assert!(fs::read(&held.path).unwrap() == program);
-        // Not started, or refused: nothing is left.
-        drop(held);
-        assert!(!folder.exists());
-    }
-
-    #[test]
-    fn what_is_not_a_program_does_not_start() {
-        let held = Held::write("essai.exe", b"rien").unwrap();
-        assert!(held.start(LONG, |_| Vec::new()).is_err());
-    }
-
-    #[test]
-    fn a_program_that_never_answers_is_ended() {
-        let held = Held::write("essai.exe", &harmless("PING.EXE")).unwrap();
-        let folder = held.path.parent().unwrap().to_path_buf();
-        let since = Instant::now();
-        let patience = Duration::from_millis(600);
-        let start = held.start(patience, |_| told(&["-n", "60", "127.0.0.1"]));
-        assert!(matches!(start.unwrap(), Start::Silent));
-        assert!(since.elapsed() >= patience && since.elapsed() < LONG / 2);
-        // Windows keeps the file of a program that runs.
-        drop(held);
-        assert!(!folder.exists());
-    }
-
-    /// Gives the sign as the setup does, then stays for a moment.
-    fn signs(name: &str, then: &str) -> Vec<String> {
-        let set = format!("[Threading.EventWaitHandle]::OpenExisting('{name}').Set();{then}");
-        let shell = ["/d", "/c", "powershell", "-NoProfile", "-Command"];
-        [told(&shell), vec![set]].concat()
-    }
-
-    #[test]
-    fn a_program_that_answers_is_let_go() {
-        let held = Held::write("essai.exe", &harmless("cmd.exe")).unwrap();
-        let start = held.start(LONG, |name| signs(name, "Start-Sleep(3)"));
-        let Start::UnderWay(mut child) = start.unwrap() else {
-            panic!("not under way");
-        };
-        assert!(child.try_wait().unwrap().is_none(), "it goes on alone");
-        assert!(child.wait().unwrap().success());
-    }
-
-    #[test]
-    fn two_starts_never_share_their_sign() {
-        let one = Held::write("essai.exe", b"").unwrap();
-        let two = Held::write("essai.exe", b"").unwrap();
-        assert_ne!(one.path.parent(), two.path.parent());
-    }
-}
+mod tests;

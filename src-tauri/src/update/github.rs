@@ -9,9 +9,10 @@
 use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::pin::pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::task::Poll;
+use std::thread;
 use std::time::Duration;
 
 use reqwest::header::ACCEPT;
@@ -21,7 +22,7 @@ use serde_json::Value;
 use tauri::{AppHandle, Runtime, Url, async_runtime};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
-use super::held::{Held, Start};
+use super::held::{self, Held, Signals, Stop};
 use super::{Cancel, Launch, Problem, Release, Source};
 use crate::tray;
 
@@ -39,14 +40,19 @@ const MAX_ANSWER: usize = 64 << 10;
 /// Installs without a question, says that it is an update, and opens Playprint
 /// again. The arguments of this start stay out: "--hidden" would hide the window
 /// that the player waits for.
-const ARGUMENTS: [&str; 3] = ["/P", "/UPDATE", "/R"];
-/// Followed by the name of the event that the setup sets once it is under way:
-/// see `installer/hooks.nsh`, which ends with one of these codes otherwise.
-const SIGN: &str = "/WAITED=";
-const NO_ROOM: i32 = 3;
-const NOT_OURS: i32 = 4;
-/// Until that sign. Windows may look at the whole file before it lets it start.
-const SIGN_PATIENCE: Duration = Duration::from_mins(1);
+const ARGUMENTS: &str = "/P /UPDATE /R";
+/// Each followed by one of the `Signals`: see `installer/hooks.nsh`, which ends
+/// with one of these codes when it refuses.
+const READY: &str = "/WAITED=";
+const DECISION: &str = "/DECISION=";
+const ENDING: &str = "/ENDING=";
+const NO_ROOM: u32 = 3;
+const NOT_OURS: u32 = 4;
+/// Until the setup is ready. Windows may look at the whole file before it lets it
+/// start. The tracking goes on meanwhile.
+const READY_PATIENCE: Duration = Duration::from_mins(1);
+/// For the icon near the clock to go. The page may be waiting for us.
+const ICON_PATIENCE: Duration = Duration::from_secs(2);
 /// For the whole answer about the last version.
 const CHECK_PATIENCE: Duration = Duration::from_secs(30);
 const CONNECT_PATIENCE: Duration = Duration::from_secs(10);
@@ -244,19 +250,14 @@ impl<R: Runtime> Release for Found<R> {
         if !written.starts_with(PROGRAM) {
             return Err(Problem::Forged);
         }
-        Ok(Box::new(move || {
-            let started = held.start(SIGN_PATIENCE, |sign| {
-                let own = ARGUMENTS.map(str::to_owned).into_iter();
-                own.chain([format!("{SIGN}{sign}")]).collect()
-            });
-            if let Ok(Start::UnderWay(setup)) = started {
-                // It goes on without this Playprint.
-                drop(setup);
-                // Else it stays near the clock until the mouse goes over it.
-                tray::set_visible(&self.app, false);
-                std::process::exit(0);
-            }
-            of_start(&started)
+        let started = held::own_process().and_then(|own| held.start(&own, arguments));
+        let mut setup = started.map_err(|error| of_disk(&error))?;
+        let ready = setup.wait_until_ready(READY_PATIENCE);
+        ready.map_err(|stop| of_stop(&stop))?;
+        // Dropped without having been authorized, the setup ends.
+        Ok(Box::new(move || match setup.authorize() {
+            Ok(()) => close(&self.app),
+            Err(stop) => of_stop(&stop),
         }))
     }
 }
@@ -286,13 +287,35 @@ fn of_download(error: &Error) -> Problem {
     }
 }
 
+pub(super) fn arguments(signals: &Signals) -> String {
+    let Signals {
+        ready,
+        decision,
+        ending,
+    } = signals;
+    format!("{ARGUMENTS} {READY}{ready} {DECISION}{decision} {ENDING}{ending}")
+}
+
+/// The setup is authorized, and waits for our end: nothing may hold it back.
+fn close<R: Runtime>(app: &AppHandle<R>) -> ! {
+    let (hidden, is_hidden) = mpsc::channel();
+    let app = app.clone();
+    // Else it stays near the clock until the mouse goes over it. Asked of the
+    // thread of the window, which may be waiting for the end of this.
+    thread::spawn(move || {
+        tray::set_visible(&app, false);
+        let _ = hidden.send(());
+    });
+    let _ = is_hidden.recv_timeout(ICON_PATIENCE);
+    held::end_now()
+}
+
 /// Why this Playprint stays.
-fn of_start(started: &io::Result<Start>) -> Problem {
-    match started {
-        Err(error) => of_disk(error),
-        Ok(Start::Ended(Some(NO_ROOM))) => Problem::Full,
-        Ok(Start::Ended(Some(NOT_OURS))) => Problem::Elsewhere,
-        Ok(_) => Problem::Stopped,
+fn of_stop(stop: &Stop) -> Problem {
+    match stop {
+        Stop::Ended(NO_ROOM) => Problem::Full,
+        Stop::Ended(NOT_OURS) => Problem::Elsewhere,
+        _ => Problem::Stopped,
     }
 }
 

@@ -108,20 +108,12 @@ describe.skipIf(!makensis || !plugin)("on this Windows", () => {
     }
   }, 60_000);
 
-  test("an update gives its sign once the old program is kept, and stops if nobody waits", () => {
-    const place = holding(TEST.program);
-    const name = `playprint-essai-${process.pid}`;
-    const probe = join(folder, `${TEST.product}.exe`);
-    const script = `
-      $sign = New-Object Threading.EventWaitHandle $false, 'ManualReset', '${name}'
-      $one = Start-Process '${probe}' '/UPDATE /WAITED=${name} /D=${place}' -PassThru -Wait
-      "$($one.ExitCode) $($sign.WaitOne(0))"`;
-    const said = run("powershell", "-NoProfile", "-Command", script);
-    expect(said.stdout.trim(), said.stderr).toBe("0 True");
-    expect(readdirSync(place).sort()).toEqual([TEST.program, `${TEST.program}.old`, "written.txt"]);
-
-    const alone = holding(TEST.program);
-    expect(start(TEST, alone, "/UPDATE", `/WAITED=${name}`)).toBe(5);
-    expect(readdirSync(alone)).toEqual([TEST.program]);
+  // With a Playprint that waits: src-tauri/src/update/held/tests.rs.
+  test("an update that no Playprint waits for touches nothing", () => {
+    for (const signals of ["/WAITED=playprint-personne", "/WAITED=1 /DECISION=2 /ENDING=3"]) {
+      const alone = holding(TEST.program);
+      expect(start(TEST, alone, "/UPDATE", signals)).toBe(5);
+      expect(readdirSync(alone)).toEqual([TEST.program]);
+    }
   }, 60_000);
 });

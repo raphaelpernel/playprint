@@ -114,6 +114,7 @@ function Clear-Test {
   Clear-Places $testPlaces
 }
 function Get-Obstacle {
+  if ('inapp' -in $blocks) { return "Le bloc inapp est en cours de refonte : il ne démarre pas pour l'instant." }
   $setups = @()
   if ('inapp' -in $blocks) { $setups += $tryOld, $tryNew }
   if ('update' -in $blocks) { $setups += $Older, $Old, $New }

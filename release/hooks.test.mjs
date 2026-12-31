@@ -18,12 +18,13 @@ const between = (start, end) => {
 const steps = (name) =>
   name.startsWith(".") ? between(`Function ${name}`, "FunctionEnd") : between(`!macro ${name}`, "!macroend");
 
-/** `fails` says which steps do: "Rename playprint.exe.old". `waits` is the event of
- *  the Playprint that started the setup, `keys` what Windows says of each product. */
-function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { waits, keys = {} } = {}) {
+/** `fails` says which steps do: "Rename playprint.exe.old". `by` is the Playprint
+ *  that started the setup, `keys` what Windows says of each product, `free` the room
+ *  on the disk in MB. The program weighs 20 MB. */
+function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = {}, free = 1000, only } = {}) {
   const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables, signs: 0 };
   const stack = [];
-  const names = { NO_ROOM: "3", NOT_OURS: "4", NOBODY_WAITS: "5", PRODUCTNAME: "Playprint" };
+  const names = { NO_ROOM: "3", NOT_OURS: "4", NOBODY_WAITS: "5", NO_PROGRAM: "6", NOT_CLOSED: "7", PRODUCTNAME: "Playprint" };
   Object.assign(names, { OTHER_PRODUCT: "Playprint Test", OTHER_PROGRAM: "playprint-test.exe" });
   const words = (line) =>
     [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(([, quoted, single, word]) =>
@@ -36,6 +37,7 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { waits, keys
   const holds = ([what, sign, value]) => {
     if (what === "${Errors}") return pc.errors;
     if (what === "${FileExists}") return sign in pc.disk;
+    if (sign === "<") return Number(variables[what]) < Number(variables[value]);
     const is = (variables[what] ?? "") === value;
     if (sign === "=" || sign === "==") return is;
     if (sign === "<>" || sign === "!=") return !is;
@@ -89,7 +91,27 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { waits, keys
           pc.said.push(files[1]);
           break;
         case "${GetOptions}":
-          variables[rest[2]] = waits ?? "";
+          variables[rest[2]] = by ? rest[1] : "";
+          break;
+        case "FileOpen":
+          if (!(files[1] in pc.disk) || !works(step, files[1])) pc.errors = true;
+          break;
+        case "FileSeek":
+          variables[rest[3]] = String(20 << 20);
+          break;
+        case "FileClose":
+        case "${GetRoot}":
+          break;
+        case "${DriveSpace}":
+          variables[rest[2]] = String(free);
+          break;
+        case "IntOp": {
+          const [left, right] = [rest[1], rest[3]].map((word) => Number(variables[word] ?? word));
+          variables[rest[0]] = String(rest[2] === "/" ? Math.trunc(left / right) : left + right);
+          break;
+        }
+        case "!insertmacro":
+          run(rest[0]);
           break;
         case "ReadRegStr": {
           const of = rest[2].split("\\").pop();
@@ -97,9 +119,17 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { waits, keys
           break;
         }
         case "System::Call":
-          if (rest[0].includes("OpenEventW")) stack.push(pc.isGone ? "0" : "7");
-          else if (rest[0].includes("SetEvent")) pc.signs++;
-          else expect(rest[0]).toContain("CloseHandle");
+          if (rest[0].includes("SetEvent(p $WaitedBy)")) {
+            pc.signs++;
+            pc.diskThen = { ...pc.disk };
+            stack.push(by.isGone ? "0" : "1");
+          } else if (rest[0].includes("WaitForSingleObject(p $Ending")) {
+            stack.push(by.stays ? "258" : "0");
+          } else {
+            expect(rest[0]).toContain("WaitForSingleObject(p $Decision, i 0)");
+            // Given to whoever asks first.
+            stack.push(by.authorizes ? "258" : "0");
+          }
           break;
         case "Pop":
           variables[rest[0]] = stack.pop();
@@ -120,12 +150,14 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { waits, keys
     }
     return true;
   };
-  pc.isGone = fails.includes("wait");
+  if (only) {
+    run(only);
+    return pc;
+  }
   // As in Tauri's template: our section, the hook, the file, the other hook.
   try {
     run("REFUSE_FOLDER_OF_OTHERS");
     if (run("NSIS_HOOK_PREINSTALL")) {
-      pc.signsBefore = pc.signs;
       pc.disk[PROGRAM] = fails.includes("File") ? "half" : "new";
       if (!fails.includes("File")) return run("NSIS_HOOK_POSTINSTALL"), pc;
     }
@@ -174,26 +206,49 @@ test("a setup run by hand opens nothing after a failure", () => {
   expect([pc.ran, pc.said]).toEqual([[], []]);
 });
 
-const waited = { $UpdateMode: "1" };
+const update = (disk, fails, by, more) => setup(disk, fails, { $UpdateMode: "1" }, { by, ...more });
+const yes = { authorizes: true };
+const failed = (variables) => setup({ [PROGRAM]: "old" }, [], variables, { only: ".onInstFailed" }).ran;
 
-test("Playprint is told to close once everything that can refuse is behind", () => {
-  const pc = setup({ [PROGRAM]: "old" }, [], { ...waited }, { waits: "e" });
-  expect([pc.signs, pc.signsBefore, pc.code]).toEqual([1, 1, undefined]);
+test("the setup writes nothing until Playprint authorizes it and ends", () => {
+  const pc = update({ [PROGRAM]: "old", [OLD]: "older" }, [], yes);
+  expect([pc.signs, pc.diskThen, pc.code]).toEqual([1, { [PROGRAM]: "old", [OLD]: "older" }, undefined]);
   expect(pc.disk).toEqual({ [PROGRAM]: "new", [OLD]: "old" });
-  // Later, it is closed: the setup opens it again.
-  const late = setup({ [PROGRAM]: "old" }, ["File"], { ...waited }, { waits: "e" });
-  expect([late.disk, late.ran, late.signs]).toEqual([{ [PROGRAM]: "old" }, ["old"], 1]);
 });
 
-test("a setup that stops before that opens nothing: Playprint never closed", () => {
-  for (const [fails, code] of [
-    [`CopyFiles ${PROGRAM}`, "3"],
-    [`Rename ${OLD}.part`, "3"],
-    ["wait", "5"],
+test("without an authorization the setup touches nothing and opens nothing", () => {
+  const disk = { [PROGRAM]: "old", [OLD]: "older" };
+  for (const [name, code, signs, fails, by, more] of [
+    ["not authorized", "5", 1, [], {}],
+    ["nobody there", "5", 1, [], { isGone: true, authorizes: true }],
+    ["unreadable program", "6", 0, [`FileOpen ${PROGRAM}`], yes],
+    ["no room", "3", 0, [], yes, { free: 55 }],
   ]) {
-    const pc = setup({ [PROGRAM]: "old" }, [fails], { ...waited }, { waits: "e" });
-    expect([pc.disk, pc.ran, pc.said, pc.signs, pc.code], fails).toEqual([{ [PROGRAM]: "old" }, [], [], 0, code]);
+    const pc = update(disk, fails, by, more);
+    expect([pc.disk, pc.ran, pc.said, pc.signs, pc.code], name).toEqual([disk, [], [], signs, code]);
   }
+  expect(update(disk, [], yes, { free: 56 }).disk[PROGRAM]).toBe("new");
+  const missing = update({}, [], yes);
+  expect([missing.disk, missing.ran, missing.code]).toEqual([{}, [], "6"]);
+});
+
+test("once authorized, a failure opens the Playprint that is there", () => {
+  for (const [fails, by, code] of [
+    [[`CopyFiles ${PROGRAM}`], yes, "3"],
+    [[`Rename ${OLD}.part`], yes, "3"],
+    [[], { authorizes: true, stays: true }, "7"],
+    [["File"], yes, undefined],
+  ]) {
+    const pc = update({ [PROGRAM]: "old" }, fails, by);
+    expect([pc.disk, pc.ran, pc.said, pc.code], code).toEqual([{ [PROGRAM]: "old" }, ["old"], [], code]);
+  }
+});
+
+test("a setup that stops before our steps does not open a second Playprint", () => {
+  const pc = { $UpdateMode: "1", $WaitedBy: "12" };
+  expect(failed(pc)).toEqual([]);
+  expect(failed({ ...pc, $IsAuthorized: "1" })).toEqual(["old"]);
+  expect(failed({ $UpdateMode: "1" })).toEqual(["old"]);
 });
 
 test("the folder of the other identity is refused before anything is written", () => {
@@ -210,8 +265,8 @@ test("the folder of the other identity is refused before anything is written", (
       const pc = setup(disk, [], variables, { keys });
       expect([pc.disk, pc.ran, pc.said.length, pc.code]).toEqual([disk, [], 1, "4"]);
       // Playprint says it itself.
-      const update = setup(disk, [], variables, { keys, waits: "e" });
-      expect([update.disk, update.said, update.signs]).toEqual([disk, [], 0]);
+      const asked = setup(disk, [], variables, { keys, by: yes });
+      expect([asked.disk, asked.said, asked.signs]).toEqual([disk, [], 0]);
     }
   }
   const ours = setup({ [uninstaller]: "x" }, [], {}, { keys: { Playprint: here } });

@@ -53,7 +53,7 @@ pub enum Problem {
     Refused,
     /// This build has no address to ask.
     NoSource,
-    /// The setup ended, or never said that it was under way.
+    /// The setup ended before it changed anything, or was never ready.
     Stopped,
     /// The setup says that this folder is another program's.
     Elsewhere,
@@ -144,9 +144,10 @@ pub trait Release: Send + Sync {
     ) -> Result<Vec<u8>, Problem>;
     /// Whether this file, kept since its download, is the one of this version.
     fn is_of(&self, setup: &[u8]) -> bool;
-    /// Verifies the setup again and makes it ready to run. What is returned
-    /// starts it, and ends this Playprint once the setup is under way: it only
-    /// comes back if it failed, and then no setup is left running.
+    /// Verifies the setup again, starts it and waits until it is ready, which may
+    /// take a minute: nothing is held meanwhile. What is returned authorizes it and
+    /// ends this Playprint: it only comes back if the setup writes nothing. Dropped,
+    /// it ends the setup.
     fn prepare(&self, setup: &[u8]) -> Result<Launch<'_>, Problem>;
 }
 
@@ -165,8 +166,8 @@ pub trait Host: Send + Sync {
     /// GitHub answered. False, and nothing is written, if `data` is no longer
     /// the player's.
     fn checked(&self, data: Option<u64>) -> bool;
-    /// Makes everything ready, then calls `launch`. Refused if `data` is no
-    /// longer the player's. Only comes back if this Playprint stays, with
+    /// Copies the data, looks at everything again, then calls `launch`. Refused if
+    /// `data` is no longer the player's. Only comes back if this Playprint stays, with
     /// everything as it was.
     fn replace(
         &self,
