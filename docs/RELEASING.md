@@ -53,7 +53,8 @@ What it cannot check: install the setup over the previous version on a PC, by ha
 
 ## When a setup is interrupted
 
-- **The setup dies before it does anything, or never answers:** Playprint has not closed. It ends the setup after a minute at most, says so and goes on.
+- **The setup dies before it does anything, or is never ready:** Playprint has not closed and went on tracking. It ends the setup after a minute at most, says so and goes on. The setup writes nothing until Playprint authorizes it.
+- **The setup is killed by force right after Playprint closed:** nothing opens Playprint again. The old program is still whole: the player opens it, and the new version is offered again.
 - **The setup fails or is closed later:** the old program takes its place again and Playprint opens. If it cannot be put back, nothing is run, a message says to install Playprint again, and the old program stays beside, as `playprint.exe.old`.
 - **The power goes out during the second when the program is written:** nothing runs afterwards to repair it, and Playprint may no longer open. The player downloads the setup from the releases page and runs it again, choosing "Ne pas désinstaller". Their hours are elsewhere and untouched, and Playprint also copied them just before. Say it like that to whoever asks.
 

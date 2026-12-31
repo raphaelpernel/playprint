@@ -5,13 +5,9 @@
 
 $serverPort = 1431
 $inappSetup = 'Playprint-9.1.0-setup'
-# The app is about to hand over to its setup in another way (lot 4B). Until this try
-# follows it, it does not start: remove this once it is adapted.
-$waitsFor = "Cet essai attend la nouvelle façon dont Playprint passe la main à son installation (partie 4B)."
 
 # Everything against this try. It only looks.
 function Get-TryObstacles {
-  $waitsFor
   if ([Console]::IsInputRedirected) { "Cet essai te pose des questions : lance-le toi-même, dans un terminal." }
   if (Test-Administrator) { "Ce terminal est ouvert en tant qu'administrateur. Relance depuis un terminal normal." }
   $busy = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object Port -eq $serverPort
@@ -100,7 +96,10 @@ function Confirm-Seen([string]$what) {
   }
 }
 # "Vérifier maintenant", up to the offer of this server and not of the one before.
-function Wait-Offer { Wait-Try { $now = Get-Update; (Get-Asked) -contains 'latest.json' -and -not $now.checking -and $now.phase.kind -eq 'available' } }
+function Step-Offer([string]$do) {
+  Write-Step $do '« Playprint 9.1.0 est disponible », avec deux nouveautés.'
+  Check 'La 9.1.0 est proposée' ([bool](Wait-Try { $now = Get-Update; (Get-Asked) -contains 'latest.json' -and -not $now.checking -and $now.phase.kind -eq 'available' }))
+}
 # "Mettre à jour", up to this reason why not.
 function Wait-Refusal([string]$what, [string]$expected) {
   $said = Wait-Try { $now = Get-Update; if ($now.failure -match $expected -and $now.phase.kind -in 'available', 'ready') { $now.failure } }
@@ -135,12 +134,11 @@ function Test-TrySteps {
   Start-Server 'ok'
   Write-Line 'Tout se passe dans la fenêtre de Playprint Test. Laisse ce terminal visible à côté.'
 
-  Write-Step 'Va dans « Réglages », puis « Mises à jour », et clique sur « Vérifier maintenant ».' '« Playprint 9.1.0 est disponible », avec deux nouveautés.'
-  Check 'La 9.1.0 est proposée' ([bool](Wait-Offer))
+  Step-Offer 'Va dans « Réglages », puis « Mises à jour », et clique sur « Vérifier maintenant ».'
   Confirm-Seen 'Tu as vu la proposition'
 
-  Write-Step 'Une petite fenêtre vide vient de s''ouvrir : elle joue le rôle d''un jeu. Laisse-la ouverte, reviens dans Playprint Test et clique sur « Mettre à jour ».' 'un refus, qui dit de fermer « Jeu de test ».'
   [void](Start-Game)
+  Write-Step 'Une petite fenêtre vide vient de s''ouvrir : elle joue le rôle d''un jeu. Laisse-la ouverte, reviens dans Playprint Test et clique sur « Mettre à jour ».' 'un refus : « Jeu de test était ouvert ».'
   Wait-Refusal 'Refusée pendant un jeu, avec son nom' '^Jeu de test '
   Check 'Rien n''est téléchargé pour autant' ((Get-Asked) -notcontains 'setup.exe')
   Confirm-Seen 'Tu as vu ce refus'
@@ -154,14 +152,14 @@ function Test-TrySteps {
   Confirm-Seen 'Tu as vu ce refus'
 
   Start-Server 'early'
-  Write-Step 'Clique sur « Vérifier maintenant », puis sur « Mettre à jour » : cette installation meurt tout de suite.' '« L''installation s''est arrêtée avant de commencer. » Playprint Test reste ouvert.'
+  Step-Offer 'Clique sur « Vérifier maintenant ».'
+  Write-Step 'Clique sur « Mettre à jour » : cette installation meurt tout de suite.' '« L''installation s''est arrêtée avant de commencer. » Playprint Test reste ouvert.'
   Wait-Refusal 'Une installation qui meurt tout de suite est annoncée' "s'est arrêtée avant de commencer"
   Check 'Playprint ne s''est pas fermé, et le suivi continue' (Test-Goes-On $process)
   Confirm-Seen 'Tu as vu ce message'
 
   Start-Server 'ok'
-  Write-Step 'Cette fois, la vraie. Clique d''abord sur « Vérifier maintenant », et attends la suite ici.' '« Playprint 9.1.0 est disponible ».'
-  if (-not (Wait-Offer)) { throw 'La 9.1.0 n''est pas proposée.' }
+  Step-Offer 'Cette fois, la vraie. Clique sur « Vérifier maintenant ».'
   $before = Get-Everything
   $old = $process.Id
   Write-Step 'Clique sur « Mettre à jour », puis ne touche plus à rien.' 'Playprint Test se ferme, une petite fenêtre avance toute seule, puis il se rouvre.'

@@ -92,7 +92,8 @@ Reviens à la 9.0.0. Pour chaque ligne, arrête le serveur avec Ctrl+C, relance-
 ## Bon à savoir
 
 - Avant chaque installation, Playprint garde une copie de tes données dans son dossier `copies`. Une fois la nouvelle version ouverte, il ne garde que les deux dernières.
-- Playprint ne se ferme que lorsque l'installateur a répondu. S'il meurt avant, ou ne répond pas en une minute, Playprint reste ouvert, le dit et continue de compter.
+- Playprint continue de compter pendant que l'installateur se prépare, et ne se ferme que lorsqu'il lui a donné son accord. Si l'installateur meurt avant ou n'est pas prêt en une minute, si un jeu s'est ouvert ou si tes données ont changé, Playprint reste ouvert, le dit et arrête l'installateur, qui n'a rien écrit.
+- Si quelque chose tue l'installateur juste après cet accord, rien ne rouvre Playprint tout seul : ouvre-le toi-même. Il est resté dans son ancienne version, et te proposera à nouveau la mise à jour.
 - « Tout effacer » ou restaurer une sauvegarde oublie la mise à jour proposée et le fichier déjà téléchargé.
 - Si l'installateur s'arrête au milieu, il doit remettre l'ancien programme et rouvrir Playprint, qui dit alors que rien n'a été installé. S'il n'y arrive pas, il n'ouvre rien et te demande d'installer Playprint à nouveau. Ces cas ont été simulés, pas vus en vrai.
 - **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le, en choisissant « Ne pas désinstaller ». Tes heures ne sont pas dans ce fichier : elles sont intactes.

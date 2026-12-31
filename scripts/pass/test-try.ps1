@@ -74,7 +74,7 @@ try {
   $turns = $fake.Turn
   Note 'The try goes from the offer to the new version' (-not $fake.Error -and -not $fake.Bad -and $fake.Good.Count -ge 20 -and $fake.Starts -eq 4 -and $fake.Server -eq 'stopped' -and -not $fake.Game) "$($fake.Error) $($fake.Bad -join ', ') $($fake.Good.Count) checks"
   $order = $fake.Said -match '^\s*\d\. ' | ForEach-Object { $_.Trim().Substring(0, 2) }
-  Note 'One step at a time, each with what must be seen' (($order -join ' ') -eq '1. 2. 3. 4. 5. 6. 7.' -and @($fake.Said -match 'Tu dois voir : \S').Count -eq 7) ($order -join ' ')
+  Note 'One step at a time, each with what must be seen' (($order -join ' ') -eq '1. 2. 3. 4. 5. 6. 7. 8.' -and @($fake.Said -match 'Tu dois voir : \S').Count -eq 8) ($order -join ' ')
 
   # Ctrl+C, at any moment.
   $bad = foreach ($turn in 1, 4, [int]($turns / 2), ($turns - 1)) {

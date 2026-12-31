@@ -21,7 +21,7 @@ Not a program that works against us between two instructions. No defence is writ
 - Nothing is run for real in this step: no app, no setup, no script of `scripts/` except `scripts/pass/test.ps1`, which is part of `npm run check` and opens no window.
 - Neither `src-tauri/src`, `src/` nor `installer/hooks.nsh` change.
 - No earlier protection is weaker. Invented names only.
-- The try refuses to start until it is adapted to the new handover of 4B.
+- The options of the handover to the setup (`/WAITED=`, `/DECISION=`, `/ENDING=`) are given by the app alone, never by a script.
 
 ## Decisions
 
@@ -37,7 +37,7 @@ Not a program that works against us between two instructions. No defence is writ
 | Processes and windows | Each capture, focus and stop first asks whose the window or the program is: in the job and at an expected path, or the pass stops. |
 | Clicks and keys | None: the block `window` is gone, and its gestures are a short list for the owner in `docs/lot-4b-verification.md`. The older `validate-windows.ps1` and `validate-tracking.ps1` keep the real mouse for the notification icon, in `scripts/tray.ps1`, which the pass never loads. |
 | Someone who comes back | The watch begins before the first look. The pass sends no input, so any input is a person. Every program and setup starts through `Guard.Run`, which refuses after a stop. |
-| The try | `pass.ps1 -Try`: the same obstacles, folder and end, without the watch of the mouse. Seven steps: offered, refused during a game, forged file, setup that dies, offered again, the real update, the new version. Each is said, awaited in the state of the app, then confirmed by the owner with Enter or N. A game, a full screen or the installed Playprint stops it, as Ctrl+C does, which is read as a key so that everything is tidied up. |
+| The try | `pass.ps1 -Try`: the same obstacles, folder and end, without the watch of the mouse. Eight steps: offered, refused during a game, forged file, offered again, setup that dies, offered again, the real update, the new version. Each is said, awaited in the state of the app, then confirmed by the owner with Enter or N. A game, a full screen or the installed Playprint stops it, as Ctrl+C does, which is read as a key so that everything is tidied up. |
 | Setups | `essai.json`: the commit and the SHA-256 of each file, the generated scripts `9.0.0.nsi` and `9.1.0.nsi` included. Checked before the start and right before the installation. |
 | `-Check` | Lists every reason, a damaged journal included, and creates nothing. Refused together with `-Clean`. |
 
@@ -73,5 +73,5 @@ Each one: test first in the named file, seen failing, then the code, then a comm
 ### 5. Documents
 `AGENTS.md`, `docs/RELEASING.md`: run, stop, clean. Full `npm run check`.
 
-### 6. After the merge of 4B, on the Chief's word
-Merge `dev`, adapt the block to the new handover, remove its refusal, build the setups from the final commit.
+### 6. The try with the owner
+`scripts/pass/try.ps1`, `npm run update:try`, over the handover of 4B now in `dev`. Tests in `scripts/pass/test-try.ps1`: from the first line to the last with an invented app, player and server, Ctrl+C at several moments, a game, a loss of one millisecond, and nothing that clicks. The setups are built from the last commit: any later one asks for new ones.

@@ -3,13 +3,14 @@ A lightweight Windows app that automatically tracks your playtime across all lau
 
 ## Current state
 
-Lot 4, parts A and B: finds the games, tracks them every day, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
+Lot 4, parts A, B and C: finds the games, tracks them every day, turns a period into an image to share, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
 
 - explain on a new installation what it looks at and keeps, in three short steps, and measure nothing before "Activer le suivi"; the app can be explored without it;
 - open with Windows if you ask for it, hidden near the clock;
 - keep every choice in one screen: nickname, tracking, start with Windows, theme, covers, ignored games;
 
 - show the play time of the last 7 days, of the month or of a year: total, sessions, games, chart by day or month, three most played games;
+- turn that period into an image to paste in Discord or to save as a PNG, after choosing the games to hide, the covers and the nickname; Playprint sends nothing itself;
 - show what it is doing, and pause or resume, from every screen;
 - show the games with their covers, to search, sort and filter; the played ones apart from those only found on the PC;
 - show the page of a game: total, session in progress, and every finished session with its start, its end, the time counted and why;
@@ -66,7 +67,7 @@ npm run app:release # signed setup and latest.json: see docs/RELEASING.md
 
 The setup is not signed, so Windows SmartScreen may warn before running it.
 
-To look at the screens, open <http://localhost:1430/preview.html> while `npm run screens` runs. It never reads the player's data and is not part of the built app. The shared card of lot 4 is only visible there for now: <http://localhost:1430/preview.html?screen=card>.
+To look at the screens, open <http://localhost:1430/preview.html> while `npm run screens` runs. It never reads the player's data and is not part of the built app. The shared card alone, in all its cases: <http://localhost:1430/preview.html?screen=card>.
 
 ## Data
 
@@ -80,7 +81,7 @@ When a new version changes the structure of the database, it first copies it nex
 
 In Réglages, "Tes données":
 
-- **Sauvegarder** writes one `.playprint` file where you choose: games, rules, ignored games, sessions, settings, nickname and the pictures you chose. Downloaded covers are left out. The file is not encrypted and may hold folder names of your PC: keep it for yourself, it is not an image to share.
+- **Sauvegarder** writes one `.playprint` file where you choose: games, rules, ignored games, sessions, settings, nickname, choices of the shared card and the pictures you chose. Downloaded covers are left out. The file is not encrypted and may hold folder names of your PC: keep it for yourself, it is not an image to share.
 - **Restaurer** checks the whole file first, compares it with what is there, then **replaces** everything, without merging. It is all or nothing, even if the PC stops in the middle. Before that, your current data is saved in `copies`, inside Playprint's data folder, and the screen says where. Tracking, pause and start with Windows stay as they are on this PC. A file from a newer Playprint is refused.
 - If the database cannot be read any more, the screen that says so offers "Choisir une sauvegarde", with the same checks. The unreadable files are moved to `unreadable`, inside Playprint's data folder, and the tracking waits for you to activate it again. Data that another program holds is not replaced: try again later.
 - **Effacer mes données** removes the database, its copies, the unreadable files kept aside, the pictures, the settings and the start with Windows, then goes back to the first launch. An erasure that was cut short finishes at the next start. The files you saved elsewhere are left alone.

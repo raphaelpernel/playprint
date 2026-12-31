@@ -18,6 +18,10 @@ export function periodName(figures: Dates): string {
   }
 }
 
+/** Only the period: a file name must not say more than the card. */
+export const fileName = (figures: Dates) =>
+  `Playprint ${periodName(figures).replaceAll("\u00a0", " ")}.png`;
+
 export const sinceText = ({ trackingSince }: ShareFigures) =>
   trackingSince && `Suivi depuis le ${dayAndMonth(trackingSince)}`;
 

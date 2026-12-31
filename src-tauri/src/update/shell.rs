@@ -11,7 +11,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use super::github::GitHub;
-use super::{Host, Outcome, Problem, Updates, View};
+use super::{Host, Problem, Setup, Updates, View};
 use crate::data;
 use crate::tracking::Tracking;
 use crate::window;
@@ -20,6 +20,10 @@ use crate::window;
 const FIRST_AFTER: Duration = Duration::from_secs(30);
 /// Between two looks at the clock: nothing is asked of anyone.
 const LOOK_EVERY: Duration = Duration::from_mins(1);
+
+/// Said by the setup (`installer/hooks.nsh`) when it opens the Playprint that it
+/// was authorized to replace, and did not.
+const NOT_INSTALLED: &str = "--not-installed";
 
 struct Shell(AppHandle);
 
@@ -48,13 +52,8 @@ impl Host for Shell {
         note_check(&self.0.state::<Tracking>(), data)
     }
 
-    fn replace(
-        &self,
-        data: Option<u64>,
-        version: &str,
-        launch: &mut dyn FnMut() -> Problem,
-    ) -> Problem {
-        data::replace_app(&self.0, data, version, launch)
+    fn replace(&self, data: Option<u64>, version: &str, setup: &mut dyn Setup) -> Problem {
+        data::replace_app(&self.0, data, version, setup)
     }
 
     fn changed(&self) {
@@ -81,17 +80,8 @@ pub fn note_check(tracking: &Tracking, data: Option<u64>) -> bool {
 
 /// Before the window: what became of the last setup is in the first answer.
 pub fn prepare(app: &AppHandle) {
-    let installing = app
-        .state::<Tracking>()
-        .follow(Tracker::take_update_installing);
-    let current = app.package_info().version.to_string();
-    let outcome = match installing {
-        Ok(Ok(Some(version))) => Some(Outcome::of(version, &current)),
-        _ => None,
-    };
-    if matches!(outcome, Some(Outcome::Updated { .. })) {
-        data::forget_old_versions(app);
-    }
+    let has_failed = std::env::args().any(|argument| argument == NOT_INSTALLED);
+    let outcome = data::settle_update(app, has_failed);
     app.manage(Arc::new(Updates::new(
         Box::new(GitHub(app.clone())),
         Box::new(Shell(app.clone())),
@@ -151,4 +141,15 @@ pub fn choose(app: &AppHandle, automatic: bool) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     window::tell_update(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_setup_says_it_failed_with_the_same_word() {
+        let hooks = include_str!("../../installer/hooks.nsh");
+        assert!(hooks.contains(&format!("!define NOT_INSTALLED \"{NOT_INSTALLED}\"")));
+    }
 }

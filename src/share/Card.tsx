@@ -7,12 +7,16 @@ import { fontsLoaded, loadCover } from "./pictures";
 import { emptyText, periodName } from "./words";
 import "./card.css";
 
+/** In place of the words of the card, until its figures are there. */
+export const COMING = "Ta carte se met à jour";
+
 /** How long the card stays empty for its fonts, in milliseconds. */
 const SOON = 1000;
 
 /** The card as it will be shared, at any width, or why there is none. Keep
- *  `request` the same object as long as nothing changes. */
-export function Card({ request }: { request: CardRequest }) {
+ *  `request` the same object as long as nothing changes. `stale` when it still has a
+ *  game that was just hidden: no word of it is said any more. */
+export function Card({ request, stale = false }: { request: CardRequest; stale?: boolean }) {
   const { figures, theme } = request;
   const canvas = useRef<HTMLCanvasElement>(null);
   const empty = emptyText(figures);
@@ -46,7 +50,7 @@ export function Card({ request }: { request: CardRequest }) {
     all.draw();
     for (const { addresses, key } of top) {
       if (all.covers.get(key)) continue;
-      void loadCover(addresses).then((picture) => {
+      void (request.load ?? loadCover)(addresses).then((picture) => {
         all.covers.set(key, picture);
         if (wanted) all.draw();
       });
@@ -91,7 +95,11 @@ export function Card({ request }: { request: CardRequest }) {
       width={WIDTH}
       height={HEIGHT}
       role="img"
-      aria-label={`${periodName(figures)} : ${shortDuration(figures.totalMs)}. ${top.join(", ")}.`}
+      aria-label={
+        stale
+          ? COMING
+          : `${periodName(figures)} : ${shortDuration(figures.totalMs)}. ${top.join(", ")}.`
+      }
     />
   );
 }

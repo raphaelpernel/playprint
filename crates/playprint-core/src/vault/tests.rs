@@ -2,6 +2,7 @@
 //! folder is copied as it is on the disk, and the copy is opened like at the
 //! next start.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,10 +19,12 @@ use crate::detection::{Detection, once_free};
 use crate::engine::Change;
 use crate::observe::{Clock, Foreground, Moment, Observer, ProcessId};
 use crate::sources::place::tests::junction;
-use crate::store::{Step as LaunchStep, Store, Theme};
+use crate::stats::Period;
+use crate::store::{CardChoice, Installing, Step as LaunchStep, Store, Theme};
 use crate::tracker::Status;
 
 const NOW: i64 = 1_800_000_000_000;
+const OPENING: u64 = 1;
 const SAID: &str = "2027-01-15 09h00m00";
 
 struct Pc {
@@ -124,6 +127,13 @@ impl Bench {
             tracker.set_nickname("Zoé").unwrap();
             tracker.set_theme(Theme::Dark).unwrap();
             tracker.set_ignored(two, true).unwrap();
+            tracker.set_hidden_games(&[two].into()).unwrap();
+            let choice = CardChoice {
+                covers: false,
+                with_nickname: true,
+                nickname: Some("Zo".into()),
+            };
+            tracker.set_card_choice(choice).unwrap();
         });
         bench.draw(one, 30);
         bench
@@ -240,7 +250,7 @@ fn rows(database: &Path) -> String {
         Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let mut all = String::new();
     for query in [
-        "SELECT concat_ws('|', id, name, path, created_utc_ms, ignored, confirmed) FROM games",
+        "SELECT concat_ws('|', id, name, path, created_utc_ms, ignored, confirmed, hidden) FROM games",
         "SELECT concat_ws('|', path_key, game_id) FROM rules",
         "SELECT concat_ws('|', source, source_id, game_id, folder, folder_key, file, known)
          FROM titles",
@@ -566,13 +576,14 @@ fn a_well_formed_file_with_a_wrong_content_is_refused() {
          INSERT INTO segments (session_id, start_utc_ms, end_utc_ms, duration_ms)
          SELECT 3, i, i + 31622400000, 31622400000 FROM n",
         "PRAGMA foreign_keys = OFF; UPDATE sessions SET game_id = 77",
-        "PRAGMA foreign_keys = OFF; INSERT INTO games VALUES (-1, 'x', '', 0, 0, 0)",
-        "INSERT INTO games VALUES (5000000000, 'x', '', 0, 0, 0)",
+        "PRAGMA foreign_keys = OFF; INSERT INTO games VALUES (-1, 'x', '', 0, 0, 0, 0)",
+        "INSERT INTO games VALUES (5000000000, 'x', '', 0, 0, 0, 0)",
         "PRAGMA ignore_check_constraints = ON; UPDATE games SET ignored = 7",
         "UPDATE sqlite_sequence SET seq = 9223372036854775807",
         "UPDATE sqlite_sequence SET seq = 'x'",
         "UPDATE games SET name = CAST(x'ff' AS TEXT)",
         "INSERT OR REPLACE INTO preferences VALUES ('nickname', 'a name of more than thirty letters')",
+        "INSERT OR REPLACE INTO preferences VALUES ('card_nickname', 'a name of more than thirty letters')",
         &format!("UPDATE games SET name = '{name}'"),
     ] {
         let error = inspect(&forged(&bench, |db| db.execute_batch(change).unwrap()));
@@ -717,6 +728,236 @@ fn the_pictures_of_the_player_are_the_same_bytes_after_any_number_of_backups() {
         bench.restore(&file).unwrap();
         assert!(pictures() == first, "cycle {cycle}");
     }
+}
+
+#[test]
+fn hundreds_of_hidden_games_are_still_a_good_backup() {
+    let bench = Bench::new();
+    let games: BTreeSet<_> = (0..400).map(|n| bench.add(&format!("Jeu {n}"))).collect();
+    bench.with(|tracker| tracker.set_hidden_games(&games).unwrap());
+    let source = bench.save("mine.playprint");
+    bench.with(|tracker| {
+        tracker.set_hidden_games(&BTreeSet::new()).unwrap();
+        tracker.open_card(OPENING, Period::Week, &Utc).unwrap();
+    });
+    bench.restore(&source).unwrap();
+    bench.with(|tracker| {
+        let figures = tracker.share_figures(OPENING, Period::Week, &games, &Utc);
+        assert!(figures.unwrap().is_none(), "the reading was of other data");
+        let opened = tracker.open_card(OPENING + 1, Period::Week, &Utc);
+        let opened = opened.unwrap().unwrap();
+        assert_eq!(opened.hidden, games);
+    });
+}
+
+/// Beside the target, nothing is left but what was there.
+#[test]
+fn an_image_is_saved_whole_or_not_at_all() {
+    let bench = Bench::new();
+    let folder = bench.elsewhere("pictures");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join("Playprint décembre 2026.png");
+    let names = || folder.read_dir().unwrap().count();
+    let save = |bytes: &[u8], wanted: bool| bench.vault.save_image(&target, bytes, true, || wanted);
+
+    assert!(save(b"first", true).unwrap());
+    assert_eq!(fs::read(&target).unwrap(), b"first");
+    // A choice changed while it was written.
+    assert!(!save(b"second", false).unwrap());
+    assert_eq!((fs::read(&target).unwrap(), names()), (b"first".into(), 1));
+    assert!(save(b"third", true).unwrap());
+    assert_eq!((fs::read(&target).unwrap(), names()), (b"third".into(), 1));
+
+    // Windows refuses to replace a file that must not change.
+    let lock = |locked: bool| {
+        let mut rights = target.metadata().unwrap().permissions();
+        rights.set_readonly(locked);
+        fs::set_permissions(&target, rights).unwrap();
+    };
+    lock(true);
+    let refused = save(b"fourth", true);
+    lock(false);
+    if cfg!(windows) {
+        assert!(refused.unwrap_err().to_string().contains("refuse"));
+        assert_eq!((fs::read(&target).unwrap(), names()), (b"third".into(), 1));
+    }
+
+    let gone = bench.elsewhere("nowhere").join("a.png");
+    let missing = bench
+        .vault
+        .save_image(&gone, b"x", true, || true)
+        .unwrap_err();
+    assert_eq!(missing.to_string(), "Ce dossier est introuvable.");
+    let own = bench.data().join("a.png");
+    let refused = bench.vault.save_image(&own, b"x", true, || true);
+    assert!(matches!(refused, Err(VaultError::OwnFolder)));
+    assert!(!own.exists());
+}
+
+/// `Playprint.png` in an empty folder.
+fn picture(bench: &Bench) -> (PathBuf, PathBuf) {
+    let folder = bench.elsewhere("pictures");
+    fs::create_dir(&folder).unwrap();
+    let target = folder.join("Playprint.png");
+    (folder, target)
+}
+
+/// At each moment a choice may change, what the folder holds is empty or closed to
+/// everyone else, and nothing is left after.
+#[test]
+fn an_image_dropped_at_any_moment_was_never_readable() {
+    let bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    let mut moments = Vec::new();
+    let mut last_error = None;
+    for dropped_at in 0.. {
+        let asked = std::cell::Cell::new(0);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let refusal = std::cell::Cell::new(None);
+        let is_wanted = || {
+            let files = folder.read_dir().unwrap().map(|one| one.unwrap());
+            for file in files {
+                let size = file.metadata().unwrap().len();
+                seen.borrow_mut().push(size);
+                if cfg!(windows) {
+                    let refused = fs::read(file.path()).expect_err("another program reads it");
+                    refusal.set(refused.raw_os_error());
+                }
+            }
+            asked.set(asked.get() + 1);
+            asked.get() <= dropped_at
+        };
+        let saved = bench.vault.save_image(&target, b"secret", true, is_wanted);
+        if saved.unwrap() {
+            last_error = refusal.get();
+            break;
+        }
+        assert_eq!(folder.read_dir().unwrap().count(), 0);
+        moments.push(seen.take());
+    }
+    // Before the file, before its content, once written, and before its name.
+    assert_eq!(moments.len(), 4);
+    assert!(moments[0].is_empty());
+    assert_eq!(moments[1], [0]);
+    if cfg!(windows) {
+        // The last question comes once Windows would keep the file: it is in use (32),
+        // no longer about to be deleted (5).
+        assert_eq!(last_error, Some(32));
+    }
+    assert_eq!(fs::read(&target).unwrap(), b"secret");
+}
+
+#[test]
+fn a_file_that_nobody_agreed_to_replace_stays() {
+    let bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    fs::write(&target, "mine").unwrap();
+    let refused = bench.vault.save_image(&target, b"card", false, || true);
+    let said = refused.unwrap_err().to_string();
+    assert!(said.contains("« Playprint.png » existe déjà"), "{said}");
+    assert_eq!(fs::read(&target).unwrap(), b"mine");
+
+    // It comes while the image is written.
+    for replace in [false, true] {
+        fs::remove_file(&target).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let comes = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 4 {
+                fs::write(&target, "theirs").unwrap();
+            }
+            true
+        };
+        let refused = bench.vault.save_image(&target, b"card", replace, comes);
+        assert!(matches!(refused, Err(VaultError::Taken(_))));
+        assert_eq!(fs::read(&target).unwrap(), b"theirs");
+        assert_eq!(folder.read_dir().unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_draft_that_stays_is_tried_again_then_said() {
+    let mut bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let failing = |times: usize| -> Probe {
+        let tries = Arc::clone(&tries);
+        tries.store(0, Ordering::Relaxed);
+        Box::new(move |step| match step {
+            Step::Place => Err(ErrorKind::StorageFull.into()),
+            Step::Leave if tries.fetch_add(1, Ordering::Relaxed) < times => {
+                Err(ErrorKind::PermissionDenied.into())
+            }
+            _ => Ok(()),
+        })
+    };
+    bench.vault.probe = failing(3);
+    let full = bench.vault.save_image(&target, b"card", true, || true);
+    assert!(
+        full.unwrap_err()
+            .to_string()
+            .contains("plus assez de place")
+    );
+    assert_eq!(tries.load(Ordering::Relaxed), 4);
+    assert_eq!(folder.read_dir().unwrap().count(), 0);
+
+    bench.vault.probe = failing(usize::MAX);
+    let left = bench.vault.save_image(&target, b"card", true, || true);
+    let said = left.unwrap_err().to_string();
+    assert!(
+        said.contains("Playprint.png.") && said.contains(".tmp »"),
+        "{said}"
+    );
+}
+
+/// The name of the draft, once free, may be taken by anyone.
+#[test]
+fn only_our_own_draft_is_deleted() {
+    let mut bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    let name = folder.join(format!("Playprint.png.{}-0.tmp", std::process::id()));
+    let took = Arc::new(AtomicUsize::new(0));
+    let (theirs, taken) = (name.clone(), Arc::clone(&took));
+    bench.vault.probe = Box::new(move |step| match step {
+        Step::Place => Err(ErrorKind::StorageFull.into()),
+        Step::Leave => {
+            if fs::write(&theirs, "theirs").is_ok() {
+                taken.store(1, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    });
+    let full = bench.vault.save_image(&target, b"card", true, || true);
+    assert!(full.is_err());
+    assert_eq!(name.exists(), took.load(Ordering::Relaxed) == 1);
+}
+
+#[test]
+fn a_disk_without_the_deletion_mark_still_saves_and_cleans_up() {
+    let mut bench = Bench::new();
+    let (folder, target) = picture(&bench);
+    bench.vault.probe = Box::new(|step| match step {
+        Step::Mark => Err(ErrorKind::Unsupported.into()),
+        _ => Ok(()),
+    });
+    let asked = std::cell::Cell::new(0);
+    let until_written = || {
+        asked.set(asked.get() + 1);
+        asked.get() < 3
+    };
+    let dropped = bench
+        .vault
+        .save_image(&target, b"card", true, until_written);
+    assert!(!dropped.unwrap());
+    assert_eq!(folder.read_dir().unwrap().count(), 0);
+    assert!(
+        bench
+            .vault
+            .save_image(&target, b"card", true, || true)
+            .unwrap()
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"card");
 }
 
 #[test]
@@ -1816,5 +2057,38 @@ fn what_was_said_about_updates_belongs_to_this_pc() {
     bench.with(|tracker| {
         assert_eq!(tracker.update_check().unwrap(), Some(false));
         assert_eq!(tracker.update_checked().unwrap(), Some(9));
+    });
+}
+
+#[test]
+fn a_restore_brings_the_hidden_games_and_leaves_the_updates() {
+    let bench = Bench::player();
+    let read = |bench: &Bench| bench.with(|tracker| tracker.open_card(99, Period::Week, &Utc));
+    bench.with(|tracker| tracker.set_update_check(true).unwrap());
+    let saved = bench.save("mine.playprint");
+    let installing = Installing {
+        version: "9.1.0".into(),
+        from: "9.0.0".into(),
+        copy: "one.playprint".into(),
+    };
+    bench.with(|tracker| {
+        tracker.set_update_check(false).unwrap();
+        tracker.set_update_installing(Some(&installing)).unwrap();
+        tracker.set_hidden_games(&[1].into()).unwrap();
+        let choice = CardChoice {
+            covers: true,
+            with_nickname: false,
+            nickname: None,
+        };
+        tracker.set_card_choice(choice).unwrap();
+    });
+    bench.restore(&saved).unwrap();
+    let card = read(&bench).unwrap().unwrap();
+    assert_eq!(card.hidden, [2].into());
+    assert_eq!(card.choice.nickname.as_deref(), Some("Zo"));
+    assert!(!card.choice.covers && card.choice.with_nickname);
+    bench.with(|tracker| {
+        assert_eq!(tracker.update_check().unwrap(), Some(false));
+        assert_eq!(tracker.update_installing().unwrap(), Some(installing));
     });
 }

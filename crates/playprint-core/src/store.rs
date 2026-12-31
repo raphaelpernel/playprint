@@ -69,6 +69,9 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE games ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1));
 ",
+    "
+    ALTER TABLE games ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1));
+",
 ];
 
 /// Only in a database that did not exist: an earlier one has neither row, which
@@ -88,6 +91,10 @@ const COVERS_FOLDER: &str = "covers_folder";
 const UPDATE_CHECK: &str = "update_check";
 const UPDATE_CHECKED: &str = "update_checked";
 const UPDATE_INSTALLING: &str = "update_installing";
+const CARD_COVERS: &str = "card_covers";
+const CARD_WITH_NICKNAME: &str = "card_with_nickname";
+/// Absent while the card follows `NICKNAME`.
+const CARD_NICKNAME: &str = "card_nickname";
 
 /// What belongs to this PC rather than to the history: a restored backup never
 /// changes them. `COVERS_FOLDER` is written by the restore itself.
@@ -178,6 +185,17 @@ pub struct GamesChoice {
     pub pictures: bool,
 }
 
+/// What the player shows on the shared card, besides its games.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardChoice {
+    /// Else the initials of the games.
+    pub covers: bool,
+    pub with_nickname: bool,
+    /// Written for the card. `None` follows the nickname of the settings.
+    pub nickname: Option<String>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("Ce fichier est déjà associé à « {0} ».")]
@@ -252,6 +270,16 @@ pub struct Added {
     pub game: GameId,
     /// It answers for a game that was already detected.
     pub detected: bool,
+}
+
+/// What a setup is about to replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installing {
+    pub version: String,
+    /// The version there before.
+    pub from: String,
+    /// The name of the copy made for it.
+    pub copy: String,
 }
 
 pub struct Store {
@@ -652,10 +680,18 @@ impl Store {
         self.set_preference(UPDATE_CHECKED, &utc_ms.to_string())
     }
 
-    /// The version whose setup is about to replace this Playprint.
-    pub fn set_update_installing(&mut self, version: Option<&str>) -> Result<(), StoreError> {
-        match version {
-            Some(version) => self.set_preference(UPDATE_INSTALLING, version),
+    /// The setup that is about to replace this Playprint. Being there proves
+    /// nothing: it may not have been removed after a refusal.
+    pub fn set_update_installing(
+        &mut self,
+        installing: Option<&Installing>,
+    ) -> Result<(), StoreError> {
+        match installing {
+            Some(Installing {
+                version,
+                from,
+                copy,
+            }) => self.set_preference(UPDATE_INSTALLING, &format!("{version}\n{from}\n{copy}")),
             None => {
                 self.connection.execute(
                     "DELETE FROM preferences WHERE key = ?1",
@@ -666,8 +702,17 @@ impl Store {
         }
     }
 
-    pub fn update_installing(&self) -> Result<Option<String>, StoreError> {
-        self.preference(UPDATE_INSTALLING)
+    pub fn update_installing(&self) -> Result<Option<Installing>, StoreError> {
+        let saved = self.preference(UPDATE_INSTALLING)?;
+        Ok(saved.map(|saved| {
+            let mut lines = saved.lines().map(str::to_owned);
+            let mut next = || lines.next().unwrap_or_default();
+            Installing {
+                version: next(),
+                from: next(),
+                copy: next(),
+            }
+        }))
     }
 
     pub fn nickname(&self) -> Result<Option<String>, StoreError> {
@@ -677,6 +722,55 @@ impl Store {
 
     pub fn set_nickname(&mut self, name: Option<&str>) -> Result<(), StoreError> {
         self.set_preference(NICKNAME, name.unwrap_or_default())
+    }
+
+    pub fn card_choice(&self) -> Result<CardChoice, StoreError> {
+        let is_on = |key| -> Result<bool, StoreError> {
+            Ok(self.preference(key)?.is_none_or(|saved| saved == "1"))
+        };
+        Ok(CardChoice {
+            covers: is_on(CARD_COVERS)?,
+            with_nickname: is_on(CARD_WITH_NICKNAME)?,
+            nickname: self.preference(CARD_NICKNAME)?,
+        })
+    }
+
+    pub fn set_card_choice(&mut self, choice: &CardChoice) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        for (key, on) in [
+            (CARD_COVERS, choice.covers),
+            (CARD_WITH_NICKNAME, choice.with_nickname),
+        ] {
+            save_preference(&transaction, key, if on { "1" } else { "0" })?;
+        }
+        match &choice.nickname {
+            Some(name) => save_preference(&transaction, CARD_NICKNAME, name)?,
+            None => {
+                transaction.execute("DELETE FROM preferences WHERE key = ?1", [CARD_NICKNAME])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The games that no shared card shows. Everything else ignores this.
+    pub fn hidden_games(&self) -> Result<BTreeSet<GameId>, StoreError> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT id FROM games WHERE hidden = 1")?;
+        let games = statement.query_map([], |row| row.get(0))?;
+        Ok(games.collect::<Result<_, _>>()?)
+    }
+
+    /// `hidden` is all of them: the others are shown.
+    pub fn set_hidden_games(&mut self, hidden: &BTreeSet<GameId>) -> Result<(), StoreError> {
+        let transaction = self.connection.transaction()?;
+        transaction.execute("UPDATE games SET hidden = 0 WHERE hidden = 1", [])?;
+        for game in hidden {
+            transaction.execute("UPDATE games SET hidden = 1 WHERE id = ?1", [game])?;
+        }
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn theme(&self) -> Result<Theme, StoreError> {

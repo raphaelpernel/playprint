@@ -33,6 +33,8 @@ interface Props {
   onGames: () => void;
   onAddGame: () => void;
   onOpen: (game: number) => void;
+  /** Opens the card of the period. */
+  onShare: () => void;
   /** Kept by the page, for the way back from a game. */
   figures: RefObject<Figures | undefined>;
   /** Offers a backup when the data cannot be read. */
@@ -171,11 +173,14 @@ function Content(props: Props & { overview: Data; stats: Stats }) {
     <>
       <Hero
         tools={
-          <PeriodPicker
-            period={props.period}
-            years={stats.years}
-            onChange={props.onPeriod}
-          />
+          <div className="overview-tools">
+            <PeriodPicker
+              period={props.period}
+              years={stats.years}
+              onChange={props.onPeriod}
+            />
+            <ShareButton possible={stats.totalMs > 0} onShare={props.onShare} />
+          </div>
         }
       >
         <p className="dates">
@@ -214,6 +219,30 @@ function Content(props: Props & { overview: Data; stats: Stats }) {
         </div>
       ) : (
         <EmptyPeriod overview={overview} onGames={props.onGames} />
+      )}
+    </>
+  );
+}
+
+/** Not `disabled` without any play: the keyboard could not reach the reason. */
+function ShareButton({ possible, onShare }: { possible: boolean; onShare: () => void }) {
+  return (
+    <>
+      <button
+        type="button"
+        id="share"
+        className="button primary"
+        aria-disabled={!possible}
+        aria-describedby={possible ? undefined : "share-why"}
+        onClick={() => possible && onShare()}
+      >
+        <Icon name="share" />
+        Partager
+      </button>
+      {!possible && (
+        <p id="share-why" className="share-why">
+          Aucune partie à partager sur cette période
+        </p>
       )}
     </>
   );
