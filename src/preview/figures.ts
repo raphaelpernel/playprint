@@ -1,5 +1,5 @@
 import { TOP, type ShareFigures } from "../share/figures";
-import { idOf, type Played } from "./history";
+import { idOf, shareOfOthers, sharesOf, type Played } from "./history";
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -34,16 +34,7 @@ export function figuresOf(
   const totalMs = ranking.reduce((sum, [, { ms }]) => sum + ms, 0);
   const rest = ranking.slice(TOP);
   const restMs = rest.reduce((sum, [, { ms }]) => sum + ms, 0);
-  const exact = (ms: number) => (ms * 100) / Math.max(totalMs, 1);
-  const percent = (ms: number) => Math.floor(exact(ms));
-  // Like `shares` in `stats.rs`, without its equal parts.
-  const parts = [...ranking.slice(0, TOP).map(([, { ms }]) => ms), restMs];
-  const shares = parts.map(percent);
-  parts
-    .map((ms, index) => ({ index, lost: exact(ms) % 1 }))
-    .sort((a, b) => b.lost - a.lost)
-    .slice(0, totalMs ? 100 - shares.reduce((sum, share) => sum + share, 0) : 0)
-    .forEach(({ index }) => (shares[index] = Math.min((shares[index] ?? 0) + 1, 99)));
+  const shares = sharesOf(ranking.map(([, { ms }]) => ms));
 
   const starts: string[] = [];
   for (let day = Date.parse(from); day <= Date.parse(to); day += DAY) {
@@ -80,10 +71,10 @@ export function figuresOf(
       name,
       durationMs: ms,
       sessions,
-      percent: index < TOP ? (shares[index] ?? 0) : percent(ms),
+      percent: shares[index] ?? 0,
     })),
     others: rest.length
-      ? { games: rest.length, durationMs: restMs, percent: shares.at(-1) ?? 0 }
+      ? { games: rest.length, durationMs: restMs, percent: shareOfOthers(restMs, totalMs, shares) }
       : null,
     unit,
     zones,

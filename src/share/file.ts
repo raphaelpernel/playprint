@@ -1,7 +1,7 @@
 import { drawCard, HEIGHT, WIDTH, type CardContent, type CoverPicture } from "./drawCard";
 import { cardColours, type CardTheme } from "./colours";
 import { TOP, type ShareFigures } from "./figures";
-import { loadCover, loadFonts } from "./pictures";
+import { loadCover, needFonts } from "./pictures";
 import { onlyPicture } from "./png";
 import { emptyText } from "./words";
 
@@ -40,7 +40,7 @@ export async function cardFile(request: CardRequest): Promise<Blob> {
         await loadCover(request.covers(id)),
       ]),
     ),
-    loadFonts(),
+    needFonts(),
   ]);
   const canvas = document.createElement("canvas");
   paint(canvas, request, new Map(pictures));

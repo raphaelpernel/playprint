@@ -81,13 +81,16 @@ export const mix = (from: Lab, to: Lab, part: number): Lab => [
   from[2] + (to[2] - from[2]) * part,
 ];
 
-export function toCss([lightness, a, b]: Lab, alpha: number): string {
+/** The red, green and blue of a colour, for `toCss`. */
+export function toRgb([lightness, a, b]: Lab): string {
   const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
   const channel = (value: number) =>
     Math.round(255 * encoded(Math.min(1, Math.max(0, value))));
-  return `rgba(${channel(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s)}, ${channel(
+  return `${channel(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s)}, ${channel(
     -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-  )}, ${channel(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s)}, ${alpha.toFixed(3)})`;
+  )}, ${channel(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s)}`;
 }
+
+export const toCss = (rgb: string, alpha: number) => `rgba(${rgb}, ${alpha.toFixed(3)})`;

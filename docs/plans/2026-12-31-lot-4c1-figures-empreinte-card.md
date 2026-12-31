@@ -22,34 +22,53 @@ and the product brief, sections 4, 6, 8 and 10. The mockup wins where they diffe
 
 ## Decisions
 
-1. **Shares.** `stats.rs` gets one rule used by Aperçu and by the card: the top three
-   and the rest are rounded so that they never exceed 100 (largest remainder; equal
-   times get equal shares, or none of them gets the spare point). While another game
-   was played, the first one never says 100. After the third game each share is
-   rounded down, so the list never exceeds the share of the rest. Aperçu may move by
-   one point.
+1. **Shares.** `shares` in `stats.rs` is the one rule, for Aperçu and for the card. It
+   takes the whole ranking, not the top three and the rest: each share is rounded down,
+   then the points left go to those that lost the most. Equal times always have equal
+   shares, whatever their places. A game under 1 is written "< 1 %" and leaves one point
+   ungiven: 60, 39 and "< 1", never 60, 40 and "< 1". The rest of the games is what it
+   really is, between the sum of its own shares and what the top three leave. Aperçu may
+   move by one point.
 2. **Lines.** 19 lines a zone. Four colours share them: each of the top three, and the
-   rest in the neutral one. Each colour with hours keeps a line; every other line goes
+   rest in the neutral one. **The guarantee of one line is for a colour, not for a game:
+   proportion comes first.** Each colour with hours keeps a line; every other line goes
    to the colour that lacks the most, the better ranked first on a tie. Order from the
    inside: the ranking of the period, so a colour stays at its place. Within the
-   neutral lines, each game has its own when there are enough; otherwise small games
-   share one.
+   neutral lines, each game has its own when there are enough; otherwise the small games
+   share them, and choosing one of them lights the line it shares.
 3. **Strengthened drawing** when at most two days were played, or a single zone.
 4. **Anecdote.** The busiest day, if three days were played and none equals it. Else
    the longest session, if there are three and none equals it, and the period does not
    cut it. Else nothing. A day and a duration, never an hour.
 5. **Texture of a year.** Hours by quarter of month (4 a zone), aligned on the zones.
-   The mockup used weeks, which drift from the months.
+   The mockup used weeks, which drift from the months. It only digs, between the middles
+   of two months: a month is never drawn above its hours.
 6. **Period.** The three periods of Aperçu, same type: same period, same totals.
 7. **PNG.** Encoded by the browser, then only the chunks that make the picture are
    kept (`IHDR`, `PLTE`, `tRNS`, `sRGB`, `IDAT`, `IEND`).
+8. **Size of a zone.** At its middle, a zone is as large as its own hours say and nothing
+   else: more hours are never smaller, equal hours are equal, no hours are neither
+   coloured nor swollen. The soft part is between two middles, by a monotone curve that
+   never goes past either of them.
+9. **No star.** 31 narrow days at full height would be spikes. When a side would climb
+   more than the width of a zone, the whole drawing gets flatter by one factor, so the
+   order of the days is kept.
+10. **No crossing.** Both sides of a line are on the ray of each point, in order from the
+    centre, and a line takes at most 72 % of the room. On steep sides it gets thinner.
+11. **Speed.** The shapes and colours of a moment are kept with `print`. A frame that only
+    lights a game builds no shape, and only the lines of that game get new colours. While
+    the zones come, only the colours of those that move are worked out again.
+12. **Fonts.** The file waits five seconds for them, then fails with the words to show: it
+    is never made with other fonts. On screen the card is drawn after a second with what
+    there is, and again when they come.
 
 ## Task 1: one rule for shares
 
 `crates/playprint-core/src/stats.rs`: `pub(crate) fn shares(parts: &[u64]) -> Vec<u64>`,
-used by `period_stats` for the top and the others; `pub(crate) fn ranking(&Report)`.
-Tests: 50.5/49.5 gives 51/49; three equal give 33 each; 99.7/0.3 gives 99/0; never above
-100 and never a longer game with a smaller share over many invented cases.
+used by `period_stats` and by `share_figures` for the whole ranking;
+`pub(crate) fn ranking(&Report)`. Tests: 50.5/49.5 gives 51/49; three equal give 33 each;
+59.9/39.9/0.2 gives 60/39/0; four equal and a small one give 24 each; never above 100, room
+left for a "< 1 %", never a longer game with a smaller share, over many invented cases.
 
 ## Task 2: figures
 
@@ -129,6 +148,12 @@ moved.
 - A command `share_figures(period: Period, hidden: Vec<GameId>) -> ShareFigures`, next to
   `stats` in `commands.rs`, calling a method of `Tracker` beside `Tracker::stats`. The
   list to hide games from is the same call with nothing hidden.
+- **The date the tracking started.** That method gives `share_figures` the day of
+  `Store::tracking_since_without(&hidden)`, with the same `hidden`, never the one of
+  `Store::tracking_since`: "Suivi depuis le" would say when a hidden game was added or
+  played. With nothing hidden both are the same.
+- **In motion.** Call `prepare` once for each `ShareFigures`, and keep that object and
+  the colours of `cardColours` from a frame to the next: what is kept hangs on them.
 - **Covers in the file.** A canvas that holds a picture of another origin cannot be
   saved. The `cover:` scheme answers without `Access-Control-Allow-Origin`: `respond` in
   `src-tauri/src/covers.rs` must send it for the page's own origin. Until then the card

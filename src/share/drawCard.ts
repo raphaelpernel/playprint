@@ -34,7 +34,7 @@ const OTHERS = 200;
 const APART = 24;
 const TITLE = { size: 36, line: 42 };
 
-const EMPREINTE = { x: 1204, y: 318, scale: 3.3 };
+export const EMPREINTE = { x: 1204, y: 318, scale: 3.3 };
 
 const HEADLINE = '"Space Grotesk", "Segoe UI", sans-serif';
 const UI = 'Inter, "Segoe UI", system-ui, sans-serif';

@@ -40,6 +40,33 @@ function daysOf(period: Period): [string, string] {
   return [`${period.year}-01-01`, `${period.year}-12-31`];
 }
 
+/** Like `shares` in `stats.rs`: rounded down, then the points left go to those that
+ *  lost the most, never to one of two equals, nor to a "< 1 %", which keeps one. */
+export function sharesOf(times: number[]): number[] {
+  const total = times.reduce((sum, ms) => sum + ms, 0);
+  const exact = times.map((ms) => (ms * 100) / Math.max(total, 1));
+  const shares = exact.map(Math.floor);
+  const tiny = times.some((ms, index) => ms > 0 && shares[index] === 0) ? 1 : 0;
+  let spare = total ? 100 - tiny - shares.reduce((sum, share) => sum + share, 0) : 0;
+  const lost = (ms: number) => ((ms * 100) / total) % 1;
+  const lacking = [...new Set(times.filter((_, index) => shares[index]))].sort(
+    (a, b) => lost(b) - lost(a) || b - a,
+  );
+  for (const ms of lacking) {
+    const equals = times.flatMap((other, index) => (other === ms ? [index] : []));
+    if (equals.length > spare) break;
+    spare -= equals.length;
+    for (const index of equals) shares[index] = (shares[index] ?? 0) + 1;
+  }
+  return shares;
+}
+
+export function shareOfOthers(restMs: number, totalMs: number, shares: number[]): number {
+  const sum = (some: number[]) => some.reduce((all, share) => all + share, 0);
+  const real = Math.floor((restMs * 100) / Math.max(totalMs, 1));
+  return Math.max(sum(shares.slice(3)), Math.min(real, 100 - sum(shares.slice(0, 3))));
+}
+
 export function statsOf(history: Played[], period: Period, since: string): Stats {
   const [from, to] = daysOf(period);
   const inside = history.filter(
@@ -54,13 +81,13 @@ export function statsOf(history: Played[], period: Period, since: string): Stats
   }
   const ranking = [...totals].sort((a, b) => b[1].ms - a[1].ms);
   const totalMs = ranking.reduce((sum, [, { ms }]) => sum + ms, 0);
-  const percent = (ms: number) => Math.round((ms * 100) / Math.max(totalMs, 1));
-  const top = ranking.slice(0, 3).map(([name, { ms, sessions }]) => ({
+  const percents = sharesOf(ranking.map(([, { ms }]) => ms));
+  const top = ranking.slice(0, 3).map(([name, { ms, sessions }], rank) => ({
     id: idOf(name),
     name,
     durationMs: ms,
     sessions,
-    percent: percent(ms),
+    percent: percents[rank] ?? 0,
   }));
   const rest = ranking.slice(3);
   const restMs = rest.reduce((sum, [, { ms }]) => sum + ms, 0);
@@ -98,7 +125,7 @@ export function statsOf(history: Played[], period: Period, since: string): Stats
     averageMs: Math.floor(totalMs / days),
     top,
     others: rest.length
-      ? { games: rest.length, durationMs: restMs, percent: percent(restMs) }
+      ? { games: rest.length, durationMs: restMs, percent: shareOfOthers(restMs, totalMs, percents) }
       : null,
     unit,
     bars,

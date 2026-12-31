@@ -3,9 +3,12 @@ import { shortDuration } from "../format";
 import { HEIGHT, WIDTH, type CoverPicture } from "./drawCard";
 import { TOP } from "./figures";
 import { paint, type CardRequest } from "./file";
-import { loadCover, loadFonts } from "./pictures";
+import { fontsLoaded, loadCover } from "./pictures";
 import { emptyText, periodName } from "./words";
 import "./card.css";
+
+/** How long the card stays empty for its fonts, in milliseconds. */
+const SOON = 1000;
 
 /** The card as it will be shared, at any width, or why there is none. Keep
  *  `request` the same object as long as nothing changes. */
@@ -21,13 +24,17 @@ export function Card({ request }: { request: CardRequest }) {
     const draw = () => {
       if (wanted && ready && canvas.current) paint(canvas.current, request, pictures);
     };
-    // A font that is missing only changes the letters: the file refuses it.
-    void loadFonts()
-      .catch(() => undefined)
-      .then(() => {
-        ready = true;
-        draw();
-      });
+    // Late fonts only change the letters: the card is shown with others, then drawn
+    // again when they come. The file waits for them, or is not made.
+    const show = () => {
+      ready = true;
+      draw();
+    };
+    const late = setTimeout(show, SOON);
+    void fontsLoaded().then(() => {
+      clearTimeout(late);
+      show();
+    });
     for (const { id } of request.figures.games.slice(0, TOP)) {
       void loadCover(request.covers(id)).then((picture) => {
         pictures.set(id, picture);
@@ -36,6 +43,7 @@ export function Card({ request }: { request: CardRequest }) {
     }
     return () => {
       wanted = false;
+      clearTimeout(late);
     };
   }, [request]);
 

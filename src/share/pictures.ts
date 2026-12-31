@@ -1,7 +1,7 @@
 import { pictureAddress, type Art } from "../api";
 import { FONTS, type CoverPicture } from "./drawCard";
 
-/** A cover that does not answer must not hold the card back. */
+/** A cover or a font that does not answer must not hold the card back. */
 const PATIENCE = 5000;
 
 /** Where to look for the cover of a game, in order: the wide picture serves when
@@ -42,10 +42,25 @@ function loadOne(address: string, patience: number): Promise<HTMLImageElement | 
   });
 }
 
-/** The fonts of the app, which a canvas does not ask for by itself. */
-export async function loadFonts() {
-  const found = await Promise.all(FONTS.map((font) => document.fonts.load(font)));
-  if (found.some((faces) => faces.length === 0)) {
-    throw new Error("Les polices de Playprint n’ont pas pu être chargées.");
-  }
+/** Whether the fonts of the app are there, once it is known: a canvas does not ask
+ *  for them by itself. May never answer. */
+export const fontsLoaded = (): Promise<boolean> =>
+  Promise.all(FONTS.map((font) => document.fonts.load(font))).then(
+    (found) => found.every((faces) => faces.length > 0),
+    () => false,
+  );
+
+/** The same for the file, which is never made with other fonts: fails after a
+ *  while, with the words to show. */
+export function needFonts(patience = PATIENCE): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const fail = () =>
+      reject(new Error("Les polices de Playprint n’ont pas pu être chargées. Réessaie dans un instant."));
+    const timer = setTimeout(fail, patience);
+    void fontsLoaded().then((there) => {
+      clearTimeout(timer);
+      if (there) resolve();
+      else fail();
+    });
+  });
 }

@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { CARDS } from "../preview/cards";
 import tokens from "../styles/tokens.css?raw";
 import type { CardColours, CardTheme } from "./colours";
-import { drawCard, HEIGHT, WIDTH } from "./drawCard";
+import { drawCard, EMPREINTE, HEIGHT, WIDTH } from "./drawCard";
 import { drawEmpreinte } from "./empreinte";
-import { flowAt, growth, LINES, outline, prepare, shownOf } from "./shape";
+import type { ShareFigures } from "./figures";
+import { flowAt, LINES, prepare, shownOf } from "./shape";
 
 /** Every case of the preview that has a card. */
 const CASES = Object.entries(CARDS).filter(([, { figures }]) => !figures.empty);
@@ -38,6 +39,20 @@ interface Said {
   size: number;
 }
 
+type Point = [number, number];
+
+/** Stands for a shape of the canvas: its closed pieces. */
+class Traced {
+  pieces: Point[][] = [];
+  moveTo(x: number, y: number) {
+    this.pieces.push([[x, y]]);
+  }
+  lineTo(x: number, y: number) {
+    this.pieces.at(-1)?.push([x, y]);
+  }
+  closePath() {}
+}
+
 const letters = new Intl.Segmenter("fr", { granularity: "grapheme" });
 
 /** Stands for a canvas: writes down what is drawn. A letter is as wide as the
@@ -45,7 +60,7 @@ const letters = new Intl.Segmenter("fr", { granularity: "grapheme" });
 function recorder() {
   const calls: unknown[] = [];
   const said: Said[] = [];
-  const points: [number, number][] = [];
+  const lines: Traced[] = [];
   const stops: [number, string][][] = [];
   const state: Record<string, unknown> = { font: "", textAlign: "left" };
   const size = () => Number(/([\d.]+)px/.exec(String(state["font"]))?.[1]);
@@ -58,12 +73,20 @@ function recorder() {
     },
     createConicGradient: (...sent: number[]) => {
       const mine: [number, string][] = [];
-      stops.push(mine);
-      calls.push(["createConicGradient", ...sent]);
-      return { addColorStop: (at: number, colour: string) => mine.push([at, colour]) };
+      return { mine, sent, addColorStop: (at: number, colour: string) => mine.push([at, colour]) };
     },
-    moveTo: (x: number, y: number) => points.push([x, y]),
-    lineTo: (x: number, y: number) => points.push([x, y]),
+    // A line, and its colours as they are painted.
+    fill: (line: Traced) => {
+      lines.push(line);
+      const { mine } = state["fillStyle"] as { mine: [number, string][] };
+      const dim = Number(state["globalAlpha"]);
+      stops.push(
+        mine.map(([at, colour]) => [
+          at,
+          colour.replace(/[\d.]+\)$/, (alpha) => `${(parseFloat(alpha) * dim).toFixed(3)})`),
+        ]),
+      );
+    },
   };
   const ctx = new Proxy(state, {
     get: (_, name: string) =>
@@ -73,10 +96,10 @@ function recorder() {
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls, said, points, stops };
+  return { ctx, calls, said, lines, stops };
 }
 
-beforeEach(() => vi.stubGlobal("Path2D", function Path2D() {}));
+beforeEach(() => vi.stubGlobal("Path2D", Traced));
 afterEach(() => vi.unstubAllGlobals());
 
 const draw = (name: string, theme: CardTheme = "dark") => {
@@ -109,50 +132,260 @@ test.each(CASES)("%s: every text is whole inside the margins and apart from the 
   }
 });
 
-test.each(CASES)("%s: the drawing stays in its place, away from the words", (name) => {
-  const { points } = draw(name);
-  const [xs, ys] = [points.map(([x]) => x), points.map(([, y]) => y)];
-  expect(Math.min(...xs)).toBeGreaterThanOrEqual(900);
-  expect(Math.max(...xs)).toBeLessThanOrEqual(WIDTH - MARGIN);
-  expect(Math.min(...ys)).toBeGreaterThanOrEqual(30);
-  expect(Math.max(...ys)).toBeLessThanOrEqual(606);
-});
+const pointsOf = (lines: Traced[]) => lines.flatMap(({ pieces }) => pieces.flat());
 
-test("a period played to the full everywhere fits as well", () => {
-  const found = CARDS["thousands"];
-  if (!found) throw new Error();
-  const zones = found.figures.zones.map((zone) => ({ ...zone, totalMs: 1e9 }));
-  const { ctx, points } = recorder();
-  drawCard(ctx, { ...found, figures: { ...found.figures, zones }, pictures: new Map(), colours: coloursOf("dark") });
-  expect(Math.max(...points.map(([x]) => x))).toBeLessThanOrEqual(WIDTH - MARGIN);
-  expect(Math.min(...points.map(([, y]) => y))).toBeGreaterThanOrEqual(30);
-});
+const PARTS = 360;
 
-test.each(CASES)("%s: two lines never meet, at any moment of the drawing", (_, { figures }) => {
-  const print = prepare(figures);
-  // Widest line of the drawing, in units.
-  const widest = 0.94;
-  let tightest = Infinity;
-  for (const progress of [0, 0.3, 0.55, 1]) {
-    const shown = shownOf(print, progress);
-    for (const { x, y, clock } of outline(720)) {
-      const flow = flowAt(print, clock, shown);
-      const away = Math.hypot(x, y);
-      for (let line = 1; line < LINES; line++) {
-        const space = (growth(line, clock, flow) - growth(line - 1, clock, flow)) * away;
-        tightest = Math.min(tightest, space);
-      }
+/** The sides of a line as x, y, x, y, those around the same angle together: the
+ *  ones of a part of the turn go from `starts[part]` to the next start. */
+function sidesOf({ pieces }: Traced, x: number, y: number) {
+  const all = pieces.reduce((sum, piece) => sum + piece.length, 0);
+  const [raw, parts] = [new Float64Array(all * 4), new Uint16Array(all)];
+  const starts = new Uint32Array(PARTS + 1);
+  let at = 0;
+  for (const piece of pieces) {
+    let from = piece.at(-1) ?? never();
+    for (const to of piece) {
+      raw.set(from, at * 4);
+      raw.set(to, at * 4 + 2);
+      const angle = Math.atan2((from[1] + to[1]) / 2 - y, (from[0] + to[0]) / 2 - x);
+      const part = Math.floor((angle / (2 * Math.PI) + 1) * PARTS) % PARTS;
+      parts[at++] = part;
+      starts[part + 1] = (starts[part + 1] ?? 0) + 1;
+      from = to;
     }
   }
-  expect(tightest).toBeGreaterThan(widest * 0.75);
+  for (let part = 0; part < PARTS; part++) starts[part + 1] = (starts[part + 1] ?? 0) + (starts[part] ?? 0);
+  const [sides, next] = [new Float64Array(all * 4), starts.slice()];
+  parts.forEach((part, index) => {
+    const place = next[part] ?? 0;
+    next[part] = place + 1;
+    sides.set(raw.subarray(index * 4, index * 4 + 4), place * 4);
+  });
+  return { sides, starts };
+}
+
+/** How many times two lines of the drawing cross or touch: every side of one is
+ *  compared with the sides of the next one around the same angle. */
+function crossings(lines: Traced[], { x, y }: { x: number; y: number }): number {
+  let found = 0;
+  const all = lines.map((line) => sidesOf(line, x, y));
+  all.slice(1).forEach((outer, index) => {
+    const inner = all[index] ?? never();
+    const [p, q] = [inner.sides, outer.sides];
+    for (let part = 0; part < PARTS; part++) {
+      for (const near of [(part + PARTS - 1) % PARTS, part, (part + 1) % PARTS]) {
+        const last = (outer.starts[near + 1] ?? 0) * 4;
+        for (let i = (inner.starts[part] ?? 0) * 4; i < (inner.starts[part + 1] ?? 0) * 4; i += 4) {
+          const [ax, ay, bx, by] = [p[i] ?? 0, p[i + 1] ?? 0, p[i + 2] ?? 0, p[i + 3] ?? 0];
+          for (let j = (outer.starts[near] ?? 0) * 4; j < last; j += 4) {
+            const cx = q[j] ?? 0;
+            const cy = q[j + 1] ?? 0;
+            const dx = q[j + 2] ?? 0;
+            const dy = q[j + 3] ?? 0;
+            const one = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+            const two = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+            if (one * two > 0) continue;
+            const three = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx);
+            const four = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+            if (three * four <= 0) found++;
+          }
+        }
+      }
+    }
+  });
+  return found;
+}
+
+test("the comparison sees two lines that cross", () => {
+  const ring = (radius: number, wave: number) => {
+    const line = new Traced();
+    line.pieces = [
+      Array.from({ length: 480 }, (_, at): Point => {
+        const angle = (at / 480) * 2 * Math.PI;
+        const away = radius + wave * Math.sin(angle * 5);
+        return [away * Math.cos(angle), away * Math.sin(angle)];
+      }),
+    ];
+    return line;
+  };
+  expect(crossings([ring(10, 0), ring(11, 0.9)], { x: 0, y: 0 })).toBe(0);
+  expect(crossings([ring(10, 0), ring(11, 1.2)], { x: 0, y: 0 })).toBe(10);
+});
+
+/** Hours by zone, and by quarter of month for a year, with nothing plausible. */
+function hoursOf(hours: number[], quarters: number[] = []): ShareFigures {
+  const year = CARDS["year"]?.figures ?? never();
+  const ms = (hour: number) => Math.round(hour * 3_600_000);
+  return {
+    ...year,
+    unit: hours.length === 12 ? "month" : "day",
+    daysPlayed: 5,
+    zones: hours.map((hour, zone) => ({
+      start: "",
+      totalMs: ms(hour),
+      games: [0, 1, 2, 3, 4].map((game) => ms((hour * ((zone + game) % 5)) / 10)),
+    })),
+    texture: hours.length === 12 ? quarters.map(ms) : [],
+  };
+}
+
+let seed = 11;
+const chance = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+/** Whole, isolated, in blocks, one enormous: what a period can look like. */
+const HISTORIES = [7, 12, 28, 29, 30, 31].flatMap((zones) =>
+  Array.from({ length: 24 }, (_, turn) => {
+    const some = [1, 0.5, 0.25, 0.1][turn % 4] ?? 1;
+    const quarters = Array.from({ length: zones * 4 }, (_, quarter) => {
+      const block = turn % 3 === 1 ? Math.floor(quarter / 8) % 2 : 1;
+      if (!block || chance() > some) return 0;
+      return turn % 5 === 0 ? 24 : turn % 5 === 1 ? 24 * chance() ** 6 : 24 * chance();
+    });
+    const hours = Array.from({ length: zones }, (_, zone) =>
+      quarters.slice(zone * 4, zone * 4 + 4).reduce((sum, hour) => sum + hour, 0),
+    );
+    if (turn === 0) hours.forEach((_, zone) => (hours[zone] = zone % 2 ? 0 : 24));
+    return hoursOf(hours, quarters);
+  }),
+);
+/** 28 and 29 March, 1 and 2 April, 6 h each. */
+const EXTREME = hoursOf(
+  Array.from({ length: 12 }, (_, month) => (month === 2 || month === 3 ? 12 : 0)),
+  Array.from({ length: 48 }, (_, quarter) => (quarter === 11 || quarter === 12 ? 12 : 0)),
+);
+const DRAWN: [string, ShareFigures[]][] = [
+  ["the cases of the preview", CASES.map(([, { figures }]) => figures)],
+  ["four days around two months", [EXTREME]],
+  ...[7, 12, 28, 29, 30, 31].map((zones): [string, ShareFigures[]] => [
+    `invented periods of ${zones} zones`,
+    HISTORIES.filter((figures) => figures.zones.length === zones),
+  ]),
+];
+
+test.each(DRAWN)("%s: lines never touch, and stay in their place away from the words", (_, all) => {
+  for (const [index, figures] of all.entries()) {
+    const print = prepare(figures);
+    for (const progress of index % 4 ? [1] : [0.55, 1]) {
+      const { ctx, lines } = recorder();
+      drawEmpreinte(ctx, print, { ...placed, ...EMPREINTE, progress });
+      expect(lines).toHaveLength(LINES);
+      expect(crossings(lines, EMPREINTE), `period ${index}`).toBe(0);
+      let [left, right, top, foot] = [Infinity, -Infinity, Infinity, -Infinity];
+      for (const [x, y] of pointsOf(lines)) {
+        [left, right] = [Math.min(left, x), Math.max(right, x)];
+        [top, foot] = [Math.min(top, y), Math.max(foot, y)];
+      }
+      expect(left).toBeGreaterThanOrEqual(900);
+      expect(right).toBeLessThanOrEqual(WIDTH - MARGIN);
+      expect(top).toBeGreaterThanOrEqual(30);
+      expect(foot).toBeLessThanOrEqual(606);
+    }
+  }
+});
+
+test("a full period everywhere fits as well", () => {
+  for (const zones of [7, 12, 31]) {
+    const { ctx, lines } = recorder();
+    const full = hoursOf(Array.from({ length: zones }, () => 24), Array.from({ length: 48 }, () => 6));
+    drawEmpreinte(ctx, prepare(full), { ...placed, ...EMPREINTE });
+    expect(Math.max(...pointsOf(lines).map(([x]) => x))).toBeLessThanOrEqual(WIDTH - MARGIN);
+    expect(Math.min(...pointsOf(lines).map(([, y]) => y))).toBeGreaterThanOrEqual(30);
+  }
+});
+
+test.each(DRAWN)("%s: each zone is as large as its own hours say", (_, all) => {
+  // One question for each period, not for each angle: there are thousands.
+  const wrong = all.flatMap((figures, index) => contradictions(figures).map((one) => `${index}: ${one}`));
+  expect(wrong).toEqual([]);
+});
+
+/** Where the drawing says something else than the hours. */
+function contradictions(figures: ShareFigures): string[] {
+  const print = prepare(figures);
+  const { zones } = figures;
+  const shown = shownOf(print, 1);
+  const at = (place: number) => flowAt(print, ((place + 0.5) / zones.length) % 1, shown);
+  const middles = zones.map(({ totalMs }, zone) => ({ zone, totalMs, ...at(zone) }));
+  const wrong: string[] = [];
+  const same = (one: number, other: number) => Math.abs(one - other) < 1e-9;
+  const within = (value: number, one: number, other: number) =>
+    value > Math.min(one, other) - 1e-9 && value < Math.max(one, other) + 1e-9;
+  for (const { zone, totalMs, swell, presence, texture } of middles) {
+    if (!same(texture, 0)) wrong.push(`${zone}: texture in the middle`);
+    if (!same(presence, totalMs > 0 ? 1 : 0)) wrong.push(`${zone}: colour`);
+    if (totalMs === 0 ? !same(swell, print.rest) : swell < print.rest + 0.05) wrong.push(`${zone}: swell`);
+  }
+  const sorted = [...middles].sort((a, b) => a.totalMs - b.totalMs);
+  sorted.slice(1).forEach(({ zone, totalMs, swell }, index) => {
+    const smaller = sorted[index] ?? never();
+    if (totalMs === smaller.totalMs ? !same(swell, smaller.swell) : swell < smaller.swell - 1e-9) {
+      wrong.push(`${zone} against ${smaller.zone}`);
+    }
+  });
+  middles.forEach((one, zone) => {
+    const other = middles[(zone + 1) % zones.length] ?? never();
+    for (const part of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const { swell, presence, texture } = at(zone + part);
+      if (!within(swell, one.swell, other.swell)) wrong.push(`${zone} + ${part}: swell`);
+      if (!within(presence, one.presence, other.presence)) wrong.push(`${zone} + ${part}: colour`);
+      if (texture > 1e-9) wrong.push(`${zone} + ${part}: texture`);
+    }
+  });
+  return wrong;
+}
+
+test("a day of 3 h is never larger than one of 4 h, wherever they are", () => {
+  const hours = Array.from({ length: 31 }, () => 0);
+  [hours[0], hours[2], hours[10], hours[11], hours[12]] = [4, 4, 3, 3, 3];
+  const print = prepare(hoursOf(hours));
+  const day = (number: number) => flowAt(print, (number - 0.5) / 31, shownOf(print, 1));
+  expect(day(1).swell).toBeGreaterThan(day(12).swell);
+  expect(day(1).swell).toBeCloseTo(day(3).swell, 9);
+  expect(day(11).swell).toBeCloseTo(day(12).swell, 9);
+  expect(day(2)).toMatchObject({ swell: 0, presence: 0 });
+});
+
+test("isolated days are hills, not the points of a star", () => {
+  for (const zones of [28, 31]) {
+    const { ctx, lines } = recorder();
+    const print = prepare(hoursOf(Array.from({ length: zones }, (_, zone) => (zone % 2 ? 0 : 6))));
+    drawEmpreinte(ctx, print, { ...placed, scale: 1 });
+    const [last = []] = lines.at(-1)?.pieces ?? [];
+    const away = last.map(([x, y]) => Math.hypot(x, y));
+    // How much further a day goes than an empty one, against how wide it is.
+    const day = 480 / zones;
+    const climbs = away.map((here, index) => Math.abs(here - (away[Math.round(index + day) % 480] ?? here)));
+    const width = (2 * Math.PI * Math.max(...away)) / zones;
+    expect(Math.max(...climbs)).toBeLessThan(width * 1.4);
+  }
+});
+
+test("a frame that only changes the light uses the same shapes again", () => {
+  const { figures } = CARDS["year"] ?? never();
+  const print = prepare(figures);
+  const frame = (more: Partial<Parameters<typeof drawEmpreinte>[2]>, of = print) => {
+    const record = recorder();
+    drawEmpreinte(record.ctx, of, { ...placed, ...more });
+    return record;
+  };
+  const first = frame({});
+  const lit = frame({ focus: { game: 1, strength: 0.6 } });
+  lit.lines.forEach((line, index) => expect(line).toBe(first.lines[index]));
+  expect(lit.stops).not.toEqual(first.stops);
+  // Nothing is kept that should not be.
+  for (const more of [{ progress: 0.4 }, { scale: 2 }, { colours: coloursOf("light") }, {}]) {
+    const [again, fresh] = [frame(more), frame(more, prepare(figures))];
+    expect(again.lines).toEqual(fresh.lines);
+    expect(again.stops).toEqual(fresh.stops);
+  }
 });
 
 test("the same figures give the same card, another theme only other colours", () => {
   const [one, again, light] = [draw("year"), draw("year"), draw("year", "light")];
   expect(again.calls).toEqual(one.calls);
-  expect(again.points).toEqual(one.points);
+  expect(again.lines).toEqual(one.lines);
   expect(again.stops).toEqual(one.stops);
-  expect(light.points).toEqual(one.points);
+  expect(light.lines).toEqual(one.lines);
   expect(light.stops).not.toEqual(one.stops);
 });
 
@@ -174,10 +407,11 @@ test("a colour turns into the next one without a step", () => {
 
 const placed = { x: 0, y: 0, scale: 1, colours: coloursOf("dark") };
 const alphaAt = (stops: [number, string][], clock: number) => {
-  const nearest = stops.reduce((best, stop) =>
-    Math.abs(stop[0] - clock) < Math.abs(best[0] - clock) ? stop : best,
-  );
-  return Number(/([\d.]+)\)$/.exec(nearest[1])?.[1]);
+  const alpha = (stop: [number, string] | undefined) => Number(/([\d.]+)\)$/.exec(stop?.[1] ?? "")?.[1]);
+  const after = stops.findIndex(([at]) => at >= clock);
+  const [from, to] = [stops[Math.max(0, after - 1)], stops[after]];
+  const part = (clock - (from?.[0] ?? 0)) / ((to?.[0] ?? 0) - (from?.[0] ?? 0) || 1);
+  return alpha(from) + (alpha(to) - alpha(from)) * part;
 };
 
 test("the drawing can stop after some zones", () => {

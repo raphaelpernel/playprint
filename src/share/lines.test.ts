@@ -36,6 +36,9 @@ test("the other games have their own line when there are enough of them", () => 
   const [, , , ...others] = [0, 0, 0, 6, 3, 1];
   expect(linesOf([10, 0, 0, ...others], 19).filter(({ colour }) => colour === 3).map(({ games }) => games))
     .toEqual([[3], [3], [3], [3], [3], [4], [4], [4], [5]]);
+});
+
+test("the line of a small colour is for all its games: they share it, hours come first", () => {
   const crowd = linesOf([90, 0, 0, 1, 1, 1, 1], 19).filter(({ colour }) => colour === 3);
   expect(crowd.map(({ games }) => games)).toEqual([[3, 4, 5, 6]]);
 });

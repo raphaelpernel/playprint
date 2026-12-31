@@ -4,7 +4,11 @@ import { linesOf, type Line } from "./lines";
 /** The empreinte in numbers: the symbol of Playprint in contour lines, which the
  *  hours of each zone push away from its centre. Everything is in the units of
  *  the symbol, and an angle is a `clock`: 0 at the top, 1 after a full turn,
- *  clockwise. No randomness, no date: the same figures give the same drawing. */
+ *  clockwise. No randomness, no date: the same figures give the same drawing.
+ *
+ *  At the middle of a zone, the drawing says the hours of that zone and nothing
+ *  else: more hours are never drawn smaller, and an empty zone has no colour and
+ *  no swell. Everything soft happens between two middles, and stays between them. */
 
 export const LINES = 19;
 /** The first lines always show: without play, it still reads as the symbol. */
@@ -24,9 +28,16 @@ const GAP = 1.55;
 const TIGHT = 0.62;
 const SWELL = 27;
 const TEXTURE = 8;
-const WAVE = 1.1;
-const WAVES = 7;
-const TWIST = 0.2;
+/** From a zone to the next, the last line climbs at most this many times the width
+ *  of a zone: 31 days would be the points of a star. When it would climb more, the
+ *  whole drawing gets flatter, by one factor: a longer day stays the larger one. */
+const STEEP = 1;
+/** Where the last line goes on average, to say how wide a zone is. */
+const AROUND = 2 * Math.PI * 60;
+/** How far the last line goes between nothing and a full zone. */
+const RISE = SWELL + (LINES - 1) * GAP * (1 - TIGHT);
+/** Part of what the zones lose that every line gets back, played or not. */
+const BACK = 0.3;
 
 /** Under these hours a zone is not drawn as a full one: an hour in a year must
  *  not look like a full month. */
@@ -34,7 +45,6 @@ const FULL = { month: 12 * 3_600_000, day: 4 * 3_600_000 };
 /** What a few seconds already show. */
 const LEAST = 0.3;
 
-const HALF_ZONE = 0.5;
 export const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
 export interface Print {
@@ -44,14 +54,19 @@ export interface Print {
   level: number[];
   /** Level where nothing was played. */
   rest: number;
-  /** By zone, then by line from the inside. An empty zone repeats the nearest
-   *  played one, where its colour fades out. */
+  /** By zone, then by line from the inside. None where nothing was played. */
   lines: Line[][];
   /** Almost nothing was played: that little stands out, on a base in dashes. */
   strong: boolean;
-  /** How far a zone flows into its neighbours, in zones. */
-  flow: number;
+  /** How high the zones rise: see `STEEP`. */
+  height: number;
+  /** The hours of a year by quarter of month, the most played one being 1. */
   texture: number[];
+  /** Every line goes through these angles, so what is apart at each of them never
+   *  meets between two of them. */
+  points: readonly Point[];
+  /** Where each of them stands between the zones. */
+  spots: Spot[];
 }
 
 export function prepare({ zones, unit, texture, daysPlayed }: ShareFigures): Print {
@@ -65,38 +80,61 @@ export function prepare({ zones, unit, texture, daysPlayed }: ShareFigures): Pri
     if (strong) return 0.7 + 0.3 * (totalMs / most);
     return LEAST + (1 - LEAST) * (totalMs / full) ** 1.4;
   });
-  const own = zones.map(({ games }) => linesOf(games, LINES));
-  const lines = own.map((_, zone) => {
-    for (let away = 0; away <= zones.length / 2; away++) {
-      for (const at of [zone - away, zone + away]) {
-        const near = (at + zones.length) % zones.length;
-        if (played[near]) return own[near] ?? [];
-      }
-    }
-    return [];
-  });
-  const flow = strong
-    ? Math.max(0.55, zones.length * 0.045)
-    : zones.length > 20
-      ? 0.75
-      : 0.4;
+  const climbs = level.map((here, zone) => Math.abs(here - (level[(zone + 1) % level.length] ?? here)));
+  const highest = (STEEP * AROUND) / zones.length / RISE;
   const busiest = Math.max(...texture, 1);
-  return {
+  const print: Omit<Print, "points" | "spots"> = {
     zones: zones.length,
     played,
     level,
     rest,
-    lines,
+    lines: zones.map(({ games }) => linesOf(games, LINES)),
     strong,
-    flow,
+    height: Math.min(1, highest / Math.max(...climbs, 1e-9)),
     texture: strong ? [] : texture.map((ms) => ms / busiest),
+  };
+  const points = zones.length > 12 ? FINE : WIDE;
+  return { ...print, points, spots: points.map(({ clock }) => spotAt(print, clock)) };
+}
+
+/** An angle between the middles of two zones, with all that never changes there. */
+export interface Spot {
+  zone: number;
+  next: number;
+  /** 0 at the middle of `zone`, 1 at that of `next`. */
+  part: number;
+  /** The same, leaving one and reaching the other gently. */
+  eased: number;
+  /** What the slopes at both middles weigh. */
+  leaving: number;
+  reaching: number;
+  /** How much less was played in this quarter of month than around it: 0 or
+   *  under. It only digs, so a month is never drawn above its hours. */
+  texture: number;
+}
+
+export const eased = (part: number) => part * part * (3 - 2 * part);
+
+export function spotAt({ zones, texture }: Pick<Print, "zones" | "texture">, clock: number): Spot {
+  const at = clock * zones - 0.5;
+  const before = Math.floor(at);
+  const part = at - before;
+  const less = texture.length ? flowing(texture, clock, 0.55) - flowing(texture, clock, 2.4) : 0;
+  return {
+    zone: (before + zones) % zones,
+    next: (before + 1) % zones,
+    part,
+    eased: eased(part),
+    leaving: part * (1 - part) ** 2,
+    reaching: part * part * (part - 1),
+    texture: Math.min(0, less) * Math.sin(part * Math.PI) ** 2,
   };
 }
 
-/** The value at an angle, each zone flowing into the next ones. */
-export function flowing(values: readonly number[], clock: number, spread: number): number {
+/** The value at an angle, each part flowing into the next ones. */
+function flowing(values: readonly number[], clock: number, spread: number): number {
   const count = values.length;
-  const at = clock * count - HALF_ZONE;
+  const at = clock * count - 0.5;
   const reach = Math.ceil(spread * 3) + 1;
   let sum = 0;
   let weights = 0;
@@ -106,21 +144,6 @@ export function flowing(values: readonly number[], clock: number, spread: number
     weights += weight;
   }
   return sum / weights;
-}
-
-/** The same for the little of a strengthened drawing: a zone keeps its full value
- *  at its middle, however empty the ones around it are. */
-export function standing(values: readonly number[], clock: number, spread: number): number {
-  const count = values.length;
-  const at = clock * count - HALF_ZONE;
-  return (
-    1 -
-    values.reduce((left, value, zone) => {
-      const straight = Math.abs(at - zone);
-      const away = Math.min(straight, count - straight);
-      return left * (1 - value * Math.exp(-(away ** 2) / (2 * spread * spread)));
-    }, 1)
-  );
 }
 
 export interface Point {
@@ -167,6 +190,11 @@ export function outline(count: number): Point[] {
 
 const clockOf = (x: number, y: number) => ((Math.atan2(y, x) + TAU / 4 + TAU) % TAU) / TAU;
 
+/** The days of a month are narrow: they need more points than a week or a year. */
+export const MOST = 480;
+const FINE = outline(MOST);
+const WIDE = outline(300);
+
 export interface Flow {
   /** How far the lines go, 0 to 1. */
   swell: number;
@@ -179,44 +207,56 @@ export interface Flow {
 export const shownOf = ({ zones }: Print, progress: number) =>
   Array.from({ length: zones }, (_, zone) => clamp(progress * zones - zone));
 
-export function flowAt(print: Print, clock: number, shown: readonly number[]): Flow {
-  const { level, rest, played, flow, strong, texture } = print;
-  const there = played.map((yes, zone) => (yes ? (shown[zone] ?? 0) : 0));
-  if (strong) {
-    const raised = level.map((value, zone) => ((value - rest) / (1 - rest)) * (shown[zone] ?? 0));
-    return {
-      swell: rest + (1 - rest) * standing(raised, clock, flow),
-      presence: clamp(standing(there, clock, flow * 0.8) * 1.25),
-      texture: 0,
-    };
-  }
-  const levels = level.map((value, zone) => value * (shown[zone] ?? 0));
-  const presence = clamp(flowing(there, clock, flow * 0.8) * 1.15);
+/** The drawing at one moment: what the points then only have to mix. */
+export interface Moment {
+  swell: number[];
+  /** How fast the swell changes at the middle of each zone. Flat at a top and at
+   *  a bottom, and never enough to go past the next middle. */
+  slope: number[];
+  presence: number[];
+}
+
+export function momentOf({ zones, level, rest, played }: Print, shown: readonly number[]): Moment {
+  const swell = level.map((value, zone) => rest + (value - rest) * (shown[zone] ?? 0));
+  const slope = swell.map((here, zone) => {
+    const before = here - (swell[(zone + zones - 1) % zones] ?? 0);
+    const after = (swell[(zone + 1) % zones] ?? 0) - here;
+    return before * after > 0 ? (2 * before * after) / (before + after) : 0;
+  });
+  return { swell, slope, presence: played.map((yes, zone) => (yes ? (shown[zone] ?? 0) : 0)) };
+}
+
+export function flowOf({ swell, slope, presence }: Moment, spot: Spot): Flow {
+  const { zone, next, eased, leaving, reaching, texture } = spot;
+  const [from = 0, to = 0] = [swell[zone], swell[next]];
+  const there = (presence[zone] ?? 0) * (1 - eased) + (presence[next] ?? 0) * eased;
   return {
-    swell: flowing(levels, clock, flow),
-    presence,
-    texture:
-      texture.length > 0
-        ? (flowing(texture, clock, 0.55) - flowing(texture, clock, 2.4)) * presence
-        : 0,
+    swell:
+      from + (to - from) * eased + (slope[zone] ?? 0) * leaving + (slope[next] ?? 0) * reaching,
+    presence: there,
+    texture: texture * there,
   };
 }
+
+export const flowAt = (print: Print, clock: number, shown: readonly number[]) =>
+  flowOf(momentOf(print, shown), spotAt(print, clock));
 
 /** What only depends on the line, worked out once: this runs for every point. */
 const REACH = Array.from({ length: LINES }, (_, line) => {
   const out = line / (LINES - 1);
-  return { out, swell: SWELL * out ** 1.15, texture: TEXTURE * out ** 1.6 };
+  return {
+    swell: SWELL * out ** 1.15 + line * GAP * (1 - TIGHT),     texture: TEXTURE * out ** 1.6,
+  };
 });
 
-/** The factor that grows the triangle into line `line`. It grows with `line` at
- *  every angle, so two lines never meet: the test goes through every case. */
-export function growth(line: number, clock: number, { swell, texture }: Flow): number {
-  const reach = REACH[line] ?? { out: 0, swell: 0, texture: 0 };
+/** The factor that grows the triangle into line `line`. It grows with `line`
+ *  whatever the flow is. */
+export function growth(line: number, height: number, { swell, texture }: Flow): number {
+  const reach = REACH[line] ?? { swell: 0, texture: 0 };
   const away =
     START +
-    line * GAP * (TIGHT + (1 - TIGHT) * swell) +
-    swell * reach.swell +
-    texture * reach.texture +
-    swell * WAVE * reach.out * Math.sin(clock * TAU * WAVES + line * TWIST);
+    line * GAP * TIGHT +
+    (swell * height + BACK * (1 - height)) * reach.swell +
+    texture * reach.texture;
   return 1 + away / DOUBLE;
 }

@@ -65,22 +65,35 @@ function drawMoment(ctx: CanvasRenderingContext2D, request: CardRequest, print: 
 const place = (list: number[], part: number) =>
   ([...list].sort((a, b) => a - b)[Math.floor(list.length * part)] ?? 0).toFixed(1);
 
-/** What a frame costs, all of it: reading a pixel back waits for the picture. Says
- *  the same in a page that nobody looks at, which gets no animation frame. */
+/** What a frame costs, all of it, also in a page that nobody looks at, which gets no
+ *  animation frame. Reading a pixel waits for the pictures: once after some frames,
+ *  on a new canvas each time, since a canvas that is often read leaves the graphics
+ *  card. First the zones that come one after the other, then only the light. */
 function cost(request: CardRequest, print: Print): string {
-  const canvas = Object.assign(document.createElement("canvas"), { width: 900, height: 720 });
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return "";
-  const [works, wholes]: [number[], number[]] = [[], []];
-  for (let turn = 0; turn < 48; turn++) {
-    const begun = performance.now();
-    drawMoment(ctx, request, print, turn / 10);
-    works.push(performance.now() - begun);
-    ctx.getImageData(0, 0, 1, 1);
-    // The first ones also prepare the code and the canvas.
-    if (turn >= 8) wholes.push(performance.now() - begun);
-  }
-  return `Une image : ${place(wholes, 0.5)} ms, au mieux ${place(wholes, 0)} ms, 95 % sous ${place(wholes, 0.95)} ms (dont calcul ${place(works, 0.5)} ms).`;
+  const [ROUNDS, FRAMES] = [15, 8];
+  const measure = (name: string, momentOf: (part: number) => number) => {
+    const [works, wholes]: [number[], number[]] = [[], []];
+    for (let round = -2; round < ROUNDS; round++) {
+      // One more column than what is painted: a frame that covers everything would
+      // make the browser forget the ones before.
+      const canvas = Object.assign(document.createElement("canvas"), { width: 901, height: 720 });
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return "";
+      drawMoment(ctx, request, print, momentOf(0));
+      const begun = performance.now();
+      for (let frame = 0; frame < FRAMES; frame++) {
+        drawMoment(ctx, request, print, momentOf((Math.max(0, round) + frame / FRAMES) / ROUNDS));
+      }
+      const worked = performance.now();
+      ctx.getImageData(0, 0, 1, 1);
+      // The first ones also prepare the code.
+      if (round < 0) continue;
+      works.push((worked - begun) / FRAMES);
+      wholes.push((performance.now() - begun) / FRAMES);
+    }
+    return `${name} : ${place(wholes, 0.5)} ms, au mieux ${place(wholes, 0)} ms, au pire ${place(wholes, 0.99)} ms (dont calcul ${place(works, 0.5)} ms).`;
+  };
+  return `${measure("Tracé", (part) => 0.02 + part * 1.96)} ${measure("Lumière", (part) => 2.42 + part * 3)}`;
 }
 
 /** The empreinte in motion, over and over, with its cost and its real pace. */

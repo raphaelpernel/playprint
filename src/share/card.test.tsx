@@ -42,6 +42,7 @@ afterEach(() => {
   place.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const request = (name: string): CardRequest => {
@@ -90,9 +91,38 @@ test("a cover that never answers does not hold the card back", async () => {
   expect(await settled(["silent"], 5_100)).toBeNull();
 });
 
-test("no file without the fonts of the app", async () => {
-  Object.defineProperty(document, "fonts", { configurable: true, value: { load: async () => [] } });
-  const failed = expect(cardFile({ ...request("week"), covers: () => [] })).rejects.toThrow("polices");
-  await vi.advanceTimersByTimeAsync(10);
-  await failed;
+const fonts = (load: () => Promise<unknown[]>) =>
+  Object.defineProperty(document, "fonts", { configurable: true, value: { load } });
+const FAILED = "Les polices de Playprint n’ont pas pu être chargées. Réessaie dans un instant.";
+
+test.each<[string, () => Promise<unknown[]>, number]>([
+  ["are not there", async () => [], 10],
+  ["cannot be read", () => Promise.reject(new DOMException("A network error occurred.")), 10],
+  ["never answer", () => new Promise(() => undefined), 5_100],
+])("no file when the fonts of the app %s", async (_, load, after) => {
+  fonts(load);
+  let said = "waiting";
+  cardFile({ ...request("week"), covers: () => [] }).then(
+    () => (said = "a file"),
+    (error: Error) => (said = error.message),
+  );
+  await vi.advanceTimersByTimeAsync(after);
+  expect(said).toBe(FAILED);
+});
+
+test("the card is shown without waiting long for its fonts, then again with them", async () => {
+  const drawn = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
+  let arrive: (faces: unknown[]) => void = () => undefined;
+  const slow = new Promise<unknown[]>((resolve) => (arrive = resolve));
+  fonts(() => slow);
+  act(() => root.render(<Card request={{ ...request("week"), covers: () => [] }} />));
+  await vi.advanceTimersByTimeAsync(900);
+  expect(drawn).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(drawn).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(drawn).toHaveBeenCalledTimes(1);
+  arrive([{}]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(drawn).toHaveBeenCalledTimes(2);
 });

@@ -31,9 +31,10 @@ export function allot(parts: number[], lines: number): number[] {
 /** The lines of one zone, from the inside, in the order of the ranking of the
  *  whole period: a colour stays at its place from a zone to the next.
  *
- *  Four colours share the lines: the first three games, and all the others. Among
- *  the others, each game has a line of its own when there are enough; when there
- *  are not, neighbours in the ranking share one, so no game is left out. */
+ *  Four colours share the lines: the first three games, and all the others. A
+ *  colour with hours keeps a line, a game does not: proportion comes first. The
+ *  others each have a line when their colour has enough of them; when it has not,
+ *  neighbours in the ranking share one, and choosing one lights the shared line. */
 export function linesOf(games: number[], lines: number): Line[] {
   const own = games.slice(0, TOP);
   const others = games.slice(TOP);
