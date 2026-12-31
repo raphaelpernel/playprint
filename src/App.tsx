@@ -15,6 +15,7 @@ import { FIRST_VIEW, type View } from "./games/list";
 import { Overview, type Figures } from "./overview/Overview";
 import { rankId } from "./overview/Ranking";
 import { canRecover, UNFINISHED } from "./settings/dataText";
+import { Rewind } from "./rewind/Rewind";
 import { Recover } from "./settings/Recover";
 import { Settings } from "./settings/Settings";
 import { Unfinished } from "./settings/Unfinished";
@@ -34,8 +35,12 @@ interface Visit {
   screen: Screen;
   /** The page of this game, inside Jeux. */
   game?: number;
-  /** The card of the period, inside Aperçu. */
-  share?: boolean;
+  /** The card of this period, inside Aperçu or the Rewind. */
+  share?: Period;
+  /** The Rewind opens on the last view of this year, back from its card. */
+  year?: number;
+  /** Where the Rewind was opened from. */
+  before?: Visit;
   /** Element that takes the focus on the new screen. */
   focus?: string;
   /** Where the screen was left. */
@@ -133,12 +138,32 @@ export function App() {
   const share = () =>
     setVisit({
       screen: "overview",
-      share: true,
+      share: period,
       focus: "back",
       fromOverview: content.current?.scrollTop ?? 0,
     });
   const leaveCard = () =>
-    setVisit({ screen: "overview", scroll: visit.fromOverview ?? 0, focus: "share" });
+    setVisit(
+      visit.screen === "rewind"
+        ? {
+            screen: "rewind",
+            ...(visit.share?.kind === "year" && { year: visit.share.year }),
+            ...(visit.before && { before: visit.before }),
+          }
+        : { screen: "overview", scroll: visit.fromOverview ?? 0, focus: "share" },
+    );
+  const openRewind = () =>
+    setVisit({
+      screen: "rewind",
+      before:
+        visit.screen === "rewind"
+          ? (visit.before ?? { screen: "overview" })
+          : { ...visit, scroll: content.current?.scrollTop ?? 0 },
+    });
+  const shareYear = (year: number) =>
+    setVisit({ ...visit, share: { kind: "year", year }, focus: "back" });
+  const leaveRewind = () =>
+    setVisit({ ...(visit.before ?? { screen: "overview" }), focus: "nav-rewind" });
   const back = () =>
     setVisit(
       visit.fromOverview !== undefined && visit.game !== undefined
@@ -170,17 +195,19 @@ export function App() {
     />
   );
   if (overview && step) return <FirstLaunch overview={overview} step={step} />;
-  const sharing = visit.share && !error && overview;
+  const sharing = !error && overview && visit.share;
   return (
     <div className="shell">
       <Sidebar
         screen={visit.screen}
         onChange={(screen) =>
-          setVisit(
-            screen === "games" && visit.game !== undefined && visit.fromOverview === undefined
-              ? { screen, scroll: left.current }
-              : { screen },
-          )
+          screen === "rewind"
+            ? openRewind()
+            : setVisit(
+                screen === "games" && visit.game !== undefined && visit.fromOverview === undefined
+                  ? { screen, scroll: left.current }
+                  : { screen },
+              )
         }
       >
         {status && (
@@ -202,7 +229,22 @@ export function App() {
       {/* A new element for each screen, so that it opens at its top. */}
       <main className="content" key={`${visit.screen}-${sharing ? "card" : game?.id}`} ref={content} tabIndex={-1}>
         {sharing ? (
-          <ShareScreen overview={sharing} period={period} onBack={leaveCard} />
+          <ShareScreen
+            overview={overview}
+            period={sharing}
+            from={visit.screen === "rewind" ? "Rewind" : "Aperçu"}
+            onBack={leaveCard}
+          />
+        ) : visit.screen === "rewind" ? (
+          <Rewind
+            overview={overview}
+            error={error}
+            recover={recover}
+            year={visit.year}
+            onShare={shareYear}
+            onGames={openGames}
+            onClose={leaveRewind}
+          />
         ) : visit.screen === "overview" ? (
           <Overview
             overview={overview}

@@ -22,6 +22,8 @@ import SettingsFilled from "@appica/icons-react/icons/system/settings-filled";
 import User from "@appica/icons-react/icons/system/user";
 import Radar from "@appica/icons-react/icons/map-and-travel/radar";
 import Restore from "@appica/icons-react/icons/shapes/squares";
+import Rewind from "@appica/icons-react/icons/media/player-track-prev";
+import RewindFilled from "@appica/icons-react/icons/media/player-track-prev-filled";
 import Right from "@appica/icons-react/icons/arrows/chevron-right";
 import Stack from "@appica/icons-react/icons/design/stack-2";
 import Check from "@appica/icons-react/icons/system/check";
@@ -90,6 +92,8 @@ const ICONS = {
   radar: Radar,
   radarOff: RadarOff,
   restore: Restore,
+  rewind: Rewind,
+  rewindFilled: RewindFilled,
   right: Right,
   save: Save,
   sessions: Stack,

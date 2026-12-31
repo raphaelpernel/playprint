@@ -211,6 +211,17 @@ export interface OpenCard {
   choice: CardChoice;
 }
 
+/** Read once: nothing in it moves while the player watches. */
+export interface Rewind {
+  /** The local day of the reading. */
+  today: string;
+  /** The years with some play, oldest first, with every game that counts. */
+  years: ShareFigures[];
+  /** What the shared card leaves out, of any period. */
+  hidden: number[];
+  choice: CardChoice;
+}
+
 export const readOverview = () => invoke<Overview>("overview");
 
 export const readStats = (period: Period) => invoke<Stats>("stats", { period });
@@ -316,6 +327,8 @@ export const pictureAddress = (
   kind: "cover" | "wide",
   { version }: Picture,
 ) => convertFileSrc(`${game}-${kind}-${version}`, "cover");
+
+export const readRewind = () => invoke<Rewind>("rewind");
 
 /** `opening` is its number, above the one of the opening before. */
 export const openCard = (opening: number, period: Period) =>
