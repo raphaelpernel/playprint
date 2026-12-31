@@ -11,8 +11,8 @@ export function whatLeaves(download: boolean, updates: boolean): string[] {
     `${
       updates
         ? "Une fois par jour, Playprint demande à GitHub si une nouvelle version existe."
-        : "Playprint ne demande à GitHub si une nouvelle version existe que si tu cliques sur « Vérifier maintenant »."
-    } Il ne la télécharge que si tu cliques sur « Mettre à jour ». Ces demandes ne contiennent rien sur toi ni sur tes jeux.`,
+        : "Playprint ne demande à GitHub si une nouvelle version existe que si tu cliques sur «\u00a0Vérifier maintenant\u00a0»."
+    } Il ne la télécharge que si tu cliques sur «\u00a0Mettre à jour\u00a0». Ces demandes ne contiennent rien sur toi ni sur tes jeux.`,
     `Rien d’autre ne quitte ce PC. Comme tout site, ${download ? "Steam et GitHub voient" : "GitHub voit"} l’adresse Internet de ta connexion quand Playprint ${download ? "leur" : "lui"} demande quelque chose.`,
   ];
 }

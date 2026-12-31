@@ -7,7 +7,7 @@
  *  by its path, for that command alone; nothing here ever writes it. */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { makeLatest, problemsOf, setupAddress, setupName } from "./latest.mjs";
 
 const TARGET = "target/release";
@@ -35,7 +35,8 @@ const setup = join(TARGET, "bundle/nsis", setupName(productName, version));
 if (option !== "--no-build") {
   const secrets = process.env.PLAYPRINT_SECRETS;
   if (!secrets) stop("PLAYPRINT_SECRETS must be the project's secrets folder.");
-  const key = join(secrets, "playprint.key");
+  // Tauri reads it from another folder: a relative path would not be found.
+  const key = resolve(secrets, "playprint.key");
   for (const file of [key, join(secrets, "mot-de-passe.txt")]) {
     if (!statSync(file, { throwIfNoEntry: false })?.size) stop("The signing key is not there.");
   }

@@ -12,9 +12,9 @@ test("what leaves the PC follows the choices, and names the only places asked", 
   expect(said(false, true)).not.toContain("Steam");
   expect(said(false, true)).toContain("Une fois par jour");
   expect(said(false, false)).not.toContain("Une fois par jour");
-  expect(said(false, false)).toContain("que si tu cliques sur « Vérifier maintenant »");
+  expect(said(false, false)).toContain("que si tu cliques sur «\u00a0Vérifier maintenant\u00a0»");
   for (const updates of [true, false]) {
-    expect(said(true, updates)).toContain("que si tu cliques sur « Mettre à jour »");
+    expect(said(true, updates)).toContain("que si tu cliques sur «\u00a0Mettre à jour\u00a0»");
   }
   // Another address in the code would make the sentences false.
   const code = `${online.split("#[cfg(test)]")[0]}${winhttp}`;

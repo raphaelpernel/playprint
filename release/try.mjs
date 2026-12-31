@@ -9,7 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { makeLatest, setupName } from "./latest.mjs";
 
 const FOLDER = ".validation/update-try";
@@ -29,7 +29,8 @@ const at = (name) => join(FOLDER, name);
 function build() {
   rmSync(FOLDER, { recursive: true, force: true });
   mkdirSync(FOLDER, { recursive: true });
-  const key = at("try.key");
+  // Tauri reads it from another folder: a relative path would not be found.
+  const key = resolve(at("try.key"));
   const made = spawnSync(
     process.execPath,
     [TAURI, "signer", "generate", "--ci", "-p", "essai", "-w", key],
