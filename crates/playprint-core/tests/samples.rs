@@ -1,12 +1,14 @@
 //! The fictional samples, each loaded alone in its own temporary database.
 //! They overlap: they must never be added together.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Europe::Paris;
 use playprint_core::engine::{Change, GameId};
 use playprint_core::report::{Report, SessionRecord, report, report_between};
+use playprint_core::share::{ShareFigures, share_figures};
+use playprint_core::stats::{Period, period_stats};
 use playprint_core::store::Store;
 use serde_json::Value;
 
@@ -110,4 +112,57 @@ fn week_sample_matches_its_expected_totals() {
 fn year_sample_matches_its_expected_totals() {
     let (sample, games, sessions) = load(include_str!("data/annee.json"));
     check(&report(&sessions, &Paris), &sample["expected"], &games);
+}
+
+fn shared(
+    sessions: &[SessionRecord],
+    hidden: &[GameId],
+    period: Period,
+    today: &str,
+) -> ShareFigures {
+    let hidden: BTreeSet<_> = hidden.iter().copied().collect();
+    let name = |game: GameId| game.to_string();
+    share_figures(
+        sessions,
+        &hidden,
+        period,
+        today.parse().unwrap(),
+        None,
+        &Paris,
+        name,
+    )
+}
+
+const MINUTE: u64 = 60_000;
+
+#[test]
+fn a_shared_week_forgets_the_hidden_game() {
+    let (_, games, sessions) = load(include_str!("data/semaine.json"));
+    let said = |figures: &ShareFigures| (figures.total_ms, figures.sessions, figures.games.len());
+    let all = shared(&sessions, &[], Period::Week, "2026-12-13");
+    assert_eq!(said(&all), ((18 * 60 + 42) * MINUTE, 12, 3));
+    assert_eq!(all.days_played, 7);
+    let without = shared(&sessions, &[games["wow"]], Period::Week, "2026-12-13");
+    assert_eq!(said(&without), ((12 * 60 + 34) * MINUTE, 8, 2));
+    assert_eq!(without.days_played, 6);
+    let percents: Vec<_> = without.games.iter().map(|game| game.percent).collect();
+    assert_eq!(percents, [75, 25]);
+    assert_eq!(without.fact.unwrap().day.to_string(), "2026-12-11");
+}
+
+#[test]
+fn a_shared_year_has_the_totals_of_apercu() {
+    let (_, _, sessions) = load(include_str!("data/annee.json"));
+    let year = shared(&sessions, &[], Period::Year { year: 2026 }, "2026-12-31");
+    assert_eq!(year.total_ms, 486 * 60 * MINUTE);
+    assert_eq!((year.sessions, year.days_played), (226, 221));
+    for period in [Period::Week, Period::Month, Period::Year { year: 2026 }] {
+        let day = "2026-12-31".parse().unwrap();
+        let stats = period_stats(&sessions, period, day, None, &Paris, |game| {
+            game.to_string()
+        });
+        let figures = shared(&sessions, &[], period, "2026-12-31");
+        assert_eq!(figures.total_ms, stats.total_ms);
+        assert_eq!(figures.sessions, stats.sessions);
+    }
 }

@@ -55,6 +55,10 @@ const TEXT: [string, string[]][] = [
   ["art-playing", ["art-panel"]],
   ["art-on-control", ["art-control"]],
   ["on-close-hover", ["close-hover"]],
+  ["card-text", ["card"]],
+  ["card-muted", ["card"]],
+  ["card-unit", ["card"]],
+  ["art-text", ["card-tile"]],
 ];
 const GRAPHICS: [string, string[]][] = [
   ["series-1", ["canvas", "panel"]],
@@ -70,6 +74,12 @@ const GRAPHICS: [string, string[]][] = [
   ["paused", ["panel", "sidebar"]],
   ["text-muted", ["control"]],
   ["art-icon", ["art-panel"]],
+  ["card-symbol", ["card"]],
+  ["card-1", ["card"]],
+  ["card-2", ["card"]],
+  ["card-3", ["card"]],
+  ["card-others", ["card"]],
+  ["card-quiet", ["card"]],
 ];
 
 const pairs = (list: [string, string[]][], least: number) =>

@@ -1,0 +1,11 @@
+.preview-cards {
+  display: grid;
+  justify-items: start;
+  gap: 24px;
+  min-height: 100vh;
+  align-content: start;
+}
+
+.preview-cards > p {
+  margin: 0 24px 56px;
+}

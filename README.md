@@ -66,7 +66,7 @@ npm run app:release # signed setup and latest.json: see docs/RELEASING.md
 
 The setup is not signed, so Windows SmartScreen may warn before running it.
 
-To look at the screens, open <http://localhost:1430/preview.html> while `npm run screens` runs. It never reads the player's data and is not part of the built app.
+To look at the screens, open <http://localhost:1430/preview.html> while `npm run screens` runs. It never reads the player's data and is not part of the built app. The shared card of lot 4 is only visible there for now: <http://localhost:1430/preview.html?screen=card>.
 
 ## Data
 
