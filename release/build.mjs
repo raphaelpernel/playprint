@@ -24,7 +24,12 @@ const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 const [notesFile, option] = process.argv.slice(2);
 if (!notesFile) stop("Which file holds the notes of this version?");
 const notes = readFileSync(notesFile, "utf8");
-const { version, productName, plugins } = readJson("src-tauri/tauri.conf.json");
+const { productName, plugins } = readJson("src-tauri/tauri.conf.json");
+const { version } = readJson("package.json");
+// The setup takes its version from Cargo, the page and this file from npm.
+if (!readFileSync("Cargo.toml", "utf8").includes(`\nversion = "${version}"`)) {
+  stop(`Cargo.toml and package.json do not have the same version (${version}).`);
+}
 const setup = join(TARGET, "bundle/nsis", setupName(productName, version));
 
 if (option !== "--no-build") {

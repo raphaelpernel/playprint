@@ -16,7 +16,7 @@ Updates are signed with a free key of our own, not with a Windows certificate: S
 
 ## Make it
 
-1. On `main`, with the owner's go: the version is the same in `Cargo.toml`, `package.json` and `src-tauri/tauri.conf.json`, higher than the last one, three plain numbers such as `0.5.0`. A version such as `0.5.0-beta.1` is never offered.
+1. On `main`, with the owner's go: the version is the same in `Cargo.toml` and `package.json`, higher than the last one, three plain numbers such as `0.5.0`. A version such as `0.5.0-beta.1` is never offered.
 2. `npm run check` passes.
 3. Write the notes in a text file outside the repository, in French, for a player: one thing per line, six lines at most, 160 characters each. Playprint shows them as plain text.
 4. Build:
