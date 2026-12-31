@@ -101,6 +101,9 @@ const start = () => {
 };
 
 let safetyCopy = state.data?.copy ?? null;
+/** Until a backup takes its place. */
+let unreadable = state.unreadable;
+let aside: string | null = null;
 /** The answer of the state to one of the actions on all the data. */
 async function answered(action: Exclude<keyof DataState, "press" | "backup" | "copy">) {
   const answer = state?.data?.[action];
@@ -138,7 +141,9 @@ mockIPC(
       return `D:\\Sauvegardes\\${defaultPath}`;
     }
     if (command.startsWith("plugin:")) return null;
-    if (state.unreadable) throw state.unreadable;
+    if (unreadable && !["inspect_backup", "cancel_restore", "restore_data"].includes(command)) {
+      throw unreadable;
+    }
     switch (command) {
       case "overview":
         return structuredClone(overview);
@@ -190,25 +195,36 @@ mockIPC(
         return answered("save");
       case "inspect_backup":
         await answered("inspect");
-        return (
-          state.data?.backup ?? {
+        return {
+          currentUnreadable: unreadable !== undefined,
+          ...(state.data?.backup ?? {
             madeUtcMs: Date.parse("2026-12-06T21:05:00"),
             games: 1,
             totalMs: 7_200_000,
             sessions: 2,
             lastUtcMs: Date.parse("2026-12-05T21:05:00"),
-          }
-        );
+          }),
+        };
       case "cancel_restore":
         return;
       case "restore_data":
         await answered("restore");
+        if (unreadable) {
+          unreadable = undefined;
+          aside =
+            "C:\\Users\\Zoé\\AppData\\Local\\Playprint\\unreadable\\2026-12-13 21h05m00";
+          overview = { ...overview, active: false, status: { kind: "inactive" } };
+          changed();
+          return aside;
+        }
         safetyCopy =
           "C:\\Users\\Zoé\\AppData\\Local\\Playprint\\copies\\Avant restauration 2026-12-13 21h05m00.playprint";
         changed();
         return safetyCopy;
       case "safety_copy":
         return safetyCopy;
+      case "unreadable_files":
+        return aside;
       case "erase_data":
         await answered("erase");
         overview = {
@@ -224,6 +240,7 @@ mockIPC(
         };
         played.length = 0;
         safetyCopy = null;
+        aside = null;
         changed();
         return;
       case "activate":
@@ -390,7 +407,7 @@ if (screen === "game") {
   if (game?.ignored) press("#ignored-fold");
   if (game) press(`#game-${game.id}`);
 }
-if (screen === "settings" && state.data) {
+if (state.data && (screen === "settings" || state.unreadable)) {
   const { press: buttons } = state.data;
   const until = async (selector: string) => {
     for (;;) {
@@ -399,7 +416,7 @@ if (screen === "settings" && state.data) {
       await wait(20);
     }
   };
-  await until("#save-data");
+  await until(state.unreadable ? "#recover-data" : "#save-data");
   document.querySelector("#part-data")?.scrollIntoView({ block: "center" });
   for (const selector of buttons) {
     const button = await until(selector);

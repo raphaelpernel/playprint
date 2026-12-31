@@ -291,6 +291,14 @@ impl Store {
         Ok(Self { connection })
     }
 
+    /// Closes a database that is about to move: all of it is in its one file.
+    pub(crate) fn close_whole(self) -> Result<(), StoreError> {
+        self.connection
+            .pragma_update(None, "journal_mode", "DELETE")?;
+        self.connection.close().map_err(|(_, error)| error)?;
+        Ok(())
+    }
+
     /// The folder of the pictures that go with these games.
     pub fn covers_folder(&self) -> Result<String, StoreError> {
         let saved = self.preference(COVERS_FOLDER)?;

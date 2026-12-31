@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   readSettings,
   readStartup,
@@ -41,6 +41,10 @@ export function Settings(props: {
   error: string | undefined;
   /** Opened to write the nickname. */
   naming: boolean;
+  /** Opened once a backup took the place of data that could not be read. */
+  recovered: boolean;
+  /** Offers that, beside the error. */
+  recover: ReactNode;
   /** All the data was replaced by that of a backup. */
   onRestored: () => void;
   onErased: () => void;
@@ -63,11 +67,11 @@ export function Settings(props: {
   useEffect(() => void read(), [read]);
 
   // The field only exists once the choices are read.
-  const ready = choices !== undefined;
-  const { naming } = props;
+  const ready = choices !== undefined && overview !== undefined && !error;
+  const target = props.naming ? "nickname" : props.recovered ? "restore-data" : undefined;
   useEffect(() => {
-    if (ready && naming) document.getElementById("nickname")?.focus();
-  }, [ready, naming]);
+    if (ready && target) document.getElementById(target)?.focus();
+  }, [ready, target]);
 
   const unreadable = error ?? failure;
   return (
@@ -82,11 +86,13 @@ export function Settings(props: {
           n’a rien effacé.
         </Notice>
       )}
+      {error && props.recover}
       {overview && choices && !error && (
         <Content
           overview={overview}
           choices={choices}
           read={read}
+          recovered={props.recovered}
           onRestored={props.onRestored}
           onErased={props.onErased}
         />
@@ -99,6 +105,7 @@ function Content(props: {
   overview: Overview;
   choices: Choices;
   read: () => Promise<void>;
+  recovered: boolean;
   onRestored: () => void;
   onErased: () => void;
 }) {
@@ -183,6 +190,7 @@ function Content(props: {
 
       <Data
         overview={overview}
+        recovered={props.recovered}
         onRestored={() => {
           props.onRestored();
           void read();

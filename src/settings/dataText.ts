@@ -4,6 +4,16 @@ import { count, hourText, localDay, longDay, shortDuration } from "../format";
 /** `VaultError::Unfinished` in Rust: the data is neither there nor all gone. */
 export const UNFINISHED = "l'effacement n'est pas terminé";
 
+/** `VaultError::Waiting`: what replaces the data is decided, not in place yet. */
+export const WAITING = "la restauration n'est pas terminée";
+
+/** `StoreError::NewerDatabase`: this data is good, for another Playprint. */
+const NEWER = "Tes données viennent d'une version plus récente";
+
+/** Whether a backup may take the place of data that gives this error. */
+export const canRecover = (error: string) =>
+  !error.includes(NEWER) && !error.includes(UNFINISHED);
+
 const two = (value: number) => String(value).padStart(2, "0");
 
 /** Dated to the minute, so that a new backup does not offer to replace the last. */

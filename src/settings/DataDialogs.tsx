@@ -1,30 +1,34 @@
-import { cancelRestore, eraseData, restoreData, type Overview, type Summary } from "../api";
-import { lastDay, shortDuration } from "../format";
+import { useState } from "react";
+import { cancelRestore, eraseData, restoreData, type Inspected, type Overview } from "../api";
+import { lastDay, localDay, shortDuration } from "../format";
 import { openSession } from "../timer";
 import { Dialog } from "../ui/Dialog";
 import { Notice } from "../ui/Notice";
 import { useTask } from "../ui/useTask";
-import { heldNow, heldText, lossText, madeAt, type Held } from "./dataText";
+import { heldNow, heldText, lossText, madeAt, WAITING, type Held } from "./dataText";
 import { useSave } from "./useSave";
 
 /** What the file holds beside what is there now, before anything changes. */
 export function CompareBackup(props: {
-  overview: Overview;
-  backup: Summary;
+  /** Not there when it cannot be read. */
+  overview: Overview | undefined;
+  backup: Inspected;
   onClose: () => void;
   onDone: () => void;
 }) {
   const { overview, backup } = props;
   const task = useTask();
-  const now = heldNow(overview);
-  const loss = lossText(now, backup);
+  const [opened] = useState(() => localDay(Date.now()));
+  const today = overview?.today ?? opened;
+  const now = overview && !backup.currentUnreadable ? heldNow(overview) : undefined;
+  const loss = now ? lossText(now, backup) : "";
   const lines: [string, (held: Held) => string][] = [
     ["Temps de jeu", ({ totalMs }) => shortDuration(totalMs)],
     ["Sessions", ({ sessions }) => String(sessions)],
     ["Jeux joués", ({ games }) => String(games)],
     [
       "Dernière partie",
-      ({ lastUtcMs }) => (lastUtcMs === null ? "Aucune" : lastDay(lastUtcMs, overview.today)),
+      ({ lastUtcMs }) => (lastUtcMs === null ? "Aucune" : lastDay(lastUtcMs, today)),
     ],
   ];
 
@@ -56,10 +60,18 @@ export function CompareBackup(props: {
           </tr>
         </thead>
         <tbody>
-          {lines.map(([name, text]) => (
+          {lines.map(([name, text], line) => (
             <tr key={name}>
               <th scope="row">{name}</th>
-              <td>{text(now)}</td>
+              {now ? (
+                <td>{text(now)}</td>
+              ) : (
+                line === 0 && (
+                  <td rowSpan={lines.length} className="compare-unreadable">
+                    Tes données actuelles ne peuvent pas être lues.
+                  </td>
+                )
+              )}
               <td>{text(backup)}</td>
             </tr>
           ))}
@@ -74,13 +86,21 @@ export function CompareBackup(props: {
         <strong>La sauvegarde remplace tout, rien n’est fusionné :</strong> tes jeux, tes
         heures, tes réglages et tes images actuels laissent la place aux siens.
       </p>
-      <p>
-        Une copie de tes données actuelles est gardée avant.
-        {openSession(overview) && " La session en cours est d’abord terminée."} Le suivi, la
-        pause et l’ouverture avec Windows restent réglés comme sur ce PC.
-      </p>
+      {now ? (
+        <p>
+          Une copie de tes données actuelles est gardée avant.
+          {openSession(overview) && " La session en cours est d’abord terminée."} Le suivi, la
+          pause et l’ouverture avec Windows restent réglés comme sur ce PC.
+        </p>
+      ) : (
+        <p>
+          Les fichiers illisibles ne sont pas supprimés : ils sont gardés à part. Le suivi
+          sera arrêté, tu le relances avec «&nbsp;Activer le suivi&nbsp;».
+        </p>
+      )}
       <p className="failure-text" role="alert">
-        {task.error && `${task.error} Tes données sont restées comme avant.`}
+        {task.error}
+        {task.error && !task.error.includes(WAITING) && " Tes données sont restées comme avant."}
       </p>
       <p role="status">{task.busy && "Restauration en cours…"}</p>
       <div className="dialog-end">
@@ -134,7 +154,7 @@ export function EraseData(props: {
         pas réversible.
       </p>
       <p>
-        Partent aussi : ton pseudo, tes réglages, les images des jeux et les copies de sécurité
+        Partent aussi : ton pseudo, tes réglages, les images des jeux et toutes les copies
         gardées par Playprint. L’ouverture avec Windows est désactivée.
       </p>
       <p>

@@ -90,8 +90,7 @@ impl Bench {
             looks: 0,
         })));
         let vault = Vault::new(folder.path().join("data"));
-        vault.finish_erasing().unwrap();
-        let tracker = open(&vault.database(), &computer).unwrap();
+        let tracker = vault.open(|database| open(database, &computer)).unwrap();
         let name = tracker.covers_folder().unwrap();
         vault.tidy(&name);
         let caches = Caches::under(folder.path());
@@ -142,7 +141,11 @@ impl Bench {
     }
 
     fn play(&self, name: Option<&str>, seconds: u64) {
-        let path = name.map(|name| self.exe(name).to_string_lossy().into_owned());
+        self.play_file(name.map(|name| self.exe(name)), seconds);
+    }
+
+    fn play_file(&self, path: Option<PathBuf>, seconds: u64) {
+        let path = path.map(|path| path.to_string_lossy().into_owned());
         self.computer.0.lock().unwrap().foreground = path;
         for _ in 0..seconds / 2 {
             let _ = super::with(&self.held, Tracker::tick);
@@ -543,6 +546,26 @@ fn a_well_formed_file_with_a_wrong_content_is_refused() {
         "UPDATE segments SET start_utc_ms = 0",
         "UPDATE segments SET start_utc_ms = -1",
         "UPDATE segments SET duration_ms = 9000000000000000000",
+        // No clock goes back so far while a game is counted for ten minutes.
+        "UPDATE segments SET end_utc_ms = start_utc_ms - 7200000",
+        "UPDATE segments SET end_utc_ms = end_utc_ms + 86400000",
+        // A second in ten minutes, or more than a year in one go.
+        "UPDATE segments SET duration_ms = 1000",
+        "UPDATE segments SET duration_ms = 40000000000,
+                             end_utc_ms = start_utc_ms + 40000000000",
+        // The same time twice, in the same session or in another one.
+        "INSERT INTO segments (session_id, start_utc_ms, end_utc_ms, duration_ms)
+         SELECT 3, start_utc_ms, end_utc_ms, duration_ms FROM segments WHERE id = 1",
+        "INSERT INTO sessions (id, game_id, closed) VALUES (4, 1, 1);
+         INSERT INTO segments (session_id, start_utc_ms, end_utc_ms, duration_ms)
+         SELECT 4, start_utc_ms, end_utc_ms, duration_ms FROM segments WHERE id = 1",
+        // A session that goes on after the next one.
+        "INSERT INTO segments (session_id, start_utc_ms, end_utc_ms, duration_ms)
+         VALUES (1, 1800000900000, 1800000960000, 60000)",
+        // More than a hundred years together.
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 102)
+         INSERT INTO segments (session_id, start_utc_ms, end_utc_ms, duration_ms)
+         SELECT 3, i, i + 31622400000, 31622400000 FROM n",
         "PRAGMA foreign_keys = OFF; UPDATE sessions SET game_id = 77",
         "PRAGMA foreign_keys = OFF; INSERT INTO games VALUES (-1, 'x', '', 0, 0, 0)",
         "INSERT INTO games VALUES (5000000000, 'x', '', 0, 0, 0)",
@@ -559,6 +582,7 @@ fn a_well_formed_file_with_a_wrong_content_is_refused() {
             "{}: {error:?}",
             &change[..change.len().min(80)]
         );
+        assert_eq!((bench.state(), bench.names()), before);
     }
 
     let copy = bench.elsewhere("plain.db");
@@ -580,6 +604,120 @@ fn a_well_formed_file_with_a_wrong_content_is_refused() {
     let more = [body(&database, &[]), b"more".to_vec()].concat();
     assert!(inspect(&sealed(1, NOW, &more)).is_err());
     assert_eq!((bench.state(), bench.names()), before);
+}
+
+impl Bench {
+    /// The clock of Windows is set, by the player or by a synchronisation.
+    fn set_clock(&self, by_ms: i64) {
+        self.computer.0.lock().unwrap().now.utc_ms += by_ms;
+    }
+}
+
+const HOUR: i64 = 3_600_000;
+
+/// What the real engine writes when the clock of Windows moves is a good
+/// backup, and its time is only what was played.
+#[test]
+fn a_backup_made_while_the_clock_moved_keeps_its_totals() {
+    /// Between two halves of the same game, in milliseconds.
+    const MOVES: [(&str, i64); 6] = [
+        ("an hour back, as after another system", -HOUR),
+        ("two hours forward", 2 * HOUR),
+        ("back to before the first session", -400 * 24 * HOUR),
+        ("ten years ahead", 3650 * 24 * HOUR),
+        ("to 1965", -62 * 365 * 24 * HOUR),
+        ("less than what ends a segment", -4_000),
+    ];
+    for (name, by) in MOVES {
+        for put_right in [false, true] {
+            let bench = Bench::player();
+            bench.play(Some("Lune Rousse"), 300);
+            bench.set_clock(by);
+            bench.play(Some("Lune Rousse"), 300);
+            bench.play(None, 200);
+            if put_right {
+                // This PC is right again: what it wrote is in its future or past.
+                bench.set_clock(-by);
+            }
+            bench.play(Some("Vieux Donjon"), 60);
+            bench.play(None, 200);
+            // Vieux Donjon is ignored: only the 600 s count, but for the
+            // moment around the change.
+            let total = bench.total_seconds();
+            assert!((660 + 590..=660 + 602).contains(&total), "{name}: {total}");
+            same_everywhere(&bench, name);
+        }
+    }
+}
+
+#[test]
+fn a_clock_that_drifts_inside_a_segment_is_a_good_backup() {
+    // At the edge of what the engine takes for one segment, at each look.
+    for (name, by) in [("back", -5_000), ("forward", 5_000)] {
+        let bench = Bench::player();
+        for _ in 0..200 {
+            bench.play(Some("Lune Rousse"), 2);
+            bench.set_clock(by);
+        }
+        bench.with(Tracker::stop);
+        let database = Connection::open(bench.vault.database()).unwrap();
+        let (span, duration): (i64, i64) = database
+            .query_row(
+                "SELECT end_utc_ms - start_utc_ms, duration_ms FROM segments
+                 ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        // One segment, whose dates say something else than its time.
+        assert!(duration >= 398_000, "{name}: {duration}");
+        assert_eq!(span < 0, by < 0, "{name}: {span}");
+        assert!((span - duration).abs() > 900_000, "{name}: {span}");
+        drop(database);
+        same_everywhere(&bench, name);
+    }
+}
+
+/// Saved, then restored twice on another PC.
+fn same_everywhere(bench: &Bench, name: &str) {
+    let total = bench.total_seconds();
+    let source = bench.elsewhere("moved.playprint");
+    let saved = bench.vault.save(&bench.covers, &source, NOW);
+    let saved = saved.unwrap_or_else(|error| panic!("{name}: {error}"));
+    assert_eq!(saved.total_ms / 1000, total, "{name}");
+    let new = Bench::new();
+    for _ in 0..2 {
+        new.restore(&source).unwrap();
+        assert_eq!(new.total_seconds(), total, "{name}");
+        assert_eq!(new.state(), bench.state(), "{name}");
+    }
+}
+
+#[test]
+fn the_pictures_of_the_player_are_the_same_bytes_after_any_number_of_backups() {
+    let bench = Bench::player();
+    let noise = image::RgbImage::from_fn(61, 90, |x, y| {
+        image::Rgb([(x * 97 + y * 31) as u8, (x * y * 13) as u8, (y * 171) as u8])
+    });
+    let see_through = image::RgbaImage::from_pixel(40, 60, image::Rgba([9, 8, 7, 100]));
+    for (game, picture) in [
+        (1, image::DynamicImage::ImageRgb8(noise)),
+        (2, image::DynamicImage::ImageRgba8(see_through)),
+    ] {
+        let mut png = io::Cursor::new(Vec::new());
+        picture.write_to(&mut png, ImageFormat::Png).unwrap();
+        let path = bench.elsewhere("chosen.png");
+        fs::write(&path, png.into_inner()).unwrap();
+        let image = PlayerImage::read(&path).unwrap();
+        bench.covers.keep_player_image(game, &image).unwrap();
+    }
+    let pictures = || [1, 2].map(|game| bench.covers.player_picture(game).unwrap());
+    let first = pictures();
+    for cycle in 1..=3 {
+        let file = bench.save("cycle.playprint");
+        bench.restore(&file).unwrap();
+        assert!(pictures() == first, "cycle {cycle}");
+    }
 }
 
 #[test]
@@ -945,4 +1083,229 @@ fn an_old_session_left_open_is_closed_at_its_last_point() {
         .apply(&[Change::Open { game: 1 }, Change::Close])
         .unwrap();
     assert_eq!(store.sessions().unwrap().len(), 3);
+}
+
+const GARBAGE: &[u8] = b"what is left of a database after a bad sector, or worse";
+
+/// How the data of `Bench::player` cannot be read any more.
+#[derive(Debug, Clone, Copy)]
+enum Broken {
+    /// Nothing opens at start.
+    Whole,
+    /// It opens, and what the screens ask for cannot be read.
+    Sessions,
+}
+
+impl Bench {
+    /// Playprint starts on data that broke since the last time.
+    fn broken(how: Broken) -> Self {
+        let mut bench = Self::player();
+        bench.with(Tracker::stop);
+        bench.held = Mutex::new(Err(String::new()));
+        let database = bench.vault.database();
+        match how {
+            Broken::Whole => fs::write(&database, GARBAGE).unwrap(),
+            Broken::Sessions => {
+                let connection = Connection::open(&database).unwrap();
+                let page: u32 = connection
+                    .query_row(
+                        "SELECT rootpage FROM sqlite_schema WHERE name = 'segments'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                let size: u32 = connection
+                    .query_row("PRAGMA page_size", [], |row| row.get(0))
+                    .unwrap();
+                drop(connection);
+                let mut bytes = fs::read(&database).unwrap();
+                bytes[((page - 1) * size) as usize..(page * size) as usize].fill(0xa5);
+                fs::write(&database, bytes).unwrap();
+            }
+        }
+        bench.held = Mutex::new(bench.reopen());
+        bench
+    }
+
+    fn reopen(&self) -> Result<Tracker, String> {
+        self.vault.open(|database| open(database, &self.computer))
+    }
+
+    fn is_readable(&self) -> Result<bool, VaultError> {
+        self.vault
+            .is_readable(&self.held, |database| open(database, &self.computer))
+    }
+
+    fn recover(&self, source: &Path) -> Result<PathBuf, VaultError> {
+        let staged = self.vault.inspect(source)?;
+        self.vault.recover(
+            &self.held,
+            staged,
+            SAID,
+            |database| open(database, &self.computer),
+            |commit| {
+                let folder = commit()?;
+                self.covers.use_folder(folder);
+                Ok(())
+            },
+        )
+    }
+
+    /// The data that broke, where a start looks for it, with its pictures.
+    fn is_untouched(&self, before: &[u8], when: &str) {
+        assert_eq!(fs::read(self.vault.database()).unwrap(), before, "{when}");
+        assert!(self.data().join("covers/1/player.jpg").exists(), "{when}");
+        let ready = self.vault.decided().unwrap();
+        assert!(ready.is_empty(), "{when}");
+    }
+}
+
+#[test]
+fn data_that_cannot_be_read_is_replaced_and_kept_aside() {
+    let source = other();
+    let file = source.save("new.playprint");
+    for how in [Broken::Whole, Broken::Sessions] {
+        let bench = Bench::broken(how);
+        assert_eq!(lock(&bench.held).is_err(), matches!(how, Broken::Whole));
+        assert!(!bench.is_readable().unwrap(), "{how:?}");
+        let before = fs::read(bench.vault.database()).unwrap();
+        let aside = bench.recover(&file).unwrap();
+        assert_eq!(aside, bench.data().join(UNREADABLE).join(SAID));
+        assert_eq!(bench.vault.last_unreadable(), Some(aside.clone()));
+        // Not a byte is lost, nor a picture.
+        assert_eq!(fs::read(aside.join(DATABASE)).unwrap(), before, "{how:?}");
+        assert!(aside.join("covers/1/player.jpg").exists());
+        assert!(!aside.join(READY).exists());
+
+        assert_eq!(
+            (bench.state(), bench.total_seconds()),
+            (source.state(), 900)
+        );
+        assert!(bench.is_readable().unwrap());
+        // The consent was in what cannot be read: nothing is looked at.
+        let is_passed = |bench: &Bench| {
+            bench.with(|tracker| (tracker.is_active(), tracker.first_launch())) == (false, None)
+        };
+        assert!(is_passed(&bench));
+        let looks = bench.looks();
+        bench.play_file(Some(source.exe("Fort Cendré")), 60);
+        assert_eq!((bench.looks(), bench.total_seconds()), (looks, 900));
+
+        // The same after a restart, and once activated it counts.
+        let Bench { folder, held, .. } = bench;
+        drop(held);
+        let bench = Bench::on(folder);
+        assert_eq!(bench.state(), source.state());
+        assert!(is_passed(&bench) && aside.join(DATABASE).exists());
+        bench.with(|tracker| tracker.activate().unwrap());
+        bench.play_file(Some(source.exe("Fort Cendré")), 60);
+        bench.with(Tracker::stop);
+        assert_eq!(bench.total_seconds(), 960);
+
+        // A second time has its own folder, and an erasure takes them all.
+        let again = bench.recover(&file).unwrap();
+        assert_ne!(again, aside);
+        assert!(again.join(DATABASE).exists() && aside.join(DATABASE).exists());
+        bench.erase().unwrap();
+        assert!(!bench.data().join(UNREADABLE).exists());
+    }
+}
+
+const RECOVERING_STEPS: [Step; 5] = [
+    Step::Rows,
+    Step::Folder,
+    Step::Ready,
+    Step::Aside,
+    Step::Switch,
+];
+
+#[test]
+fn a_recovery_that_stops_anywhere_leaves_all_the_old_files_or_all_the_new_data() {
+    let source = other();
+    let file = source.save("new.playprint");
+    let new = source.state();
+    for failing in RECOVERING_STEPS {
+        let mut bench = Bench::broken(Broken::Whole);
+        let disks = watch(&mut bench, Some(failing));
+        let error = bench.recover(&file).unwrap_err();
+        assert!(!matches!(error, VaultError::Waiting), "{failing:?}");
+        bench.is_untouched(GARBAGE, &format!("{failing:?}"));
+        assert!(lock(&bench.held).is_err());
+        let left = bench.names();
+        assert!(
+            !left
+                .iter()
+                .any(|name| name.starts_with("covers-") || name.ends_with(".tmp")),
+            "{failing:?}: {left:?}"
+        );
+        // It can be asked again.
+        bench.vault.probe = Box::new(|_| Ok(()));
+        bench.recover(&file).unwrap();
+        assert_eq!(bench.state(), new, "{failing:?}");
+
+        // The power went out at each step on the way, putting back included.
+        for (step, disk) in disks.lock().unwrap().drain(..) {
+            let when = format!("{failing:?}, crash at {step:?}");
+            let decided = matches!(step, Step::Aside | Step::Switch | Step::Back);
+            if decided {
+                let after = Bench::on(disk);
+                assert_eq!(after.state(), new, "{when}");
+                let aside = after.vault.last_unreadable().unwrap();
+                assert_eq!(fs::read(aside.join(DATABASE)).unwrap(), GARBAGE, "{when}");
+                assert!(aside.join("covers/1/player.jpg").exists(), "{when}");
+            } else {
+                let vault = Vault::new(disk.path().join("data"));
+                let opened = vault.open(|database| open(database, &bench.computer));
+                assert!(opened.is_err(), "{when}");
+                assert_eq!(fs::read(vault.database()).unwrap(), GARBAGE, "{when}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_recovery_held_back_by_a_file_never_opens_an_empty_database() {
+    let source = other();
+    let file = source.save("new.playprint");
+    let mut bench = Bench::broken(Broken::Whole);
+    bench.vault.probe = Box::new(|step| match step {
+        Step::Switch | Step::Back => Err(ErrorKind::PermissionDenied.into()),
+        _ => Ok(()),
+    });
+    let error = bench.recover(&file).unwrap_err();
+    assert!(matches!(error, VaultError::Waiting), "{error}");
+    let shown = lock(&bench.held).as_ref().err().cloned();
+    assert_eq!(shown, Some(VaultError::Waiting.to_string()));
+    assert!(!bench.vault.database().exists());
+    // Still held: neither replaced again, nor opened as a new one.
+    assert!(matches!(bench.is_readable(), Err(VaultError::Closed(_))));
+    assert!(!bench.vault.database().exists());
+    bench.vault.probe = Box::new(|_| Ok(()));
+    assert!(bench.is_readable().unwrap());
+    let name = bench.with(|tracker| tracker.covers_folder().unwrap());
+    bench.covers.use_folder(bench.vault.covers(&name));
+    assert_eq!(bench.state(), source.state());
+}
+
+#[test]
+fn only_data_that_really_cannot_be_read_is_put_aside() {
+    // Good data is never told unreadable, even while it was held for a moment.
+    let bench = Bench::player();
+    assert!(bench.is_readable().unwrap());
+    let before = bench.state();
+    let held = std::mem::replace(&mut *lock(&bench.held), Err("tenu".into()));
+    drop(held);
+    assert!(bench.is_readable().unwrap());
+    assert_eq!(bench.state(), before);
+
+    // That of a newer Playprint is not lost: it is refused, and left alone.
+    drop(std::mem::replace(
+        &mut *lock(&bench.held),
+        Err(String::new()),
+    ));
+    let database = Connection::open(bench.vault.database()).unwrap();
+    database.pragma_update(None, "user_version", 99).unwrap();
+    drop(database);
+    let error = bench.is_readable().unwrap_err().to_string();
+    assert!(error.contains("version plus récente"), "{error}");
 }

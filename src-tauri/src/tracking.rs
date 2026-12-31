@@ -37,13 +37,9 @@ pub fn open_tracker(database: &Path) -> Result<Tracker, String> {
 }
 
 impl Tracking {
-    /// An erasure the player confirmed is finished before anything is opened.
+    /// What the player confirmed is finished before anything is opened.
     pub fn open(vault: &Vault) -> Self {
-        let tracker = vault
-            .finish_erasing()
-            .map_err(|error| error.to_string())
-            .and_then(|()| open_tracker(&vault.database()));
-        Self(Mutex::new(tracker))
+        Self(Mutex::new(vault.open(open_tracker)))
     }
 
     /// For what replaces all the data at once.

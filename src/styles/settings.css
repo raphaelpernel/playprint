@@ -146,6 +146,26 @@
   }
 }
 
+.compare th {
+  white-space: nowrap;
+}
+
+.compare td.compare-unreadable {
+  width: 42%;
+  vertical-align: middle;
+  color: var(--text-body);
+  font-weight: 400;
+}
+
+/* Also in Aperçu and Jeux, under what says that nothing can be read. */
+.recover {
+  max-width: 520px;
+}
+
+.recover .button {
+  margin: 24px 0 14px;
+}
+
 .dialog .save-first {
   border-color: var(--border-strong);
   margin-right: auto;

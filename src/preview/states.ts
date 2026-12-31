@@ -301,9 +301,15 @@ const BACKUP: Summary = {
 const COPY =
   "C:\\Users\\Zoé\\AppData\\Local\\Playprint\\copies\\Avant restauration 2026-12-10 18h42m07.playprint";
 const RESTORE = ["#restore-data"];
+const RECOVER = ["#recover-data"];
 const dataState = (name: string, data: DataState, overview = calm(usual)): State => ({
   ...usualState(`Données : ${name}`, overview),
   data,
+});
+
+const unreadableState = (name: string, data: DataState): State => ({
+  ...dataState(name, data),
+  unreadable: "Les données locales ne sont pas accessibles (file is not a database).",
 });
 
 export const STATES: Record<string, State> = {
@@ -530,6 +536,25 @@ export const STATES: Record<string, State> = {
   dataEraseRefused: dataState("effacement refusé", {
     press: ["#erase-data", "#confirm-erase"],
     erase: "Windows n'a pas accepté ce changement. Réessaie dans un instant.",
+  }),
+  dataUnreadable: unreadableState("illisibles", { press: [] }),
+  dataUnreadableRefused: unreadableState("illisibles, sauvegarde abîmée", {
+    press: RECOVER,
+    inspect: "Cette sauvegarde est incomplète ou abîmée. Choisis-en une autre.",
+  }),
+  dataUnreadableCompare: unreadableState("illisibles, comparaison", {
+    press: RECOVER,
+    backup: BACKUP,
+  }),
+  dataUnreadableLocked: unreadableState("illisibles, fichier retenu", {
+    press: [...RECOVER, "#confirm-restore"],
+    backup: BACKUP,
+    restore:
+      "Un fichier est encore utilisé par un autre programme : la restauration n'est pas terminée. Quitte Playprint puis rouvre-le, elle finira toute seule.",
+  }),
+  dataRecovered: unreadableState("illisibles, remplacées", {
+    press: [...RECOVER, "#confirm-restore"],
+    backup: BACKUP,
   }),
   dataUnfinished: {
     ...usualState("Données : effacement à finir", calm(usual)),

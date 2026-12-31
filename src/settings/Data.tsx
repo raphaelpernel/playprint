@@ -3,8 +3,9 @@ import {
   chooseBackup,
   inspectBackup,
   readSafetyCopy,
+  readUnreadableFiles,
+  type Inspected,
   type Overview,
-  type Summary,
 } from "../api";
 import { Icon } from "../icons";
 import { Setting } from "../ui/Setting";
@@ -15,6 +16,8 @@ import { useSave } from "./useSave";
 
 export function Data(props: {
   overview: Overview;
+  /** A backup has just taken the place of data that could not be read. */
+  recovered: boolean;
   /** Every choice of the screen has to be read again. */
   onRestored: () => void;
   onErased: () => void;
@@ -22,16 +25,17 @@ export function Data(props: {
   const { overview } = props;
   const save = useSave();
   const reading = useTask();
-  const [found, setFound] = useState<Summary>();
-  const [restored, setRestored] = useState(false);
+  const [found, setFound] = useState<Inspected>();
+  const [restored, setRestored] = useState(props.recovered);
   const [erasing, setErasing] = useState(false);
   const [copy, setCopy] = useState<string | null>(null);
   const busy = save.busy || reading.busy;
 
-  const readCopy = useCallback(
-    () => void readSafetyCopy().then(setCopy, () => undefined),
-    [],
-  );
+  const [aside, setAside] = useState<string | null>(null);
+  const readCopy = useCallback(() => {
+    void readSafetyCopy().then(setCopy, () => undefined);
+    void readUnreadableFiles().then(setAside, () => undefined);
+  }, []);
   useEffect(readCopy, [readCopy]);
 
   const inspect = (path: string) =>
@@ -112,7 +116,14 @@ export function Data(props: {
           <p className="saved" role="status">
             {reading.busy && <span className="going">Vérification du fichier…</span>}
             {restored && "Tes données sont restaurées."}
+            {restored && !overview.active && " Le suivi n’est pas activé."}
           </p>
+          {aside && (
+            <p className="setting-about">
+              Les fichiers qui ne pouvaient pas être lus sont gardés ici :{" "}
+              <span className="path">{aside}</span>
+            </p>
+          )}
           {copy && (
             <div className="safety-copy">
               <p className="setting-about">

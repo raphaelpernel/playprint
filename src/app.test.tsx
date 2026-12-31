@@ -22,6 +22,8 @@ let refreshes: number;
 let statsAnswer: (answer: () => Stats) => Stats | Promise<Stats>;
 /** What replacing or erasing all the data does. */
 let dataAnswer: (command: string) => unknown;
+/** Every reading fails with this. */
+let unreadable: string | undefined;
 let root: Root;
 
 const settle = () =>
@@ -87,9 +89,11 @@ beforeEach(async () => {
   refreshes = 0;
   statsAnswer = (answer) => answer();
   dataAnswer = () => null;
+  unreadable = undefined;
   mockWindows("main");
   mockIPC(
     (command, payload) => {
+      if (unreadable && ["overview", "stats", "settings"].includes(command)) throw unreadable;
       switch (command) {
         case "overview":
           return structuredClone(overview);
@@ -112,7 +116,16 @@ beforeEach(async () => {
         case "plugin:dialog|open":
           return "D:\\Sauvegardes\\essai.playprint";
         case "inspect_backup":
-          return { madeUtcMs: 0, games: 1, totalMs: 3_600_000, sessions: 1, lastUtcMs: 0 };
+          return {
+            madeUtcMs: 0,
+            games: 1,
+            totalMs: 3_600_000,
+            sessions: 1,
+            lastUtcMs: 0,
+            currentUnreadable: unreadable !== undefined,
+          };
+        case "unreadable_files":
+          return "C:\\essai\\unreadable";
         case "restore_data":
         case "erase_data":
           return dataAnswer(command);
@@ -491,4 +504,47 @@ test("Tab turns inside a dialog", async () => {
   expect(document.activeElement?.id).toBe("save-first");
   await tab(true);
   expect(document.activeElement?.id).toBe("confirm-erase");
+});
+
+const BROKEN = "Les données locales ne sont pas accessibles (file is not a database).";
+
+test.each(["overview", "games", "settings"])(
+  "a backup can replace data that cannot be read, from %s",
+  async (screen) => {
+    await click(`#nav-${screen}`);
+    unreadable = BROKEN;
+    await change({});
+    await click("#recover-data");
+    expect(dialog()?.textContent).toContain("Tes données actuelles ne peuvent pas être lues.");
+    expect(dialog()?.textContent).toContain("gardés à part");
+    expect(document.activeElement?.textContent).toBe("Annuler");
+    dataAnswer = () => {
+      unreadable = undefined;
+      return "C:\\essai\\unreadable";
+    };
+    await click("#confirm-restore");
+    await change({ active: false, status: { kind: "inactive" } });
+    expect(dialog()).toBeNull();
+    const text = need(".settings").textContent;
+    expect(text).toContain("Tes données sont restaurées. Le suivi n’est pas activé.");
+    expect(text).toContain("C:\\essai\\unreadable");
+    expect(document.activeElement?.id).toBe("restore-data");
+  },
+);
+
+test("a recovery that a file holds back does not say that nothing changed", async () => {
+  unreadable = BROKEN;
+  await change({});
+  await click("#recover-data");
+  dataAnswer = () => Promise.reject("Un fichier : la restauration n'est pas terminée.");
+  await click("#confirm-restore");
+  expect(dialog()?.textContent).toContain("la restauration n'est pas terminée");
+  expect(dialog()?.textContent).not.toContain("restées comme avant");
+});
+
+test("the data of a newer Playprint is not offered to be replaced", async () => {
+  unreadable = "Tes données viennent d'une version plus récente de Playprint. Installe-la.";
+  await change({});
+  expect(document.body.textContent).toContain("version plus récente");
+  expect(find("#recover-data")).toBeNull();
 });

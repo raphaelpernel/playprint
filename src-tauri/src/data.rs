@@ -9,8 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use playprint_core::chosen::{Checks, PATIENCE};
-use playprint_core::store::{FIRST_COVERS, Theme};
+use playprint_core::store::{FIRST_COVERS, Step, Theme};
 use playprint_core::vault::{Staged, Summary, Vault, VaultError};
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use crate::covers::{self, Gallery};
@@ -22,10 +23,24 @@ use crate::window;
 const BUSY: &str = "Une autre action sur tes données est en cours. Attends qu'elle se termine.";
 const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vérifie qu'il est allumé et connecté, puis réessaie.";
 
+/// What a file holds, and what is there now.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Inspected {
+    #[serde(flatten)]
+    summary: Summary,
+    current_unreadable: bool,
+}
+
+struct Checked {
+    staged: Staged,
+    current_unreadable: bool,
+}
+
 pub struct Data {
     vault: Vault,
     /// Held during each action. What was checked waits here for the player.
-    checked: Mutex<Option<Staged>>,
+    checked: Mutex<Option<Checked>>,
 }
 
 impl Data {
@@ -37,7 +52,7 @@ impl Data {
     }
 
     /// Never waits: two of these actions one after the other would surprise.
-    fn alone(&self) -> Result<MutexGuard<'_, Option<Staged>>, String> {
+    fn alone(&self) -> Result<MutexGuard<'_, Option<Checked>>, String> {
         match self.checked.try_lock() {
             Ok(checked) => Ok(checked),
             Err(TryLockError::Poisoned(checked)) => Ok(checked.into_inner()),
@@ -53,6 +68,11 @@ impl Data {
     pub fn last_copy(&self) -> Option<String> {
         let copy = self.vault.last_copy()?;
         Some(copy.to_string_lossy().into_owned())
+    }
+
+    pub fn last_unreadable(&self) -> Option<String> {
+        let folder = self.vault.last_unreadable()?;
+        Some(folder.to_string_lossy().into_owned())
     }
 }
 
@@ -83,34 +103,72 @@ pub fn save(app: &AppHandle, target: &Path) -> Result<Summary, String> {
         .map_err(said)
 }
 
-pub fn inspect(app: &AppHandle, source: &Path) -> Result<Summary, String> {
+pub fn inspect(app: &AppHandle, source: &Path) -> Result<Inspected, String> {
     let data = app.state::<Data>();
     let mut checked = data.alone()?;
     // Leaves its folder before the next one takes it.
     *checked = None;
     let file = source.to_path_buf();
     answers(app, move || drop(File::open(file)))?;
+    let current_unreadable = !is_readable(app, &data.vault)?;
     let staged = data.vault.inspect(source).map_err(said)?;
     let summary = staged.summary.clone();
-    *checked = Some(staged);
-    Ok(summary)
+    *checked = Some(Checked {
+        staged,
+        current_unreadable,
+    });
+    Ok(Inspected {
+        summary,
+        current_unreadable,
+    })
+}
+
+/// Tries again first, if the data could not be opened. When that works, the app
+/// goes on with it as after a start.
+fn is_readable(app: &AppHandle, vault: &Vault) -> Result<bool, String> {
+    let tracking = app.state::<Tracking>();
+    let was_closed = tracking.with(|_| ()).is_err();
+    let readable = vault.is_readable(tracking.held(), open_tracker);
+    if was_closed && let Ok(Ok(name)) = tracking.with(|tracker| tracker.covers_folder()) {
+        let _ = app.state::<Gallery>().replace(|| Ok(vault.covers(&name)));
+        follow_new_data(app);
+        // A new player first reads what Playprint looks at.
+        if tracking.with(|tracker| tracker.first_launch()) != Ok(Some(Step::Welcome)) {
+            detection::start_again(app);
+        }
+    }
+    tracking::refresh(app);
+    readable.map_err(said)
 }
 
 pub fn restore(app: &AppHandle) -> Result<String, String> {
     let data = app.state::<Data>();
     let mut checked = data.alone()?;
-    let staged = checked
+    let Checked {
+        staged,
+        current_unreadable,
+    } = checked
         .take()
         .ok_or("Cette sauvegarde n'est plus prête. Choisis à nouveau le fichier.")?;
     let (gallery, tracking) = (app.state::<Gallery>(), app.state::<Tracking>());
     let now_said = Local::now().format("%Y-%m-%d %Hh%Mm%S").to_string();
-    let restored = data.vault.restore(
-        tracking.held(),
-        gallery.engine(),
-        staged,
-        (now_utc_ms(), &now_said),
-        |replace| gallery.replace(replace),
-    );
+    let restored = if current_unreadable {
+        data.vault.recover(
+            tracking.held(),
+            staged,
+            &now_said,
+            open_tracker,
+            |replace| gallery.replace(replace),
+        )
+    } else {
+        data.vault.restore(
+            tracking.held(),
+            gallery.engine(),
+            staged,
+            (now_utc_ms(), &now_said),
+            |replace| gallery.replace(replace),
+        )
+    };
     if restored.is_ok() {
         follow_new_data(app);
         detection::start_again(app);

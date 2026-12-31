@@ -69,6 +69,7 @@ fn main() {
             commands::restore_data,
             commands::erase_data,
             commands::safety_copy,
+            commands::unreadable_files,
             commands::copy_test_image
         ])
         .register_asynchronous_uri_scheme_protocol(covers::SCHEME, covers::answer)

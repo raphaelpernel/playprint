@@ -177,6 +177,11 @@ export interface Summary {
   lastUtcMs: number | null;
 }
 
+export interface Inspected extends Summary {
+  /** What is there now cannot be read: its files will be moved aside. */
+  currentUnreadable: boolean;
+}
+
 /** What Windows does when the session opens. Blocked: turned off in Windows'
  *  own settings, which Playprint does not override. */
 export type StartupState = "on" | "off" | "blocked";
@@ -212,7 +217,7 @@ export const saveData = (path: string) => invoke<Summary>("save_data", { path })
 /** Checks a file entirely. Rust keeps what it read until `restoreData` or
  *  `cancelRestore`: nothing changes before. */
 export const inspectBackup = (path: string) =>
-  invoke<Summary>("inspect_backup", { path });
+  invoke<Inspected>("inspect_backup", { path });
 
 export const cancelRestore = () => invoke("cancel_restore");
 
@@ -221,6 +226,9 @@ export const restoreData = () => invoke<string>("restore_data");
 
 /** The copy made before the last restore. */
 export const readSafetyCopy = () => invoke<string | null>("safety_copy");
+
+/** Where the last files that could not be read were moved. */
+export const readUnreadableFiles = () => invoke<string | null>("unreadable_files");
 
 export const eraseData = () => invoke("erase_data");
 

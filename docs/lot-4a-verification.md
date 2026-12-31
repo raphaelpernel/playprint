@@ -46,4 +46,5 @@ Cette partie efface vraiment tes données de ce PC. Ne la fais que si les étape
 - Une sauvegarde faite pendant une partie contient cette partie, à 15 secondes près.
 - Le suivi, la pause et l'ouverture avec Windows restent ceux du PC où tu restaures.
 - Playprint garde une copie avant chaque restauration et ne les supprime pas tout seul. « Effacer mes données » les supprime.
+- Si un jour Playprint dit que tes données ne peuvent pas être lues, « Choisir une sauvegarde » est proposé au même endroit. Les fichiers illisibles sont gardés à part. Ne cherche pas à provoquer ce cas sur tes vraies données : il est vérifié par les tests.
 - Les images téléchargées ne sont pas dans la sauvegarde : Playprint les redemande si tu le permets.

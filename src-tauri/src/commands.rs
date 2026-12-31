@@ -19,7 +19,7 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::clipboard;
 use crate::covers::{self, Gallery, Row};
-use crate::data::{self, Data};
+use crate::data::{self, Data, Inspected};
 use crate::detection;
 use crate::startup::{self, Startup};
 use crate::tracking::{self, Tracking};
@@ -377,7 +377,7 @@ pub fn save_data(app: AppHandle, path: String) -> Result<Summary, String> {
 
 /// Checks a file and says what it holds. Nothing changes yet.
 #[tauri::command(async)]
-pub fn inspect_backup(app: AppHandle, path: String) -> Result<Summary, String> {
+pub fn inspect_backup(app: AppHandle, path: String) -> Result<Inspected, String> {
     data::inspect(&app, Path::new(&path))
 }
 
@@ -388,7 +388,7 @@ pub fn cancel_restore(data: State<'_, Data>) {
 }
 
 /// Puts what `inspect_backup` checked in place of everything. Returns where the
-/// data it replaces was copied.
+/// data it replaces was copied, or its files moved if they cannot be read.
 #[tauri::command(async)]
 pub fn restore_data(app: AppHandle) -> Result<String, String> {
     data::restore(&app)
@@ -403,6 +403,12 @@ pub fn erase_data(app: AppHandle) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn safety_copy(data: State<'_, Data>) -> Option<String> {
     data.last_copy()
+}
+
+/// Where the last files that could not be read are.
+#[tauri::command(async)]
+pub fn unreadable_files(data: State<'_, Data>) -> Option<String> {
+    data.last_unreadable()
 }
 
 #[tauri::command(async)]
