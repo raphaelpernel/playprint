@@ -1,3 +1,4 @@
+/* eslint-disable -- throwaway mockup, not part of the app */
 // The empreinte: the Playprint symbol, with contour lines around it that the
 // period deforms. Units are those of the 64 x 64 symbol; `scale` makes pixels.
 (() => {

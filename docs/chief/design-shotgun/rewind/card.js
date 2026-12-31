@@ -1,3 +1,4 @@
+/* eslint-disable -- throwaway mockup, not part of the app */
 // The image a player pastes: 1600 x 900, one canvas, the same pixels on screen
 // and in the PNG. Also the three looks and the invented covers.
 (() => {

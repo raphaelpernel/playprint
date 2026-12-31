@@ -1,3 +1,4 @@
+/* eslint-disable -- throwaway mockup, not part of the app */
 // Fictional data. Invented games and invented sessions, for this mockup only.
 // One session: [local day "MM-DD" of 2026, game, counted minutes].
 window.DATA = {

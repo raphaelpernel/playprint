@@ -1,3 +1,4 @@
+/* eslint-disable -- throwaway mockup, not part of the app */
 // Everything a screen says comes from here: the data state, the period and the
 // hidden games go in, totals and empreinte zones come out. No randomness.
 (() => {

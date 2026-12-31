@@ -1,3 +1,4 @@
+/* eslint-disable -- throwaway mockup, not part of the app */
 // Screens: the three rewinds, the card alone, the share screen, and the panel
 // of the mockup. Every setting is in the address.
 (() => {
