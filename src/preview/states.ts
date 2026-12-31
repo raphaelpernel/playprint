@@ -1,4 +1,4 @@
-import type { Overview, StartupState, Summary } from "../api";
+import type { CardChoice, Overview, StartupState, Summary } from "../api";
 import type { Drawn } from "./art";
 import { idOf, overviewOf, TODAY, type Played } from "./history";
 import type { Scene } from "./pictures";
@@ -24,6 +24,8 @@ export interface State {
   nicknameRefused?: string;
   /** The buttons of "Tes données" to press on the way, and what each answers. */
   data?: DataState;
+  /** The share screen: what was hidden before, what to press, what answers. */
+  share?: ShareState;
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -37,6 +39,20 @@ export interface DataState {
   erase?: "slow" | (string & {});
   backup?: Summary;
   copy?: string;
+}
+
+/** `slow` never answers, another text is a refusal. */
+export interface ShareState {
+  hidden?: string[];
+  choice?: Partial<CardChoice>;
+  press?: string[];
+  figures?: "slow" | (string & {});
+  copy?: "slow" | (string & {});
+  save?: "slow" | (string & {});
+  /** The window of Windows is closed without a choice. */
+  cancelled?: boolean;
+  /** The choices cannot be kept. */
+  keep?: string;
 }
 
 const A = "Comète Zéro";
@@ -312,6 +328,17 @@ const unreadableState = (name: string, data: DataState): State => ({
   unreadable: "Les données locales ne sont pas accessibles (file is not a database).",
 });
 
+const several = [...usual, at(9, D, 45), at(12, E, 65), at(13, D, 25)];
+const shareState = (name: string, share: ShareState, history = several, nickname: string | null = "Zoé"): State => ({
+  name: `Partage : ${name}`,
+  history,
+  since,
+  overview: { ...calm(history), nickname },
+  share,
+});
+const COPY_IMAGE = ["#copy-image"];
+const SAVE_IMAGE = ["#save-image"];
+
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
     ...overviewOf(usual, live, STORES),
@@ -566,4 +593,40 @@ export const STATES: Record<string, State> = {
     unreadable:
       "Un fichier est encore utilisé par un autre programme : l'effacement n'est pas terminé. Quitte Playprint puis rouvre-le, il finira tout seul.",
   },
+  shareUsual: shareState("habituel", {}),
+  sharePlaying: {
+    ...shareState("en jeu", {}),
+    overview: {
+      ...overviewOf(several, live, STORES),
+      nickname: "Zoé",
+      status: { kind: "inGame", game: B },
+    },
+  },
+  shareMany: { ...library("Partage : beaucoup de jeux", 60), share: {} },
+  shareHidden: shareState("un jeu masqué", { hidden: [A] }),
+  shareAllHidden: shareState("tout masqué", { hidden: [A, B, C, D, E, F] }),
+  shareNoNickname: shareState("sans pseudo", { choice: { withNickname: false } }),
+  shareUnnamed: shareState("pseudo jamais choisi", {}, several, null),
+  shareNoCovers: shareState("sans images", { choice: { covers: false } }),
+  shareCopying: shareState("copie en cours", { press: COPY_IMAGE, copy: "slow" }),
+  shareCopied: shareState("copiée", { press: COPY_IMAGE }),
+  shareCopyRefused: shareState("copie impossible", {
+    press: COPY_IMAGE,
+    copy: "Une autre application utilise le presse-papiers. Réessaie dans un instant, ou enregistre l'image.",
+  }),
+  shareSaved: shareState("enregistrée", { press: SAVE_IMAGE }),
+  shareSaveCancelled: shareState("enregistrement annulé", { press: SAVE_IMAGE, cancelled: true }),
+  shareSaveRefused: shareState("enregistrement impossible", {
+    press: SAVE_IMAGE,
+    save: "Il n'y a plus assez de place sur ce disque.",
+  }),
+  shareUnkept: shareState("choix impossible à garder", {
+    press: ["#with-covers"],
+    keep: "Les données locales ne sont pas accessibles (database is locked).",
+  }),
+  shareUnread: shareState("chiffres illisibles", {
+    figures: "Les données locales ne sont pas accessibles (database is locked).",
+  }),
+  shareLoading: shareState("chiffres en attente", { figures: "slow" }),
+  shareNothing: shareState("rien sur la période", {}, older.filter(({ day }) => day < "2026-11-20")),
 };

@@ -19,6 +19,7 @@ import { Recover } from "./settings/Recover";
 import { Settings } from "./settings/Settings";
 import { Unfinished } from "./settings/Unfinished";
 import { Profile } from "./shell/Profile";
+import { ShareScreen } from "./share/ShareScreen";
 import { Sidebar, type Screen } from "./shell/Sidebar";
 import { TrackingCard } from "./shell/TrackingCard";
 import { WindowBar } from "./shell/WindowBar";
@@ -33,11 +34,13 @@ interface Visit {
   screen: Screen;
   /** The page of this game, inside Jeux. */
   game?: number;
+  /** The card of the period, inside Aperçu. */
+  share?: boolean;
   /** Element that takes the focus on the new screen. */
   focus?: string;
   /** Where the screen was left. */
   scroll?: number;
-  /** Set on the page of a game opened from Aperçu: where Aperçu was left. */
+  /** Set on what Aperçu opened, a game or the card: where Aperçu was left. */
   fromOverview?: number;
 }
 
@@ -81,7 +84,7 @@ export function App() {
 
   useLayoutEffect(() => {
     // Aperçu puts itself back: its figures may not be there yet.
-    if (visit.screen === "overview") return;
+    if (visit.screen === "overview" && !visit.share) return;
     if (visit.scroll !== undefined) content.current?.scrollTo(0, visit.scroll);
     if (visit.focus) {
       document.getElementById(visit.focus)?.focus({ preventScroll: true });
@@ -127,6 +130,15 @@ export function App() {
       focus: "back",
       fromOverview: content.current?.scrollTop ?? 0,
     });
+  const share = () =>
+    setVisit({
+      screen: "overview",
+      share: true,
+      focus: "back",
+      fromOverview: content.current?.scrollTop ?? 0,
+    });
+  const leaveCard = () =>
+    setVisit({ screen: "overview", scroll: visit.fromOverview ?? 0, focus: "share" });
   const back = () =>
     setVisit(
       visit.fromOverview !== undefined && visit.game !== undefined
@@ -158,6 +170,7 @@ export function App() {
     />
   );
   if (overview && step) return <FirstLaunch overview={overview} step={step} />;
+  const sharing = visit.share && !error && overview;
   return (
     <div className="shell">
       <Sidebar
@@ -187,8 +200,10 @@ export function App() {
         />
       </Sidebar>
       {/* A new element for each screen, so that it opens at its top. */}
-      <main className="content" key={`${visit.screen}-${game?.id}`} ref={content} tabIndex={-1}>
-        {visit.screen === "overview" ? (
+      <main className="content" key={`${visit.screen}-${sharing ? "card" : game?.id}`} ref={content} tabIndex={-1}>
+        {sharing ? (
+          <ShareScreen overview={sharing} period={period} onBack={leaveCard} />
+        ) : visit.screen === "overview" ? (
           <Overview
             overview={overview}
             error={error}
@@ -196,6 +211,7 @@ export function App() {
             onPeriod={setPeriod}
             onGames={openGames}
             onOpen={openFromOverview}
+            onShare={share}
             figures={figures}
             recover={recover}
             back={

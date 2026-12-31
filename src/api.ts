@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import type { RankedGame, ShareFigures } from "./share/figures";
 
 export type Status =
   | { kind: "inactive" }
@@ -186,6 +187,27 @@ export interface Inspected extends Summary {
  *  own settings, which Playprint does not override. */
 export type StartupState = "on" | "off" | "blocked";
 
+/** What the player chose for all the cards of this PC. */
+export interface CardChoice {
+  covers: boolean;
+  withNickname: boolean;
+  /** Null follows the nickname of Réglages, empty is none. */
+  nickname: string | null;
+}
+
+/** A card that opens. Rust keeps what it read: the figures do not move until the
+ *  next `openCard`. */
+export interface OpenCard {
+  takenUtcMs: number;
+  /** Of every period, as in `Overview`: another one means newer time. */
+  totalMs: number;
+  /** All those of the period, hidden or not. */
+  games: RankedGame[];
+  /** Those of other periods too. */
+  hidden: number[];
+  choice: CardChoice;
+}
+
 export const readOverview = () => invoke<Overview>("overview");
 
 export const readStats = (period: Period) => invoke<Stats>("stats", { period });
@@ -292,6 +314,32 @@ export const pictureAddress = (
   { version }: Picture,
 ) => convertFileSrc(`${game}-${kind}-${version}`, "cover");
 
+export const openCard = (period: Period) => invoke<OpenCard>("open_card", { period });
+
+/** Of the card that is open, without the games in `hidden`. */
+export const readShareFigures = (period: Period, hidden: number[]) =>
+  invoke<ShareFigures>("share_figures", { period, hidden });
+
+export const setHiddenGames = (hidden: number[]) =>
+  invoke("set_hidden_games", { hidden });
+
+export const setCardChoice = (choice: CardChoice) =>
+  invoke("set_card_choice", { choice });
+
+/** `image` is its number, above the one of the image before. */
+export const copyImage = (image: number, png: Uint8Array) =>
+  invoke("copy_image", png, { headers: { image: String(image) } });
+
+/** Answers with the file that was written. */
+export const saveImage = (image: number, path: string, png: Uint8Array) =>
+  invoke<string>("save_image", png, {
+    // A header only takes plain letters.
+    headers: { image: String(image), path: encodeURIComponent(path) },
+  });
+
+/** The images up to this number must not be copied nor saved any more. */
+export const cancelImage = (image: number) => invoke("cancel_image", { image });
+
 export const setPaused = (paused: boolean) => invoke("set_paused", { paused });
 
 /** Rust calls after each observation or change, only while the window is shown. */
@@ -334,3 +382,10 @@ export const chooseBackupPlace = (name: string) =>
 
 export const chooseBackup = () =>
   open({ title: "Choisir une sauvegarde", filters: BACKUP });
+
+export const chooseImagePlace = (name: string) =>
+  save({
+    title: "Enregistrer l’image",
+    defaultPath: name,
+    filters: [{ name: "Image PNG", extensions: ["png"] }],
+  });

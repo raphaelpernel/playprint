@@ -46,7 +46,7 @@ export function Card({ request }: { request: CardRequest }) {
     all.draw();
     for (const { addresses, key } of top) {
       if (all.covers.get(key)) continue;
-      void loadCover(addresses).then((picture) => {
+      void (request.load ?? loadCover)(addresses).then((picture) => {
         all.covers.set(key, picture);
         if (wanted) all.draw();
       });
