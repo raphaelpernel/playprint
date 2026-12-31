@@ -83,6 +83,8 @@ Tests in `src/share/words.test.ts`.
 - `src/share/shape.ts`: outline, smoothing, radius of each line. Pure numbers.
 - `src/share/empreinte.ts`: `prepare(figures)` once, then
   `drawEmpreinte(ctx, print, { x, y, scale, colours, progress, focus })` per frame.
+  `progress` goes from 0 to 1, zone after zone; `focus` is `{ game, strength }`, the place
+  of a game in the ranking and how much it stands out.
 - `src/shell/symbol.ts`: the path of the logo, shared with `Logo.tsx`.
 
 Tests over every case of the preview: lines never cross nor touch, the drawing stays
@@ -92,7 +94,7 @@ one game lights only its zones, allocation always adds up to 19.
 ## Task 5: card
 
 - `src/share/text.ts`: fit on one line, wrap on two, cut between graphemes.
-- `src/share/card.ts`: `drawCard(ctx, card)`; `src/share/colours.ts`: roles read from
+- `src/share/drawCard.ts`: `drawCard(ctx, card)`; `src/share/colours.ts`: roles read from
   the tokens for a given theme; `src/share/pictures.ts`: fonts and covers;
   `src/share/png.ts`: chunks; `src/share/file.ts`: `cardFile(card): Promise<Blob>`;
   `src/share/Card.tsx`: the canvas, or the reason when there is nothing.
@@ -131,4 +133,6 @@ moved.
   saved. The `cover:` scheme answers without `Access-Control-Allow-Origin`: `respond` in
   `src-tauri/src/covers.rs` must send it for the page's own origin. Until then the card
   asks for the pictures with `crossOrigin` and falls back to the initials.
-- `copy_png` of lot 1 accepts the file as it is.
+- `cardFile` fails with the words to show, `emptyText` says beforehand why there is no
+  card, `factText` gives the anecdote.
+- `copy_png` of lot 1 expects 1600 x 900, the size of the file.

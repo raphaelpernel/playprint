@@ -134,7 +134,7 @@ const names = {
 const none = () => [];
 
 export const CARDS: Record<string, CardCase> = {
-  year: card("Année, 12 jeux", YEAR, year),
+  year: card("Année", YEAR, year),
   partial: card("Année partielle", { ...YEAR, since: "2026-10-04" }, year.filter(({ day }) => day >= "2026-10-04")),
   week: card("7 jours", WEEK, week),
   month: card("Mois de 31 jours", DECEMBER, month),
