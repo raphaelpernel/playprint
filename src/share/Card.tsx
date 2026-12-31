@@ -1,0 +1,64 @@
+import { useEffect, useRef } from "react";
+import { shortDuration } from "../format";
+import { HEIGHT, WIDTH, type CoverPicture } from "./drawCard";
+import { TOP } from "./figures";
+import { paint, type CardRequest } from "./file";
+import { loadCover, loadFonts } from "./pictures";
+import { emptyText, periodName } from "./words";
+import "./card.css";
+
+/** The card as it will be shared, at any width, or why there is none. Keep
+ *  `request` the same object as long as nothing changes. */
+export function Card({ request }: { request: CardRequest }) {
+  const { figures, theme } = request;
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const empty = emptyText(figures);
+
+  useEffect(() => {
+    let wanted = true;
+    const pictures = new Map<number, CoverPicture | null>();
+    let ready = false;
+    const draw = () => {
+      if (wanted && ready && canvas.current) paint(canvas.current, request, pictures);
+    };
+    // A font that is missing only changes the letters: the file refuses it.
+    void loadFonts()
+      .catch(() => undefined)
+      .then(() => {
+        ready = true;
+        draw();
+      });
+    for (const { id } of request.figures.games.slice(0, TOP)) {
+      void loadCover(request.covers(id)).then((picture) => {
+        pictures.set(id, picture);
+        draw();
+      });
+    }
+    return () => {
+      wanted = false;
+    };
+  }, [request]);
+
+  if (empty) {
+    return (
+      <div className="share-card share-card-empty" data-card={theme}>
+        <p>{empty.title}</p>
+        <p>{empty.detail}</p>
+      </div>
+    );
+  }
+  const top = figures.games
+    .slice(0, TOP)
+    .map(({ name, durationMs }) => `${name} ${shortDuration(durationMs)}`);
+  return (
+    <canvas
+      ref={canvas}
+      className="share-card"
+      data-card={theme}
+      width={WIDTH}
+      height={HEIGHT}
+      role="img"
+      aria-label={`${periodName(figures)} : ${shortDuration(figures.totalMs)}. ${top.join(", ")}.`}
+    />
+  );
+}

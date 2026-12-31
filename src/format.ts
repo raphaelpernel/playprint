@@ -13,6 +13,10 @@ export function durationParts(ms: number): string[] {
   return seconds > 0 ? [String(seconds), "s"] : ["0", "h"];
 }
 
+/** The total in very large figures: from 100 hours, the minutes are left out. */
+export const headlineParts = (ms: number): string[] =>
+  durationParts(ms).slice(0, ms >= 100 * 3_600_000 ? 2 : undefined);
+
 /** "18 h 42", "42 min" or "45 s". */
 export const shortDuration = (ms: number) => durationParts(ms).join(NBSP);
 
@@ -56,6 +60,20 @@ const parse = (day: string) => new Date(`${day}T00:00:00Z`);
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const dayNumber = (date: Date) =>
   date.getUTCDate() === 1 ? "1er" : String(date.getUTCDate());
+
+/** "7 décembre" */
+export function dayAndMonth(day: string): string {
+  const date = parse(day);
+  return `${dayNumber(date)} ${longMonth.format(date)}`;
+}
+
+/** "samedi 12 décembre" */
+export const weekdayAndDay = (day: string) =>
+  `${longWeekday.format(parse(day))} ${dayAndMonth(day)}`;
+
+/** "7 au 13 décembre 2026", with only what differs said twice. */
+export const dayToDay = (from: string, to: string) =>
+  dayRange(from, to).replace(" – ", " au ");
 
 /** "1er décembre 2026" */
 export function longDay(day: string): string {
