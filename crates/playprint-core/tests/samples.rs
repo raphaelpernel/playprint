@@ -87,6 +87,9 @@ impl Observer for SundayEvening {
     fn session_locked(&mut self) -> Option<bool> {
         Some(false)
     }
+    fn programs(&mut self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
 }
 
 /// A day goes by each time it is looked at.

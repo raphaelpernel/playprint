@@ -1,6 +1,7 @@
 //! What the page may ask. `async` keeps every command off the main thread.
 
 use std::path::Path;
+use std::time::Instant;
 
 use chrono::Local;
 use playprint_core::chosen::{Checks, GameFile};
@@ -21,6 +22,7 @@ use crate::data::{self, Data, Inspected};
 use crate::detection;
 use crate::startup::{self, Startup};
 use crate::tracking::{self, Tracking};
+use crate::update::{self, Updates};
 use crate::window;
 
 #[tauri::command(async)]
@@ -343,10 +345,13 @@ pub fn finish_first_launch(
     activate: bool,
     open_with_windows: Option<bool>,
     choice: Option<GamesChoice>,
+    check_updates: Option<bool>,
 ) -> Result<(), String> {
     let record = || {
         tracking
-            .follow(|tracker| tracker.finish_first_launch(activate, choice.as_ref()))?
+            .follow(|tracker| {
+                tracker.finish_first_launch(activate, choice.as_ref(), check_updates)
+            })?
             .map_err(|error| error.to_string())
     };
     {
@@ -358,6 +363,7 @@ pub fn finish_first_launch(
         }
     }
     after_first_launch_step(&app);
+    window::tell_update(&app);
     Ok(())
 }
 
@@ -432,6 +438,48 @@ pub fn safety_copy(data: State<'_, Data>) -> Option<String> {
 #[tauri::command(async)]
 pub fn unreadable_files(data: State<'_, Data>) -> Option<String> {
     data.last_unreadable()
+}
+
+#[tauri::command(async)]
+pub fn update_state(app: AppHandle) -> Result<update::Shown, String> {
+    update::view(&app)
+}
+
+/// Whether Playprint may ask by itself. Also how the notice is answered.
+#[tauri::command(async)]
+pub fn set_update_check(app: AppHandle, automatic: bool) -> Result<(), String> {
+    update::choose(&app, automatic)
+}
+
+/// These answer at once: what comes of them is in `update_state`.
+#[tauri::command(async)]
+pub fn check_update(app: AppHandle) {
+    update::ask(&app, |updates| updates.check(true, Instant::now()));
+}
+
+#[tauri::command(async)]
+pub fn download_update(app: AppHandle) {
+    update::ask(&app, Updates::download);
+}
+
+#[tauri::command(async)]
+pub fn cancel_update(app: AppHandle) {
+    update::ask(&app, Updates::cancel);
+}
+
+#[tauri::command(async)]
+pub fn install_update(app: AppHandle) {
+    update::ask(&app, Updates::install);
+}
+
+#[tauri::command(async)]
+pub fn postpone_update(app: AppHandle) {
+    update::ask(&app, Updates::postpone);
+}
+
+#[tauri::command(async)]
+pub fn dismiss_update(app: AppHandle) {
+    update::ask(&app, Updates::dismiss);
 }
 
 #[tauri::command(async)]

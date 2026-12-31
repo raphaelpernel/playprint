@@ -31,6 +31,7 @@ export function FirstLaunch({ overview, step }: { overview: Overview; step: Step
   );
   const [pictures, setPictures] = useState(true);
   const [startup, setStartup] = useState<boolean>();
+  const [updates, setUpdates] = useState(true);
   const task = useTask();
   const title = useRef<HTMLHeadingElement>(null);
 
@@ -66,7 +67,7 @@ export function FirstLaunch({ overview, step }: { overview: Overview; step: Step
         ? goToStep("games")
         : step === "games"
           ? keepGames(choice(true))
-          : finishFirstLaunch(true, startup ?? null, null),
+          : finishFirstLaunch(true, startup ?? null, null, updates),
     );
 
   /** What was unticked or switched on this step is still followed. */
@@ -76,6 +77,7 @@ export function FirstLaunch({ overview, step }: { overview: Overview; step: Step
         false,
         step === "background" ? (startup ?? null) : null,
         step === "games" ? choice(false) : null,
+        step === "background" ? updates : null,
       ),
     );
 
@@ -108,6 +110,8 @@ export function FirstLaunch({ overview, step }: { overview: Overview; step: Step
               title={<h1 ref={title} id="title" tabIndex={-1}>Playprint compte en arrière-plan</h1>}
               startup={startup ?? false}
               onStartup={setStartup}
+              updates={updates}
+              onUpdates={setUpdates}
             />
           )}
         </div>
@@ -202,6 +206,8 @@ function Background(props: {
   title: ReactNode;
   startup: boolean;
   onStartup: (on: boolean) => void;
+  updates: boolean;
+  onUpdates: (on: boolean) => void;
 }) {
   return (
     <>
@@ -215,8 +221,19 @@ function Background(props: {
             on={props.startup}
             onChange={props.onStartup}
           >
-            Il s’ouvre masqué, près de l’horloge. Tu peux changer d’avis dans Réglages.
+            Il s’ouvre masqué, près de l’horloge.
           </SwitchSetting>
+          <SwitchSetting
+            id="update-check"
+            title="Vérifier les mises à jour"
+            on={props.updates}
+            onChange={props.onUpdates}
+          >
+            Au démarrage, puis une fois par jour, Playprint demande à GitHub si une
+            nouvelle version existe, sans rien dire de toi ni de tes jeux. Rien ne
+            s’installe sans ton clic.
+          </SwitchSetting>
+          <p className="small">Tu peux changer d’avis dans Réglages.</p>
         </div>
       </div>
       <ul className="facts">

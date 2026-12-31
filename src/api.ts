@@ -60,6 +60,8 @@ export interface Overview {
   firstLaunch: Step | null;
   nickname: string | null;
   paused: boolean;
+  /** A game that is open, even behind other windows. */
+  running: string | null;
   deniedUtcMs: number | null;
   totalMs: number;
   games: Game[];
@@ -184,6 +186,28 @@ export interface Inspected extends Summary {
   currentUnreadable: boolean;
 }
 
+/** What there is to know about new versions. */
+export interface Update {
+  phase:
+    | { kind: "idle" | "upToDate" | "available" | "ready" | "installing" }
+    | { kind: "downloading"; received: number; total: number | null };
+  /** The player asked, and waits for the answer. */
+  checking: boolean;
+  offer: { version: string; notes: string[] } | null;
+  /** "Plus tard" was said about this version. */
+  postponed: boolean;
+  cancelled: boolean;
+  failure: string | null;
+  /** What became of the last setup, until the player closes it. */
+  outcome: { kind: "updated" | "notInstalled"; version: string } | null;
+  /** Whether Playprint asks by itself, null until the player was told. */
+  automatic: boolean | null;
+  /** Allowed to, but not before the tracking is activated or a first click. */
+  waiting: boolean;
+  /** The last time GitHub answered. */
+  lastCheckUtcMs: number | null;
+}
+
 /** What Windows does when the session opens. Blocked: turned off in Windows'
  *  own settings, which Playprint does not override. */
 export type StartupState = "on" | "off" | "blocked";
@@ -222,12 +246,14 @@ export const goToStep = (step: Step) => invoke("first_launch_step", { step });
 export const keepGames = (choice: GamesChoice) =>
   invoke("first_launch_games", { choice });
 
-/** `openWithWindows` and `choice` are null when their step says nothing. */
+/** What is null was not answered: its step was not reached. */
 export const finishFirstLaunch = (
   activate: boolean,
   openWithWindows: boolean | null,
   choice: GamesChoice | null,
-) => invoke("finish_first_launch", { activate, openWithWindows, choice });
+  checkUpdates: boolean | null,
+) =>
+  invoke("finish_first_launch", { activate, openWithWindows, choice, checkUpdates });
 
 export const readSettings = () => invoke<Settings>("settings");
 
@@ -261,6 +287,19 @@ export const readStartup = () => invoke<StartupState>("startup");
 
 /** Fails unless Windows now does what was asked. */
 export const setStartup = (on: boolean) => invoke("set_startup", { on });
+
+export const readUpdate = () => invoke<Update>("update_state");
+
+export const setUpdateCheck = (automatic: boolean) =>
+  invoke("set_update_check", { automatic });
+
+/** These answer at once: what comes of them is in `readUpdate`. */
+export const checkUpdate = () => invoke("check_update");
+export const downloadUpdate = () => invoke("download_update");
+export const cancelUpdate = () => invoke("cancel_update");
+export const installUpdate = () => invoke("install_update");
+export const postponeUpdate = () => invoke("postpone_update");
+export const dismissUpdate = () => invoke("dismiss_update");
 
 export const setNickname = (name: string) => invoke("set_nickname", { name });
 
@@ -361,6 +400,9 @@ export const onSessionTime = (
 
 export const onCoversChanged = (callback: () => void) =>
   listen("covers-changed", callback);
+
+export const onUpdateChanged = (callback: () => void) =>
+  listen("update-changed", callback);
 
 /** The mouse is on the maximise button: Windows sees it instead of the page. */
 export const onMaximizeHovered = (callback: (hovered: boolean) => void) =>

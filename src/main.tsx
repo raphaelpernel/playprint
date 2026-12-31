@@ -11,6 +11,7 @@ import "./styles/games.css";
 import "./styles/game.css";
 import "./styles/settings.css";
 import "./styles/first.css";
+import "./styles/update.css";
 import "./styles/share.css";
 
 followTheme();

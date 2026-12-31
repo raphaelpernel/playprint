@@ -8,6 +8,8 @@
 #   npm run pass                          everything
 #   npm run pass -- -Block update,window  some blocks: update, screens,
 #                                         counting, window, idle
+#   npm run pass -- -Block inapp          an update from the app itself, alone:
+#                                         it needs npm run update:build first
 #   npm run pass -- -Check                only says whether it could start
 #   npm run pass -- -Clean                removes what a killed pass left, at any
 #                                         time, the installed Playprint open or not
@@ -30,7 +32,7 @@ param(
 )
 $onlyCheck = $Check
 # Seconds, for what is announced.
-$known = [ordered]@{ update = 190; screens = 120; counting = 80; window = 50; idle = 135 }
+$known = [ordered]@{ inapp = 100; update = 190; screens = 120; counting = 80; window = 50; idle = 135 }
 $blocks = @($known.Keys | Where-Object { $_ -in $Block.Split(',').Trim() })
 $strange = $Block.Split(',').Trim() | Where-Object { $_ -notin $known.Keys }
 if ($strange -or -not $blocks) { throw "Unknown block: $strange. Known: $($known.Keys -join ', ')" }
@@ -38,6 +40,9 @@ if ($strange -or -not $blocks) { throw "Unknown block: $strange. Known: $($known
 if (-not $Out) { $Out = "$PSScriptRoot\..\.validation\pass" }
 if (-not $Old) { $Old = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.2.0_x64-setup.exe" }
 if (-not $Older) { $Older = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.1.0_x64-setup.exe" }
+$tryFolder = "$PSScriptRoot\..\.validation\update-try"
+$tryOld = "$tryFolder\Playprint Test_9.0.0_x64-setup.exe"
+$tryNew = "$tryFolder\Playprint Test_9.1.0_x64-setup.exe"
 if (-not $New) { $New = "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_0.3.0_x64-setup.exe" }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 . "$PSScriptRoot\pass\place.ps1"
@@ -61,7 +66,7 @@ $Out = (Resolve-Path $Out).Path
 $report = "$Out\rapport.txt"
 $tools = "$release\examples"
 $testPlaces = Get-TestPlaces
-$folders = @{ update = 'mise-a-jour'; screens = 'ecrans'; counting = 'comptage'; window = 'fenetre'; idle = 'repos' }
+$folders = @{ inapp = 'mise-a-jour-integree'; update = 'mise-a-jour'; screens = 'ecrans'; counting = 'comptage'; window = 'fenetre'; idle = 'repos' }
 
 function Write-Line([string]$text) {
   Write-Host $text
@@ -109,12 +114,21 @@ function Clear-Test {
   Clear-Places $testPlaces
 }
 function Get-Obstacle {
-  foreach ($file in $Older, $Old, $New, $app, $game, "$tools\invented.exe", "$tools\playing.exe") {
+  if ('inapp' -in $blocks) { return "Le bloc inapp est en cours de refonte : il ne démarre pas pour l'instant." }
+  $setups = @()
+  if ('inapp' -in $blocks) { $setups += $tryOld, $tryNew }
+  if ('update' -in $blocks) { $setups += $Older, $Old, $New }
+  $files = $setups + $game + "$tools\invented.exe" + "$tools\playing.exe"
+  if ('inapp' -in $blocks) { $files += "$tryFolder\Playprint Test_9.1.0_early.exe", "$tryFolder\source.txt" }
+  if ($blocks | Where-Object { $_ -notin 'inapp', 'update' }) { $files += $app }
+  foreach ($file in $files) {
     if (-not (Test-Path $file)) { return "Il manque un fichier : $file" }
   }
-  Assert-TestSetup $Older
-  Assert-TestSetup $Old
-  Assert-TestSetup $New
+  foreach ($setup in $setups) { Assert-TestSetup $setup }
+  if ('inapp' -in $blocks) {
+    $why = Get-InappObstacle
+    if ($why) { return $why }
+  }
   if (Get-Process playprint-test, playprint-test-window -ErrorAction SilentlyContinue) { return 'La version de test est déjà ouverte.' }
   if (Test-Port) { return "Le port $Port est déjà pris." }
   $left = Get-Left $testPlaces
@@ -131,6 +145,7 @@ if ($onlyCheck) { 'Rien ne s''y oppose. Rien n''a été ouvert.'; Exit-Pass 0 }
 
 [IO.File]::WriteAllText($report, '')
 $player = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
+Write-Line "Le Playprint installé, avant : $(Write-PlayerState $player)"
 $total = [Diagnostics.Stopwatch]::StartNew()
 $stopped = $null
 [Own]::Begin()
@@ -165,7 +180,9 @@ try {
   $left = Get-Left $testPlaces
   Write-Line "`r`n--- fin"
   Check 'Rien ne reste de la version de test' (-not $left) ($left -join ', ')
-  $changed = Compare-PlayerState $player (Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses))
+  $after = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
+  Write-Line "      Le Playprint installé, après : $(Write-PlayerState $after)"
+  $changed = Compare-PlayerState $player $after
   Check "Le Playprint installé n'a pas bougé" (-not $changed) ($changed -join ', ')
   if (-not $given) { Write-Line '      Windows n''a pas rendu le premier plan à la fenêtre d''avant.' }
 }

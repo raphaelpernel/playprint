@@ -2,11 +2,13 @@
 //!
 //! Only four facts are read: which process owns the foreground window, its
 //! executable path, whether it still runs, and whether the session is locked.
-//! No window title is read here, see `open_windows`.
+//! No window title is read here, see `open_windows`. The files of the other
+//! programs are only read by `programs`, when the player installs an update.
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, FILETIME, HANDLE, STILL_ACTIVE,
 };
+use windows::Win32::System::ProcessStatus::EnumProcesses;
 use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SESSION, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
@@ -46,6 +48,36 @@ impl Observer for WindowsObserver {
 
     fn session_locked(&mut self) -> Option<bool> {
         locked_from(session_flags()?)
+    }
+
+    fn programs(&mut self) -> Option<Vec<String>> {
+        let paths = process_ids()?
+            .into_iter()
+            .filter_map(|pid| match identify(pid) {
+                Foreground::Process { path, .. } => Some(path),
+                _ => None,
+            });
+        Some(paths.collect())
+    }
+}
+
+/// `None` if Windows refuses: an empty list would mean that nothing runs.
+fn process_ids() -> Option<Vec<u32>> {
+    let mut ids = vec![0u32; 1_024];
+    loop {
+        let size = size_of_val(&*ids) as u32;
+        let mut written = 0;
+        // SAFETY: `size` is the size of `ids`, and both outlive the call.
+        if unsafe { EnumProcesses(ids.as_mut_ptr(), size, &mut written) }.is_err() {
+            return None;
+        }
+        if written < size {
+            ids.truncate(written as usize / size_of::<u32>());
+            // This program at least is running.
+            return Some(ids).filter(|ids| !ids.is_empty());
+        }
+        // Full: there may be more of them.
+        ids.resize(ids.len() * 2, 0);
     }
 }
 
@@ -198,6 +230,13 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!observer.is_running(id));
+    }
+
+    #[test]
+    fn a_program_without_a_window_is_among_those_that_run() {
+        let own = keys_for(&std::env::current_exe().unwrap()).unwrap();
+        let programs = WindowsObserver.programs().unwrap();
+        assert!(programs.iter().any(|path| own.contains(&normalize(path))));
     }
 
     #[test]

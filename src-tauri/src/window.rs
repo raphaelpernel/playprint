@@ -20,6 +20,7 @@ const CHANGED: &str = "overview-changed";
 const MAXIMIZE_HOVERED: &str = "maximize-hovered";
 const SESSION_TIME: &str = "session-time";
 const COVERS_CHANGED: &str = "covers-changed";
+const UPDATE_CHANGED: &str = "update-changed";
 
 /// `--canvas` in `src/styles/tokens.css`: what is seen before the page.
 const LIGHT: Color = Color(0xF7, 0xF9, 0xFD, 0xFF);
@@ -219,6 +220,12 @@ pub fn tell_time(app: &AppHandle, now: SessionNow) {
 /// The page keeps its pictures while hidden, so this is always told.
 pub fn tell_covers(app: &AppHandle) {
     let _ = app.emit(COVERS_CHANGED, ());
+}
+
+/// Only the page says anything about a new version: never Windows, and a hidden
+/// window stays hidden.
+pub fn tell_update(app: &AppHandle) {
+    let _ = app.emit(UPDATE_CHANGED, ());
 }
 
 /// WebView2 may keep pictures it has shown. Best effort: they are not listed

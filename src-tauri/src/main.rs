@@ -12,6 +12,7 @@ mod snap;
 mod startup;
 mod tracking;
 mod tray;
+mod update;
 mod window;
 
 use std::sync::Arc;
@@ -37,6 +38,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::overview,
             commands::stats,
@@ -73,6 +75,14 @@ fn main() {
             commands::erase_data,
             commands::safety_copy,
             commands::unreadable_files,
+            commands::update_state,
+            commands::set_update_check,
+            commands::check_update,
+            commands::download_update,
+            commands::cancel_update,
+            commands::install_update,
+            commands::postpone_update,
+            commands::dismiss_update,
             share::open_card,
             share::share_figures,
             share::set_hidden_games,
@@ -97,7 +107,7 @@ fn main() {
         })
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;
-            app.manage(Images::new(data.clone()));
+            app.manage(Arc::new(Images::new(data.clone())));
             let vault = Vault::new(data);
             let tracking = Tracking::open(&vault);
             let covers = tracking.with(|tracker| tracker.covers_folder());
@@ -116,11 +126,13 @@ fn main() {
                 &std::env::current_exe()?,
                 Box::new(Registry::of_this_user()),
             ));
+            update::prepare(app.handle());
             window::prepare(app.handle(), startup::is_hidden(std::env::args()))?;
             let tray = tray::create(app.handle())?;
             tracking::start(app.handle().clone(), tray);
             app.manage(Arc::new(Detection::default()));
             detection::start(app.handle());
+            update::start(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

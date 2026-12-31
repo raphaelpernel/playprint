@@ -254,6 +254,7 @@ export function overviewOf(
     firstLaunch: null,
     nickname: null,
     paused: false,
+    running: live?.game ?? null,
     deniedUtcMs: null,
     totalMs: games.reduce((sum, game) => sum + game.totalMs, 0),
     games,

@@ -60,9 +60,14 @@ Every write to the database, the pictures or Windows' startup list, and how it r
 | Opening the data again when it could not be read | `Whole::is_readable` | with the gate closed, with the change of pictures folder |
 | Restore, recovery, erasure | `Whole` in `data.rs` | each needs the closed gate as an argument |
 | Migrations, end of an interrupted erasure or recovery, `tidy` | start | before any other thread and before the page |
+| Choice about updates | command | `Tracking::change` |
+| Date of the last check | updates thread, after GitHub | `with_same`: only in the data that was there when GitHub was asked. It counts as the player's own check |
+| Copies made before earlier updates, the program kept beside, and the mark | `data::settle_update` | at start, before the threads |
+| Copy before an update, and the mark of the version being installed | `Whole::replace_app` | alone, gate open and tracking on, like a backup; removed if the setup is not authorized, else at the next start (`settle_update`) |
+| Last hours before an update | `Whole::hand_over` | alone and with the closed gate, by `Tracker::hold` |
 | Games hidden on the cards, choices of the cards | commands | `Tracking::change`: refused while the gate is closed |
 | Backup | command | reads only, writes its own files |
-| Image of a card | command | not in the gate: it only writes the file the player chose, outside the data folder, whole or not at all |
+| Image of a card | command | not in the gate: it only writes the file the player chose, outside the data folder, whole or not at all. An update takes its turn (`Images::still`) before it closes the gate, so that Playprint never ends in the middle of it |
 
 `Tracking::with` only gives a tracker that cannot be changed: a new write has to choose one of the ways above.
 

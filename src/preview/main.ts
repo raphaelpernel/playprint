@@ -18,6 +18,7 @@ import {
   type StartupState,
   type Step,
   type Theme,
+  type Update,
 } from "../api";
 import { lengthOf, LONGEST } from "../nickname";
 import { version } from "../../package.json";
@@ -117,6 +118,38 @@ async function answered(action: Exclude<keyof DataState, "press" | "backup" | "c
   if (answer) throw answer;
 }
 
+let update: Update = {
+  phase: { kind: "upToDate" },
+  checking: false,
+  offer: null,
+  postponed: false,
+  cancelled: false,
+  failure: null,
+  outcome: null,
+  automatic: true,
+  waiting: false,
+  lastCheckUtcMs: Date.parse("2026-12-13T18:42:00"),
+  ...state.update,
+};
+const updated = (part: Partial<Update>) => {
+  update = { ...update, ...part };
+  void emit("update-changed");
+};
+/** Goes as far as the state lets it: nothing is ever installed here. */
+async function download() {
+  const total = 4_000_000;
+  updated({ failure: null, cancelled: false, phase: { kind: "downloading", received: 0, total } });
+  for (let received = 0; received <= total; received += total / 40) {
+    await wait(100);
+    if (update.cancelled) return;
+    if (state?.updateRefused && received > total / 3) {
+      updated({ phase: { kind: "available" }, failure: state.updateRefused });
+      return;
+    }
+    updated({ phase: { kind: "downloading", received, total } });
+  }
+  updated({ phase: { kind: "installing" } });
+}
 let hidden = (state.share?.hidden ?? []).map(idOf);
 let cardChoice: CardChoice = {
   covers: true,
@@ -240,6 +273,38 @@ mockIPC(
       }
       case "settings":
         return { theme: wanted, coverDownload, version };
+      case "update_state":
+        return structuredClone(update);
+      case "set_update_check":
+        updated({ automatic: sent["automatic"] === true });
+        return;
+      case "check_update":
+        updated({ checking: true, failure: null, cancelled: false });
+        setTimeout(() => {
+          const failure = (!update.offer && state.updateRefused) || null;
+          updated({
+            checking: false,
+            failure,
+            phase: { kind: update.offer ? "available" : failure ? "idle" : "upToDate" },
+            ...(!failure && { lastCheckUtcMs: Date.parse("2026-12-13T21:05:00") }),
+          });
+        }, 900);
+        return;
+      case "download_update":
+        void download();
+        return;
+      case "cancel_update":
+        updated({ phase: { kind: "available" }, cancelled: true });
+        return;
+      case "install_update":
+        updated({ phase: { kind: "installing" }, failure: null });
+        return;
+      case "postpone_update":
+        updated({ postponed: true, failure: null, cancelled: false });
+        return;
+      case "dismiss_update":
+        updated({ outcome: null, failure: null });
+        return;
       case "startup":
         return startup;
       case "set_startup":
@@ -334,6 +399,8 @@ mockIPC(
         if (sent["choice"]) keep(sent["choice"] as GamesChoice);
         if (sent["activate"] === true) start();
         overview = { ...overview, firstLaunch: null };
+        update = { ...update, automatic: sent["checkUpdates"] as boolean | null };
+        void emit("update-changed");
         changed();
         return;
       case "set_ignored":
@@ -502,6 +569,14 @@ if (state.data && (screen === "settings" || state.unreadable)) {
     button.focus();
     button.click();
   }
+}
+if (screen === "settings" && address.get("state")?.startsWith("update")) {
+  const show = () => {
+    const part = document.querySelector("#part-updates");
+    if (part) part.scrollIntoView({ block: "start" });
+    else requestAnimationFrame(show);
+  };
+  show();
 }
 const period = ["week", "month", "year"].indexOf(chosen("period", "week"));
 if (period > 0 && screen !== "card") press(`.picker label:nth-of-type(${period + 1}) input`);

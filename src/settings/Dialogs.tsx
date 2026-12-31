@@ -1,6 +1,7 @@
 import icons from "../../public/licences/Appica-Icons-MIT.txt?raw";
 import inter from "../../public/licences/Inter-OFL.txt?raw";
 import grotesk from "../../public/licences/Space-Grotesk-OFL.txt?raw";
+import updater from "../../public/licences/Tauri-Updater-MIT.txt?raw";
 import { deleteCovers } from "../api";
 import { Dialog } from "../ui/Dialog";
 import { useTask } from "../ui/useTask";
@@ -54,12 +55,16 @@ const LICENCES = [
   ["Inter, la police des textes", inter],
   ["Space Grotesk, la police des titres", grotesk],
   ["Appica Icons, les icônes", icons],
+  ["Tauri Plugin Updater, les mises à jour", updater],
 ] as const;
 
 export function Licences({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Licences" onClose={onClose} className="wide-dialog">
-      <p>Les polices et les icônes de Playprint sont libres. Voici leurs licences, en anglais.</p>
+      <p>
+        Les polices, les icônes et l’outil de mise à jour de Playprint sont libres. Voici
+        leurs licences, en anglais.
+      </p>
       <div className="licences" role="region" aria-label="Textes des licences" tabIndex={0}>
         {LICENCES.map(([name, text]) => (
           <section key={name}>
