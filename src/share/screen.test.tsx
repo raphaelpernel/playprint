@@ -371,7 +371,7 @@ const hold = (command: string) => {
 
 test.each([
   ["#copy-image", "copy_image", "whole", "C’est l’image d’avant qui a été copiée"],
-  ["#save-image", "save_image", "D:\\Images\\carte.png", "C’est l’image d’avant qui est enregistrée"],
+  ["#save-image", "save_image", "D:\\Images\\carte.png", "L’image d’avant est dans D:\\Images\\carte.png"],
 ])("%s: an image that left too soon is said until the next one, whatever changes", async (button, command, done, warning) => {
   await open();
   const held = hold(command);
@@ -386,9 +386,24 @@ test.each([
   await click("#with-covers");
   await click(`#shown-${B}`);
   expect(said()).toContain(warning);
-  hold(command);
+  // The next one takes its place, in the clipboard or in the same file.
+  answers[command] = () => done;
   await click(button);
   expect(said()).not.toContain(warning);
+});
+
+test("no answer in 10 seconds is said, and the buttons work again", async () => {
+  await open();
+  hold("copy_image");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => need("#copy-image").click());
+  await act(async () => vi.advanceTimersByTimeAsync(10_100));
+  vi.useRealTimers();
+  expect(said()).toContain("Pas de réponse");
+  expect(said()).toContain("peut-être");
+  answers["copy_image"] = () => "whole";
+  await click("#copy-image");
+  expect(said()).toContain("Image copiée");
 });
 
 test("nothing left is only said once Rust says so", async () => {

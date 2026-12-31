@@ -14,7 +14,7 @@ import { Notice } from "../ui/Notice";
 import { Card, COMING } from "./Card";
 import { Choices } from "./Choices";
 import { cardFile } from "./file";
-import { Maker, type Making, type State } from "./maker";
+import { Maker, type Left, type Making, type State } from "./maker";
 import { useCard } from "./useCard";
 import { emptyText, fileName } from "./words";
 
@@ -173,7 +173,7 @@ function Said({ images: { now, left }, why }: { images: State; why: string }) {
         {now.kind === "failed" && <p className="failure-text">{now.reason}</p>}
         {left.map((one, index) => (
           <p key={index} className="failure-text">
-            {one.kind === "failed" ? one.reason : LATE[one.what]}
+            {one.kind === "failed" ? one.reason : lateText(one)}
           </p>
         ))}
       </div>
@@ -181,10 +181,11 @@ function Said({ images: { now, left }, why }: { images: State; why: string }) {
   );
 }
 
-const LATE = {
-  copy: "C’est l’image d’avant qui a été copiée. Copie de nouveau.",
-  save: "C’est l’image d’avant qui est enregistrée. Enregistre de nouveau.",
-};
+/** The whole path: two folders often have a file of the same name. */
+const lateText = (one: Exclude<Left, { kind: "failed" }>) =>
+  one.what === "copy"
+    ? "C’est l’image d’avant qui a été copiée. Copie de nouveau."
+    : `L’image d’avant est dans ${one.path}`;
 
 function Now({ now }: { now: Making }) {
   const isCopy = "what" in now && now.what === "copy";
@@ -198,6 +199,13 @@ function Now({ now }: { now: Making }) {
         <p>
           La carte a changé, mais l’image d’avant n’a pas pu être arrêtée.{" "}
           {isCopy ? "Copie-la de nouveau avant de coller." : "Enregistre-la de nouveau."}
+        </p>
+      );
+    case "unanswered":
+      return (
+        <p>
+          Pas de réponse : l’image{now.changed && " d’avant"} a peut-être été{" "}
+          {isCopy ? "copiée. Copie" : "enregistrée. Enregistre"} de nouveau.
         </p>
       );
     case "changed":

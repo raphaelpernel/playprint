@@ -262,6 +262,8 @@
 .share-said {
   min-height: 44px;
   font-size: 14px;
+  /* A path has no space to break at. */
+  overflow-wrap: anywhere;
 }
 
 .share-said .done {
