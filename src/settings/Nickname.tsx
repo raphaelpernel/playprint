@@ -1,63 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { setNickname } from "../api";
-import { lengthOf, LONGEST } from "../nickname";
+import { Writing } from "./writing";
 
-/** Long enough to finish a word, short enough to be "at once". */
-const PAUSE_MS = 400;
-
-/** Saved while it is written. What cannot be saved gives way to the real one. */
+/** Saved while it is written. What is refused stays, with the reason. */
 export function Nickname({ name }: { name: string | null }) {
-  /** What is being written, until it is the real one. */
-  const [draft, setDraft] = useState<string>();
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-  const waiting = useRef<string>(undefined);
-  const timer = useRef<number>(undefined);
-  const queue = useRef(Promise.resolve());
+  const [writing] = useState(() => new Writing(setNickname));
+  const { draft, error, saved } = useSyncExternalStore(writing.subscribe, writing.read);
 
-  const save = () => {
-    clearTimeout(timer.current);
-    const text = waiting.current;
-    if (text === undefined) return;
-    waiting.current = undefined;
-    queue.current = queue.current.then(() =>
-      setNickname(text).then(
-        () => setSaved(true),
-        (reason: unknown) => {
-          setError(String(reason));
-          setDraft(undefined);
-        },
-      ),
-    );
-  };
-
-  const flush = useRef(save);
-  useEffect(() => {
-    flush.current = save;
-  });
   // Leaving the screen in the middle of a word keeps it.
-  useEffect(() => () => flush.current(), []);
-
-  const write = (text: string, composing: boolean) => {
-    setDraft(text);
-    setSaved(false);
-    clearTimeout(timer.current);
-    const long = lengthOf(text) > LONGEST;
-    setError(long ? `${LONGEST} caractères au maximum. Rien n’est changé pour l’instant.` : "");
-    waiting.current = long || composing ? undefined : text;
-    if (waiting.current !== undefined) timer.current = window.setTimeout(save, PAUSE_MS);
-  };
-
-  const leave = () => {
-    save();
-    void queue.current.then(() => {
-      // Something else may be written since.
-      if (waiting.current === undefined && document.activeElement?.id !== "nickname") {
-        setDraft(undefined);
-        if (draft !== undefined && lengthOf(draft) > LONGEST) setError("");
-      }
-    });
-  };
+  useEffect(() => () => writing.flush(), [writing]);
 
   return (
     <div className="setting nickname">
@@ -68,8 +19,13 @@ export function Nickname({ name }: { name: string | null }) {
         <p className="setting-about" id="nickname-about">
           Facultatif. Il s’affiche en bas du menu et ne quitte pas ce PC.
         </p>
-        <p className={error ? "failure-text" : "saved"} role="status">
-          {error || (saved && "Enregistré")}
+        {error && (
+          <p id="nickname-error" className="failure-text" role="alert">
+            {error}
+          </p>
+        )}
+        <p className="saved" role="status">
+          {saved && "Enregistré"}
         </p>
       </div>
       <span className="field">
@@ -82,15 +38,18 @@ export function Nickname({ name }: { name: string | null }) {
           placeholder="Aucun"
           value={draft ?? name ?? ""}
           aria-invalid={error !== ""}
-          aria-describedby="nickname-about"
+          aria-describedby={error ? "nickname-error nickname-about" : "nickname-about"}
           onChange={(event) =>
-            write(event.target.value, (event.nativeEvent as InputEvent).isComposing)
+            writing.write(event.target.value, (event.nativeEvent as InputEvent).isComposing)
           }
-          onCompositionEnd={(event) => write(event.currentTarget.value, false)}
+          onCompositionEnd={(event) => writing.write(event.currentTarget.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") save();
+            // These keys first belong to the input method, when it is open.
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === "Enter") writing.enter();
+            if (event.key === "Escape") writing.cancel();
           }}
-          onBlur={leave}
+          onBlur={() => void writing.leave()}
         />
       </span>
     </div>

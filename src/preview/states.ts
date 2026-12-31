@@ -16,6 +16,8 @@ export interface State {
   startup?: StartupState;
   /** Windows refuses to change it: every try answers this. */
   startupRefused?: string;
+  /** The nickname cannot be saved: every try answers this. */
+  nicknameRefused?: string;
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -325,6 +327,10 @@ export const STATES: Record<string, State> = {
     startup: "blocked",
   },
   nickname: usualState("Pseudo", { ...calm(usual), nickname: "Zoé" }),
+  nicknameRefused: {
+    ...usualState("Pseudo impossible à enregistrer", { ...calm(usual), nickname: "Zoé" }),
+    nicknameRefused: "Les données locales ne sont pas accessibles (database is locked).",
+  },
   longNickname: usualState("Pseudo long", {
     ...calm(usual),
     nickname: "🦊 Capitaine Éléonore du Vent d",

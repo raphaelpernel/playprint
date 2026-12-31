@@ -163,6 +163,7 @@ mockIPC(
         return;
       case "set_nickname": {
         const name = String(sent["name"]).trim();
+        if (state.nicknameRefused) throw state.nicknameRefused;
         if (lengthOf(name) > LONGEST) throw `${LONGEST} caractères au maximum.`;
         overview = { ...overview, nickname: name || null };
         changed();
