@@ -69,6 +69,41 @@ pub fn clean(bytes: &[u8], limit: usize, fit: (u32, u32)) -> Option<Clean> {
     encode(reduced(picture, fit))
 }
 
+/// Same checks, for an image that was already kept once: it stays byte for
+/// byte, so that no number of backups wears it out.
+///
+/// A PNG written again from its pixels is the same file. A JPEG is not, so its
+/// own bytes are kept, but only if they can be ours: everything before the
+/// pixels is exactly what is written here for an image of this size, and
+/// nothing hides between the pixels nor after them. Otherwise it is an image
+/// like any other, written again.
+pub fn clean_again(bytes: &[u8], limit: usize, fit: (u32, u32)) -> Option<Clean> {
+    let mut clean = clean(bytes, limit, fit)?;
+    if clean.extension == "jpg"
+        && let (Some(own), Some(theirs)) = (jpeg_pixels(&clean.bytes), jpeg_pixels(bytes))
+        && clean.bytes[..own] == bytes[..theirs]
+        && only_pixels(&bytes[theirs..])
+    {
+        clean.bytes = bytes.to_vec();
+    }
+    Some(clean)
+}
+
+/// The pixels, then the end marker at the very end.
+fn only_pixels(bytes: &[u8]) -> bool {
+    let Some(pixels) = bytes.strip_suffix(&[0xff, 0xd9]) else {
+        return false;
+    };
+    let mut pixels = pixels.iter();
+    // `ff` starts a marker, unless a zero follows.
+    while let Some(byte) = pixels.next() {
+        if *byte == 0xff && pixels.next() != Some(&0) {
+            return false;
+        }
+    }
+    true
+}
+
 fn reduced(picture: DynamicImage, (width, height): (u32, u32)) -> DynamicImage {
     if picture.width() <= width && picture.height() <= height {
         return picture;
@@ -127,21 +162,27 @@ fn encode(picture: DynamicImage) -> Option<Clean> {
 /// A cut JPEG still decodes, with grey where the end is missing: ask for its
 /// end marker after the start of the pixels.
 fn jpeg_ends(bytes: &[u8]) -> bool {
+    jpeg_pixels(bytes)
+        .is_some_and(|start| bytes[start..].windows(2).any(|pair| pair == [0xff, 0xd9]))
+}
+
+/// Where the pixels start, after the segment that announces them.
+fn jpeg_pixels(bytes: &[u8]) -> Option<usize> {
     let mut at = 2;
     while let Some([0xff, marker]) = bytes.get(at..at + 2) {
         match marker {
             0xff => at += 1,
-            0xda => return bytes[at..].windows(2).any(|pair| pair == [0xff, 0xd9]),
             0x01 | 0xd0..=0xd8 => at += 2,
             _ => {
-                let Some([high, low]) = bytes.get(at + 2..at + 4) else {
-                    return false;
-                };
-                at += 2 + usize::from(u16::from_be_bytes([*high, *low]));
+                let size = bytes.get(at + 2..at + 4)?;
+                at += 2 + usize::from(u16::from_be_bytes([size[0], size[1]]));
+                if *marker == 0xda {
+                    return (at <= bytes.len()).then_some(at);
+                }
             }
         }
     }
-    false
+    None
 }
 
 /// The file is at least as long as its header says.
@@ -234,6 +275,47 @@ pub(crate) mod tests {
         let clean = clean(&marked, MAX_BYTES, COVER_BOX).unwrap();
         assert_eq!((clean.width, clean.height), (90, 60));
         assert!(!clean.bytes.windows(4).any(|part| part == b"Exif"));
+    }
+
+    #[test]
+    fn an_image_already_kept_stays_byte_for_byte_and_nothing_else_does() {
+        // Noise: written again, a JPEG of it would change each time.
+        let noise = RgbImage::from_fn(61, 90, |x, y| {
+            Rgb([(x * 97 + y * 31) as u8, (x * y * 13) as u8, (y * 171) as u8])
+        });
+        let noise = written(DynamicImage::ImageRgb8(noise), ImageFormat::Png);
+        let see_through = RgbaImage::from_fn(40, 60, |x, y| Rgba([x as u8, y as u8, 9, 100]));
+        let see_through = written(DynamicImage::ImageRgba8(see_through), ImageFormat::Png);
+        let again = |bytes: &[u8]| clean_again(bytes, MAX_BYTES, COVER_BOX).map(|kept| kept.bytes);
+        let kept = clean(&noise, MAX_BYTES, COVER_BOX).unwrap().bytes;
+        assert_ne!(clean(&kept, MAX_BYTES, COVER_BOX).unwrap().bytes, kept);
+        assert_eq!(again(&kept).as_ref(), Some(&kept));
+        let png = clean(&see_through, MAX_BYTES, COVER_BOX).unwrap().bytes;
+        assert_eq!(again(&png), Some(png));
+
+        // Something hidden at the end, in a header, or between the pixels.
+        let header = turned(&kept);
+        let after = [&kept[..], b"<script>"].concat();
+        let ended = [&after[..], &[0xff, 0xd9]].concat();
+        let mut marked = kept.clone();
+        let end = marked.len() - 2;
+        marked.splice(end..end, [0xff, 0xfe, 0, 6, b'h', b'i', b'd', b'e']);
+        for hostile in [header, after, ended, marked] {
+            // Refused, or written again without it.
+            if let Some(bytes) = again(&hostile) {
+                assert_ne!(bytes, hostile);
+                assert_eq!(again(&bytes), Some(bytes.clone()));
+                for hidden in [&b"Exif"[..], b"<script>", b"hide"] {
+                    assert!(!bytes.windows(hidden.len()).any(|part| part == hidden));
+                }
+            }
+        }
+        // Its pixels cut: refused, like any other image.
+        assert_eq!(again(&kept[..kept.len() / 2]), None);
+        // Larger than what is kept: reduced.
+        let large = clean(&noise, MAX_BYTES, COVER_BOX).unwrap().bytes;
+        let small = clean_again(&large, MAX_BYTES, (30, 45)).unwrap();
+        assert!(small.width <= 30 && small.bytes != large);
     }
 
     fn sizes(bytes: &[u8], fit: (u32, u32)) -> (&'static str, u32, u32) {

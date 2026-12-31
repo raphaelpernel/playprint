@@ -328,9 +328,10 @@ impl PlayerImage {
 }
 
 impl PlayerImage {
-    /// From a backup, which can hold anything: checked and written again.
+    /// From a backup, which can hold anything: checked like a new one, but an
+    /// image that Playprint wrote keeps its bytes.
     pub(crate) fn from_backup(bytes: &[u8]) -> Option<Self> {
-        picture::clean(bytes, MAX_PLAYER_BYTES, COVER_BOX).map(Self)
+        picture::clean_again(bytes, MAX_PLAYER_BYTES, COVER_BOX).map(Self)
     }
 
     /// Kept in a covers folder that is not used yet, and really on the disk.

@@ -14,18 +14,55 @@ use crate::store::{
 };
 use crate::tracker::checked_nickname;
 
+/// Where the clock of Windows starts, in 1601. A clock may be that wrong.
+const FIRST_UTC_MS: i64 = -11_644_473_600_000;
 /// The last day of the year 9999: the page and the calendar stop there.
 const LAST_UTC_MS: i64 = 253_402_300_799_999;
-/// Nobody keeps a game in front longer without closing it once. A report shares
-/// a segment day by day, so an absurd one would never end.
-const LONGEST_MS: i64 = 366 * 24 * 60 * 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Nobody keeps a game in front longer without closing it once.
+const LONGEST_MS: i64 = 366 * DAY_MS;
+/// All the sessions together, counted by a clock that only goes forward: a
+/// hundred years. A report shares them day by day, so an absurd sum would
+/// never end.
+const MOST_MS: i64 = 100 * LONGEST_MS;
 const MOST_SEGMENTS: i64 = 2_000_000;
+
+// What the time of a real backup looks like, from `engine.rs`.
+//
+// A duration comes from the monotonic clock, its two dates from the clock of
+// Windows, which can be wrong and can be set back or forward at any moment. So
+// a date in the future, an end a little before its start and segments whose
+// dates overlap are all real, and refusing them would lose a good backup. They
+// add nothing: a total is a sum of durations, the dates only share it between
+// days.
+//
+// What a real backup never holds:
+// - dates and a duration further apart than the clock can move inside one
+//   segment. Between two observations a difference of more than 5 s ends it
+//   (`MAX_GAP_MS`), and observations come every 2 s at most, but for the first
+//   and the last ones (`OBSERVE_EVERY_MS`): 5 s for each 2 s, and 15 s;
+// - segments of several sessions mixed: one ends before the next one opens;
+// - twice the same segment: to the millisecond in its start, its end and its
+//   duration, this is a copy, which would count its time again.
+const WRONG_TIME: [&str; 4] = [
+    "SELECT count(*) FROM segments
+         WHERE start_utc_ms NOT BETWEEN ?1 AND ?2 OR end_utc_ms NOT BETWEEN ?1 AND ?2
+            OR duration_ms NOT BETWEEN 0 AND ?3
+            OR abs(end_utc_ms - start_utc_ms - duration_ms) > duration_ms * 5 / 2 + 15000",
+    "SELECT count(*) FROM (SELECT session_id, lag(session_id) OVER (ORDER BY id) AS earlier
+                           FROM segments)
+         WHERE session_id < earlier",
+    "SELECT count(*) FROM (SELECT 1 FROM segments WHERE duration_ms > 0
+                           GROUP BY start_utc_ms, end_utc_ms, duration_ms
+                           HAVING count(*) > 1)",
+    "SELECT count(*) > ?4 OR total(duration_ms) > ?5 FROM segments",
+];
 
 /// Each says how many rows are wrong. `length` counts characters.
 const WRONG: [&str; 9] = [
     "SELECT count(*) FROM games WHERE id NOT BETWEEN 1 AND 4294967295
          OR length(name) > 4096 OR length(path) > 40000
-         OR created_utc_ms NOT BETWEEN 0 AND 253402300799999",
+         OR created_utc_ms NOT BETWEEN -11644473600000 AND 253402300799999",
     "SELECT count(*) FROM rules WHERE length(path_key) > 40000",
     "SELECT count(*) FROM titles WHERE length(source) > 100 OR length(source_id) > 4096
          OR length(folder) > 40000 OR length(folder_key) > 40000 OR length(file) > 40000",
@@ -110,20 +147,25 @@ pub(super) fn database(path: &Path, made_utc_ms: i64) -> Result<Summary, VaultEr
 }
 
 fn check_time(connection: &Connection) -> Result<(), VaultError> {
-    let wrong: i64 = connection.query_row(
-        "SELECT count(*) FROM segments
-         WHERE start_utc_ms NOT BETWEEN 0 AND ?1 OR end_utc_ms NOT BETWEEN 0 AND ?1
-            OR duration_ms NOT BETWEEN 0 AND ?2
-            OR end_utc_ms - start_utc_ms NOT BETWEEN -?2 AND ?2",
-        [LAST_UTC_MS, LONGEST_MS],
-        |row| row.get(0),
-    )?;
-    let all: i64 = connection.query_row("SELECT count(*) FROM segments", [], |row| row.get(0))?;
-    if wrong == 0 && all <= MOST_SEGMENTS {
-        Ok(())
-    } else {
-        Err(VaultError::Damaged)
+    let bounds = [
+        FIRST_UTC_MS,
+        LAST_UTC_MS,
+        LONGEST_MS,
+        MOST_SEGMENTS,
+        MOST_MS,
+    ];
+    for query in WRONG_TIME {
+        let mut statement = connection.prepare(query)?;
+        for index in 1..=statement.parameter_count() {
+            statement.raw_bind_parameter(index, bounds[index - 1])?;
+        }
+        let mut rows = statement.raw_query();
+        let wrong: i64 = rows.next()?.map_or(Ok(0), |row| row.get(0))?;
+        if wrong != 0 {
+            return Err(VaultError::Damaged);
+        }
     }
+    Ok(())
 }
 
 /// Reads everything as the app will: what cannot be read there is refused here.
