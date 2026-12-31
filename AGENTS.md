@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 (shell, light and dark themes, first launch, overview, games, page of a game, covers, settings). Rewind, sharing, backup and data erasure come in lot 4.
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 (shell, light and dark themes, first launch, overview, games, page of a game, covers, settings) and lot 4 part A (backup, restore, erase). Rewind and sharing come later in lot 4.
 
 ## Stack
 
@@ -8,7 +8,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 - Language / framework / engine: Tauri 2 (window, notification area, packaging), Rust (tracking engine), React + TypeScript (screens), SQLite (local data). Versions are pinned by `Cargo.lock` and `package-lock.json`.
 - Package manager / runtime: npm with Node.js 22 or later, Rust 1.101 or later (`x86_64-pc-windows-msvc`).
 - Main folders:
-  - `crates/playprint-core`: tracking engine, store, totals, Windows observation and game covers (`covers/`). No window, no Tauri.
+  - `crates/playprint-core`: tracking engine, store, totals, Windows observation, game covers (`covers/`), backup, restore and erase (`vault/`). No window, no Tauri.
   - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
   - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `games`, `game` (page of one), `first` (first launch), `settings`, `ui` (dialog, menu, select, switch), `styles`, and `preview` (invented data, never built).
   - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
@@ -34,7 +34,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 ## How to see the result
 
-- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. The page of a game is `screen=game&game=2` (its place in the list of the state), and `file=slow`, `unreachable`, `missing` or `used` is what choosing a file gives. `screen=settings` is Réglages. The steps of the first launch are states (`welcome`, `welcomeGames`, `welcomeBackground`), as is `inactive`. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
+- **Screens: always the preview page,** in Orca's browser. It is the real page with invented data, so it disturbs nobody and never reads the player's data. Everything is in the address: `/preview.html?state=playing&theme=dark&screen=overview&period=week&bar=off`. The page of a game is `screen=game&game=2` (its place in the list of the state), and `file=slow`, `unreachable`, `missing` or `used` is what choosing a file gives. `screen=settings` is Réglages. The steps of the first launch are states (`welcome`, `welcomeGames`, `welcomeBackground`), as is `inactive`. The states of "Tes données" start with `data` and need `screen=settings`: the page presses the buttons by itself. States are listed in `src/preview/states.ts`: add one there with every new state of a screen. `bar=off` hides the selector, for captures. Check both themes at 1280 x 800, 1024 x 680 and 2560 x 1080.
 - The real window is only needed for what a browser cannot show (snap layouts, edges, notification icon, first paint): `npm run pass`, and `docs/lot-3-verification.md` for the owner.
 - By hand: `npm run app:dev`, or the optimized `target/release/playprint-test.exe` from `npm run app:build:test`. Never start `target/release/playprint.exe` or the setup to test: they use the player's real data folder.
 - **The pass in the real window: `npm run pass`,** about 10 minutes, or some blocks with `npm run pass -- -Block update,screens,counting,window,idle`. Only on the owner's go, given for a moment away from the PC: an idle PC is not a go. It needs `npm run app:setup:test`, `npm run pass:tools` and the test setups of 0.1.0 and 0.2.0 in `.validation/setups` (built from 088b122 and c1503af, see the header of `validate-update.ps1`). It refuses to start while the installed Playprint runs (the owner quits it, the pass never does), when someone seems to play or used the PC in the last two minutes, and stops by itself when someone comes back (`scripts/guard.cs`). `-- -Check` only says whether it could start, `-- -Clean` removes what a killed pass left, and the pass asks for it when it finds something. One at a time: they share a lock. Report and captures are in `.validation/pass`. A page that stops answering is reported after 20 seconds, with the state of the app in `blocage-<time>` (`scripts/pass/evidence.ps1`).
@@ -117,4 +117,9 @@ Install the tools listed in `README.md`, then `npm ci`.
 - What Réglages says about the network is `src/settings/leaves.ts`, compared with the code by its test: change them together.
 - The history of a game is `history.rs`. Deleting a session is `Store::delete_session`, one transaction, never the running one.
 - A detected title and its game record are linked in `store.rs` (`apply_titles`): a refresh never renames, duplicates, resets or un-ignores a game.
+- Backup, restore and erase are `vault/` (the file in `file.rs`, its checks in `check.rs`), driven by `src-tauri/src/data.rs`, which lets one of them run at a time. Rules to keep:
+  - A backup is untrusted: only our own copy of it is read, and nothing changes before every check has passed. No path in it is ever opened or written.
+  - A restore is one transaction in the live database (`replace_with` in `store.rs`), the pictures being ready before in a new folder named by the preference `covers_folder`. What stays of this PC is `OF_THIS_PC`. It never activates the tracking.
+  - An erasure writes `erase.pending` first, then only goes forward. It is finished at start, before any data is opened.
+  - A new table goes in `TABLES` of `store.rs`, else a restore would leave it out. A new file or folder of the data folder must be known by the erasure.
 - Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db`, `lot-2b.db`, `lot-2b-empty.db` and `lot-3c.db` were created by the code of those lots: never regenerate them.

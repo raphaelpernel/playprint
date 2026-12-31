@@ -3,7 +3,7 @@ A lightweight Windows app that automatically tracks your playtime across all lau
 
 ## Current state
 
-Lot 3, part D: finds the games, tracks them every day, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
+Lot 4, part A: finds the games, tracks them every day, and shows an overview, the games, the page of each one and the settings, in French, in a light and a dark theme. It can:
 
 - explain on a new installation what it looks at and keeps, in three short steps, and measure nothing before "Activer le suivi"; the app can be explored without it;
 - open with Windows if you ask for it, hidden near the clock;
@@ -13,6 +13,7 @@ Lot 3, part D: finds the games, tracks them every day, and shows an overview, th
 - show what it is doing, and pause or resume, from every screen;
 - show the games with their covers, to search, sort and filter; the played ones apart from those only found on the PC;
 - show the page of a game: total, session in progress, and every finished session with its start, its end, the time counted and why;
+- save all your data in one file, restore it, or erase everything, from the settings;
 - delete a session that should not count, which updates every figure at once; rename a game or change its picture;
 - find the games installed by Steam and Epic, World of Warcraft and Diablo IV, from their local files;
 - add any other game from its open window or its `.exe`, whatever launcher or shortcut starts it;
@@ -65,10 +66,19 @@ To update, quit Playprint and run the new setup. In its assistant, choose "Ne pa
 
 When a new version changes the structure of the database, it first copies it next to the original as `playprint.v<old version>.bak`. An older Playprint refuses to open a database updated by a newer one.
 
+### Save, restore, erase
+
+In Réglages, "Tes données":
+
+- **Sauvegarder** writes one `.playprint` file where you choose: games, rules, ignored games, sessions, settings, nickname and the pictures you chose. Downloaded covers are left out. The file is not encrypted and may hold folder names of your PC: keep it for yourself, it is not an image to share.
+- **Restaurer** checks the whole file first, compares it with what is there, then **replaces** everything, without merging. It is all or nothing, even if the PC stops in the middle. Before that, your current data is saved in `copies`, inside Playprint's data folder, and the screen says where. Tracking, pause and start with Windows stay as they are on this PC. A file from a newer Playprint is refused.
+- **Effacer mes données** removes the database, its copies, the pictures, the settings and the start with Windows, then goes back to the first launch. An erasure that was cut short finishes at the next start. The files you saved elsewhere are left alone.
+
 "Ouvrir Playprint au démarrage de Windows" adds one line to the startup list of your Windows account, without administrator rights. An update keeps it, the uninstaller removes it. If you turn Playprint off in Windows' own settings, it stays off.
 
 ## More
 
+- [Try saving, restoring and erasing step by step, in French](docs/lot-4a-verification.md)
 - [Update from 0.1.0 and try lots 2 and 3 step by step, in French](docs/lot-3-verification.md)
 - [Lot 2: how a game is recognised, what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)
 - [Lot 1: what was checked on real Windows, and the known limits](docs/lot-1-validation.md)
