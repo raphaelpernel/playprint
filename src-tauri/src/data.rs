@@ -1493,8 +1493,11 @@ mod tests {
         assert_eq!(problem, Problem::Data("illisible".into()));
     }
 
+    /// Replaces the data, with something to do once the gate is closed.
+    type Replacement = fn(&Pc, &dyn Fn());
+
     /// "Tout effacer", then "Restaurer".
-    fn replacements() -> [fn(&Pc, &dyn Fn()); 2] {
+    fn replacements() -> [Replacement; 2] {
         [
             |pc, during| {
                 let whole = pc.whole();
@@ -1560,7 +1563,7 @@ mod tests {
                     if number == 0 {
                         // The new player agreed to nothing.
                         let may = pc.tracking.with(Tracker::may_check_updates);
-                        assert_eq!(may.unwrap().unwrap(), false, "{which:?}");
+                        assert!(!may.unwrap().unwrap(), "{which:?}");
                     }
                 }
             }

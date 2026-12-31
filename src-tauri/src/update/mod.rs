@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-pub use shell::{Shown, ask, choose, note_check, open_game, prepare, start, view};
+#[cfg(test)]
+pub use shell::note_check;
+pub use shell::{Shown, ask, choose, open_game, prepare, start, view};
 
 const DAY: Duration = Duration::from_hours(24);
 /// What is shown of the notes of a version.

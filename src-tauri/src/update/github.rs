@@ -249,7 +249,9 @@ impl<R: Runtime> Release for Found<R> {
                 let own = ARGUMENTS.map(str::to_owned).into_iter();
                 own.chain([format!("{SIGN}{sign}")]).collect()
             });
-            if let Ok(Start::UnderWay(_)) = started {
+            if let Ok(Start::UnderWay(setup)) = started {
+                // It goes on without this Playprint.
+                drop(setup);
                 // Else it stays near the clock until the mouse goes over it.
                 tray::set_visible(&self.app, false);
                 std::process::exit(0);
