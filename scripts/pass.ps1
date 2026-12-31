@@ -13,7 +13,8 @@
 #
 # The setups of 0.1.0 and 0.2.0 are made from commits 088b122 and c1503af with
 # their test configuration, see validate-update.ps1, and put in .validation/setups.
-# The player's own Playprint is only looked at from outside, before and after.
+# The player's own Playprint must be closed: the pass refuses to start otherwise,
+# and never closes it. It is only looked at from outside, before and after.
 param(
   [string]$Block = 'update,screens,counting,window,idle',
   [string]$Older,
@@ -37,7 +38,6 @@ if (-not $Older) { $Older = "$PSScriptRoot\..\.validation\setups\Playprint Test_
 if (-not $New) { $New = "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_0.3.0_x64-setup.exe" }
 . "$PSScriptRoot\harness.ps1"
 . "$PSScriptRoot\setup.ps1"
-. "$PSScriptRoot\pass\place.ps1"
 . "$PSScriptRoot\pass\page.ps1"
 foreach ($one in $known.Keys) { . "$PSScriptRoot\pass\$one.ps1" }
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -63,7 +63,7 @@ function Use-EmptyStores {
 }
 function Use-InventedData {
   $folder = "$Out\invente"
-  if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+  if (Test-Path -LiteralPath $folder) { Remove-Item -Recurse -Force -LiteralPath $folder }
   New-Item -ItemType Directory $folder, $data | Out-Null
   & "$tools\invented.exe" $folder | Out-Null
   if ($LASTEXITCODE) { throw 'No invented data' }
@@ -104,14 +104,14 @@ function Get-Obstacle {
   if (Test-Port) { return "Le port $Port est déjà pris." }
   $left = Get-Left $testPlaces
   if ($left) { return "Déjà là, laissé tel quel : $($left -join ', ')" }
-  Get-Refusal "$(& "$tools\playing.exe")" ([Win]::FullScreen()) (($desk.Now() - $desk.LastInput()) / 1000)
+  Get-Refusal "$(& "$tools\playing.exe")" ([Win]::FullScreen()) (($desk.Now() - $desk.LastInput()) / 1000) (Get-PlayerProcesses)
 }
 
 # A pass that was killed left its journal: what remains is ours.
 if (Test-Path $journal) {
   $author = [int]((Get-Content $journal)[0])
   if ((Get-Process -Id $author -ErrorAction SilentlyContinue).ProcessName -eq 'powershell') { throw 'Un autre passage est en cours.' }
-  if (-not $onlyCheck) { Clear-Places $testPlaces; if (-not (Get-Left $testPlaces)) { Remove-Item $journal } }
+  if (-not $onlyCheck) { Clear-Places $testPlaces; if (-not (Get-Left $testPlaces)) { Remove-Item -LiteralPath $journal } }
 }
 if ($onlyClean) {
   $left = Get-Left $testPlaces
@@ -139,7 +139,7 @@ try {
     Write-Line "`r`n--- $current"
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $folder = "$Out\$($folders[$current])"
-    if (Test-Path $folder) { Remove-Item -Recurse -Force $folder }
+    if (Test-Path -LiteralPath $folder) { Remove-Item -Recurse -Force -LiteralPath $folder }
     New-Item -ItemType Directory $folder | Out-Null
     try { & "Test-$current" }
     catch {
@@ -149,6 +149,7 @@ try {
       if ("$_" -match '^INCONCLUSIVE') { throw }
     }
     Clear-Test
+    if (Get-PlayerProcesses) { Check "Le Playprint installé n'a pas été lancé pendant ce bloc" $false }
     Write-Line ('      {0:n0} s' -f $clock.Elapsed.TotalSeconds)
   }
 } catch {
@@ -158,9 +159,9 @@ try {
   Clear-Test
   # After a stop it is already done, and the person is using the PC.
   $given = [bool][Guard]::Reason -or [Own]::GiveBack()
-  foreach ($one in 'invente', 'sans-boutique') { if (Test-Path "$Out\$one") { Remove-Item -Recurse -Force "$Out\$one" } }
+  foreach ($one in 'invente', 'sans-boutique') { if (Test-Path -LiteralPath "$Out\$one") { Remove-Item -Recurse -Force -LiteralPath "$Out\$one" } }
   $left = Get-Left $testPlaces
-  if (-not $left) { Remove-Item $journal -ErrorAction SilentlyContinue }
+  if (-not $left) { Remove-Item -LiteralPath $journal -ErrorAction SilentlyContinue }
   Write-Line "`r`n--- fin"
   Check 'Rien ne reste de la version de test' (-not $left) ($left -join ', ')
   $changed = Compare-PlayerState $player (Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses))

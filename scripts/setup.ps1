@@ -1,5 +1,6 @@
 ﻿# The setups of the test identity, installed and removed. Dot-source it after
 # `harness.ps1`: it writes nowhere but in the places of "Playprint Test".
+. "$PSScriptRoot\pass\place.ps1"
 $name = 'Playprint Test'
 $install = "$env:LOCALAPPDATA\$name"
 $roaming = "$env:APPDATA\fr.playprint.desktop.test"
@@ -11,11 +12,13 @@ $places = $install, $data, $roaming, $entry, $memory
 
 function Assert-TestSetup([string]$setup) {
   $product = (Get-Item $setup).VersionInfo.ProductName
-  if ("$product".Trim() -ne $name) { throw "Not a test setup: $setup [$product]" }
+  if ("$product".Trim() -cne $name) { throw "Not a test setup: $setup [$product]" }
 }
 function Get-Shortcuts {
-  @(Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", ([Environment]::GetFolderPath('Desktop')) -Recurse -Filter "$name*.lnk" -ErrorAction SilentlyContinue)
+  @((Get-TestPlaces).Links | Where-Object { Test-Path -LiteralPath $_ } | Get-Item)
 }
+# How many times Windows lists it among the installed programs.
+function Get-EntryCount { @(Get-ItemProperty "HKCU:\$uninstall\*" | Where-Object DisplayName -ceq $name).Count }
 # Without a window. A stop in the middle lets it finish: see guard.cs.
 function Invoke-Quietly([string]$file, [string[]]$options) {
   [Own]::Installing = $true

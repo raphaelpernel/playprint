@@ -69,9 +69,8 @@ When a new version changes the structure of the database, it first copies it nex
 
 ## More
 
-- [Update and try lot 3 step by step, in French](docs/lot-3-verification.md)
+- [Update from 0.1.0 and try lots 2 and 3 step by step, in French](docs/lot-3-verification.md)
 - [Lot 2: how a game is recognised, what was checked, for real or simulated, and what was not](docs/lot-2-validation.md)
-- [Update and try lot 2 step by step, in French](docs/lot-2-verification.md)
 - [Lot 1: what was checked on real Windows, and the known limits](docs/lot-1-validation.md)
 - [Try lot 1 step by step, in French](docs/lot-1-verification.md)
 

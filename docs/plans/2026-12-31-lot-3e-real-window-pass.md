@@ -34,7 +34,7 @@
 1. Someone moves the mouse during a click or a drag of the pass: seen, and the button is released.
 2. The stop comes while a setup runs: nothing installed remains.
 3. The script window is closed in the middle: next start cleans, then runs.
-4. Something of the test identity was already there: refused, untouched.
+4. Something of the test identity was already there: refused, untouched. Same while the installed Playprint runs: only the player quits it, so that any change of what it owns is a failure.
 5. The player's own Playprint is running and writes its data meanwhile: not reported as touched.
 
 ## Tasks

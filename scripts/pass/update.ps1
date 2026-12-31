@@ -25,7 +25,7 @@ function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$s
   Close-App $process
 
   Install-WithPages $New
-  $entries = @(Get-ChildItem "HKCU:\$uninstall" | Where-Object PSChildName -like "$name*").Count
+  $entries = Get-EntryCount
   Check 'Une seule installation, en 0.3.0' ((Get-ItemProperty $entry).DisplayVersion -eq '0.3.0' -and $entries -eq 1)
   $process = Open-App $installed
   $after = Read-Settled

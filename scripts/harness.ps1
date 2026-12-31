@@ -187,10 +187,10 @@ function Initialize-Test {
   New-Item -ItemType Directory -Force $Out | Out-Null
   $script:Out = (Resolve-Path $Out).Path
   $script:stores = "$($script:Out)\magasins"
-  if (Test-Path $script:stores) { Remove-Item -Recurse -Force $script:stores }
+  if (Test-Path -LiteralPath $script:stores) { Remove-Item -Recurse -Force -LiteralPath $script:stores }
   New-Item -ItemType Directory $script:stores | Out-Null
   Remove-TestData
 }
 function Remove-TestData {
-  if (Test-Path $data) { Remove-Item -Recurse -Force $data }
+  if (Test-Path -LiteralPath $data) { Remove-Item -Recurse -Force -LiteralPath $data }
 }

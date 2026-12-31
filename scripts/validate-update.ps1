@@ -48,7 +48,7 @@ try {
     $process.Refresh()
     if ($current -eq 'running') { Check 'The app is closed by the setup' $process.HasExited }
     $version = (Get-ItemProperty $entry).DisplayVersion
-    $entries = @(Get-ChildItem "HKCU:\$uninstall" | Where-Object PSChildName -like "$name*").Count
+    $entries = Get-EntryCount
     Check 'One installation, updated in place' ($version -ne '0.1.0' -and $entries -eq 1 -and (Get-Shortcuts).Count -le 2) $version
     $process = Open-App $app
     $after = Get-Overview
