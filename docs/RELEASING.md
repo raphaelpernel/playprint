@@ -58,7 +58,8 @@ The installer is Tauri's own template with our images, our words (`src-tauri/ins
 3. **The order of the steps:** our section stays the first one, before any write. `RefuseFolderOfOthers` runs before the first page and refuses before it does anything else.
 4. **What erases:** the box of the uninstaller, where it is, and that an update never erases.
 5. **The sentences:** a new one goes in `French.nsh` with "tu". Tauri's own are formal.
-6. Only then change what the test expects, in `release/template.mjs`, and show the real pages again with `npm run setup:pages`.
+6. **Everything else:** each function, section and macro of the template has a print in `release/template-known.mjs`, with what it decides. The test names those that changed, even where we expect nothing of them. Read them, then put the new prints given by `node release/template.mjs`.
+7. Only then change what the test expects, in `release/template.mjs`, and show the real pages again with `npm run setup:pages`.
 
 `release/words.test.mjs` compiles the pages and measures each sentence in its box. The images are drawn again by `node release/images.mjs`, always the same.
 
@@ -98,6 +99,7 @@ Playprint 0.3.0 and earlier cannot update themselves. They install the first ver
 
 The owner starts there, in about three minutes: `npm run update:build` on a clean commit, `npm run pass:tools`, then `npm run update:try`. It prepares everything, says what to click and what must be seen, compares by itself, and tidies up at the end or on Ctrl+C. It never clicks. It ends with "Réussi", "Raté" or "Pas concluant": publish after the first one only. `npm run update:try -- -Check` lists what is against it and writes nothing.
 
+- The test setups only write in the folder of the pass that started them (`PLAYPRINT_TEST_FOLDER` and the mark beside it, `REFUSE_OUTSIDE_PASS` in `hooks.nsh`). Started by hand, or with another folder typed in their window, they refuse with the code 4 before any write. `release/look.mjs` checks that the real setup holds none of this, and that a test one does.
 - It asks nothing of the Internet: the test setups never install WebView, and the server is on this PC.
 - `.validation/update-try` holds the setups, `essai.json` (their commit and the SHA-256 of each file) and the scripts Tauri generated for them, `9.0.0.nsi` and `9.1.0.nsi`. The try refuses them if a byte or the commit is another one.
 - If its terminal was closed in the middle, `npm run pass -- -Clean` removes what is left, captures included.

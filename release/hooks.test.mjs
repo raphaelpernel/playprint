@@ -13,7 +13,7 @@ const between = (start, end) => {
   expect(from, start).toBeGreaterThan(-1);
   return lines
     .slice(from + 1, lines.indexOf(end, from))
-    .filter((line) => line && !/^(;|AllowSkipFiles)/.test(line));
+    .filter((line) => line && !line.startsWith(";"));
 };
 const steps = (name) =>
   name.startsWith("-")
@@ -24,12 +24,15 @@ const steps = (name) =>
 
 /** `fails` says which steps do: "Rename playprint.exe.old". `by` is the Playprint
  *  that started the setup, `keys` what Windows says of each product, `free` the room
- *  on the disk in MB. The program weighs 20 MB. `dpi` is the one of the screen. */
-function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = {}, free = 1000, dpi = 96, only } = {}) {
-  const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables, signs: 0, sealed: [], closed: [], looks: [] };
+ *  on the disk in MB. The program weighs 20 MB. `dpi` is the one of the screen.
+ *  `registry` is the list of what starts with Windows, by key. An error of before is
+ *  always there: each step forgets it first.
+ *  Who is asked what to do with a file that fails answers "Ignorer", if it is there. */
+function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = {}, free = 1000, dpi = 96, registry = {}, only } = {}) {
+  const pc = { disk: { ...disk }, ran: [], said: [], errors: true, variables, signs: 0, sealed: [], closed: [], looks: [], mayIgnore: true, registry: { ...registry } };
   const stack = [];
   const names = { NO_ROOM: "3", NOT_OURS: "4", NOBODY_WAITS: "5", NO_PROGRAM: "6", NOT_CLOSED: "7", NOT_INSTALLED: "--not-installed", PRODUCTNAME: "Playprint" };
-  Object.assign(names, { OTHER_PRODUCT: "Playprint Test", OTHER_PROGRAM: "playprint-test.exe", NEXT_IMAGES_DPI: "120" });
+  Object.assign(names, { OTHER_PRODUCT: "Playprint Test", OTHER_PROGRAM: "playprint-test.exe", NEXT_IMAGES_DPI: "120", STARTUP_LIST: "Run", STARTUP_APPROVED: "Approved" });
   const words = (line) =>
     [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(([, quoted, single, word]) =>
       (quoted ?? single ?? word)
@@ -62,7 +65,21 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
         open.pop();
         continue;
       }
+      // `!ifndef` is only used for what the uninstaller leaves out.
+      if (step === "!endif") {
+        open.pop();
+        continue;
+      }
+      if (step === "${ElseIf}") {
+        const before = open.pop();
+        open.push(!before && open.every(Boolean) && holds(rest));
+        continue;
+      }
       const isRead = open.every(Boolean);
+      if (step === "!if" || step === "!ifndef") {
+        open.push(isRead && (step === "!ifndef" || (rest[0] === rest[2]) === (rest[1] === "==")));
+        continue;
+      }
       if (step === "${If}" || step === "${IfNot}") {
         open.push(isRead && holds(rest) === (step === "${If}"));
         continue;
@@ -70,8 +87,9 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
       if (!isRead) continue;
       const files = rest.filter((word) => !word.startsWith("/"));
       switch (step) {
-        case "!ifndef":
-        case "!endif":
+        case "AllowSkipFiles":
+          // For every file that the setup writes after this line.
+          pc.mayIgnore = rest[0] !== "off";
           break;
         case "File":
         case "SetBrandingImage":
@@ -115,9 +133,12 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
           variables[rest[3]] = String(20 << 20);
           break;
         case "FileClose":
+          break;
         case "${GetRoot}":
+          variables[rest[1]] = "D:";
           break;
         case "${DriveSpace}":
+          expect(variables[/\$\w+/.exec(rest[0])[0]], "the room is asked of no disk").toBe("D:");
           variables[rest[2]] = String(free);
           break;
         case "IntOp": {
@@ -131,7 +152,20 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
             if (by.keeps === rest[1]) variables.$IsSealed = "0";
           } else run(rest[0]);
           break;
+        case "WriteRegStr":
+          pc.registry[rest[1]] = variables[rest[3]];
+          break;
+        case "DeleteRegValue":
+          Reflect.deleteProperty(pc.registry, rest[1]);
+          break;
+        case "SetAutoClose":
+          pc.closes = rest[0] === "true";
+          break;
         case "ReadRegStr": {
+          if (rest[2] === "Run") {
+            variables[rest[0]] = pc.registry.Run ?? "";
+            break;
+          }
           const of = rest[2].split("\\").pop();
           variables[rest[0]] = keys[of] ?? "";
           break;
@@ -174,13 +208,19 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
   };
   // As in Tauri's template: our section, the hook, the file, the other hook.
   try {
+    if (only === "uninstall") {
+      // As in Tauri's template: it removes the entry between our two hooks.
+      run("NSIS_HOOK_PREUNINSTALL");
+      if (variables.$UpdateMode !== "1") Reflect.deleteProperty(pc.registry, "Run");
+      return run("NSIS_HOOK_POSTUNINSTALL"), pc;
+    }
     if (only) return run(only), pc;
     run("-OwnFolder");
     // From here on, Tauri's sections write.
     pc.signsBefore = pc.signs;
     if (run("NSIS_HOOK_PREINSTALL")) {
       pc.disk[PROGRAM] = fails.includes("File") ? "half" : "new";
-      if (!fails.includes("File")) return run("NSIS_HOOK_POSTINSTALL"), pc;
+      if (!fails.includes("File") || pc.mayIgnore) return run("NSIS_HOOK_POSTINSTALL"), pc;
     }
     run(".onInstFailed");
   } catch (quit) {
@@ -195,6 +235,14 @@ test("the old program stays beside the new one until that one has started", () =
   // By hand, nothing would delete it.
   const byHand = setup({ [PROGRAM]: "half", [OLD]: "old" }, [], {});
   expect(byHand.disk).toEqual({ [PROGRAM]: "new" });
+});
+
+test("a file that fails cannot be ignored: the program would be half written", () => {
+  for (const variables of [{ $UpdateMode: "1" }, {}]) {
+    const pc = setup({ [PROGRAM]: "old" }, ["File"], variables);
+    const why = "`AllowSkipFiles off` is lost: « Ignorer » ends the installation on a broken program";
+    expect(pc.mayIgnore, why).toBe(false);
+  }
 });
 
 test("a setup that stops puts the old program back, and opens it", () => {
@@ -296,6 +344,9 @@ test("the folder of the other identity is refused before anything is written", (
   expect(ours.disk[PROGRAM]).toBe("new");
 });
 
+// The words and the images may come in any order: one sets variables and reads the
+// registry, the other reads the scale of the screen and writes two files. Neither reads
+// what the other made, and both are over before the first page.
 test("before the first page, the refusal comes before the look", () => {
   const first = "RefuseFolderOfOthers";
   const other = { "playprint-test.exe": "other" };
@@ -322,6 +373,32 @@ test("the progress goes on by itself, and the uninstaller closes", () => {
 
 test("our section starts with what can refuse, and looks at nothing else", () => {
   const own = steps("-OwnFolder");
-  expect(own[0]).toBe("!insertmacro REFUSE_FOLDER_OF_OTHERS");
+  const refusals = ["!insertmacro REFUSE_FOLDER_OF_OTHERS", "!insertmacro REFUSE_OUTSIDE_PASS"];
+  expect(own.slice(0, 2), "a refusal is lost, or comes after something else").toEqual(refusals);
+  expect(steps("RefuseFolderOfOthers").slice(0, 2), "a refusal no longer comes first").toEqual(refusals);
   expect(own.join()).not.toMatch(/SHARPER_IMAGES|CHOOSE_WORDS/);
+});
+
+test("what starts with Windows is kept when the setup runs the old uninstaller, and not otherwise", () => {
+  const registry = { Run: "playprint --hidden", Approved: "off" };
+  const removed = (from, variables, disk = {}) =>
+    setup(disk, [], { ...variables, $EXEDIR: from }, { registry, only: "uninstall" });
+  // Started by the setup, the uninstaller stays in the folder of Playprint.
+  const bySetup = removed("$INSTDIR", {});
+  expect(bySetup.registry, "a new version forgets that Playprint opens with Windows").toEqual(registry);
+  const none = setup({}, [], { $EXEDIR: "$INSTDIR" }, { registry: { Approved: "off" }, only: "uninstall" });
+  expect(none.registry, "an entry appears that was not there").toEqual({ Approved: "off" });
+  // Started by the player, it works from a copy.
+  const byPlayer = removed("elsewhere", {});
+  expect(byPlayer.registry, "a trace stays in Windows").toEqual({});
+  expect(removed("elsewhere", { $UpdateMode: "1" }).registry, "an update forgets the choice").toEqual(registry);
+  for (const pc of [bySetup, byPlayer]) expect(pc.closes, "the window stays open").toBe(true);
+  const copies = removed("elsewhere", {}, { [OLD]: "old", [`${OLD}.part`]: "half" });
+  expect(copies.disk, "a copy of the old program stays").toEqual({});
+});
+
+test("the look says where the image is, and the language in French", () => {
+  for (const line of ["!define MUI_HEADERIMAGE_RIGHT", '!define MUI_LANGDLL_WINDOWTITLE "Langue"', '!define MUI_LANGDLL_INFO "Choisis une langue."']) {
+    expect(source, "what the window looks like is lost").toContain(line);
+  }
 });
