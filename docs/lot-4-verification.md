@@ -21,7 +21,7 @@ Environ 15 minutes, sans jeu ouvert. L'installateur est `Playprint_0.4.0_x64-set
 
 **Si un message dit « Playprint est ouvert » : « Annuler », jamais « OK ».** Ferme l'assistant, fais la vérification de l'étape 1, quitte Playprint (étape 3), puis relance l'installateur.
 
-**Si l'installation s'arrête au milieu, ou si Playprint ne s'ouvre plus :** relance le même installateur avec « Installer par-dessus ». Ne désinstalle jamais. Tes heures sont rangées ailleurs que le programme.
+**Si l'installation s'arrête au milieu, ou si Playprint ne s'ouvre plus :** relance le même installateur. Choisis « Installer par-dessus (conseillé) » s'il est proposé, sinon « Réinstaller », jamais un choix qui dit « Désinstaller ». Si aucun des deux n'est proposé, « Annuler » et dis-le-moi. Ne désinstalle jamais. Tes heures sont rangées ailleurs que le programme.
 
 La page de fin parle d'une « toute première ouverture » : la tienne est passée, rien ne te sera redemandé.
 

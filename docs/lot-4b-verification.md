@@ -52,7 +52,7 @@ L'essai guidé montre le principal : la mise à jour proposée, refusée pendant
 - Si quelque chose tue l'installateur juste après cet accord, rien ne rouvre Playprint tout seul : ouvre-le toi-même. Il est resté dans son ancienne version, et te proposera à nouveau la mise à jour.
 - « Tout effacer » ou restaurer une sauvegarde oublie la mise à jour proposée et le fichier déjà téléchargé.
 - Si l'installateur s'arrête au milieu, il doit remettre l'ancien programme et rouvrir Playprint, qui dit alors que rien n'a été installé. S'il n'y arrive pas, il n'ouvre rien et te demande d'installer Playprint à nouveau. Ces cas ont été simulés, pas vus en vrai.
-- **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le, en choisissant « Installer par-dessus ». Tes heures ne sont pas dans ce fichier : elles sont intactes.
+- **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le. Choisis « Installer par-dessus (conseillé) » s'il est proposé, sinon « Réinstaller », jamais un choix qui dit « Désinstaller ». Si aucun des deux n'est proposé, choisis « Annuler » et signale-le. Tes heures ne sont pas dans ce fichier : elles sont intactes.
 - « Explorer sans activer » : Playprint ne demande rien à GitHub de lui-même tant que tu n'as pas activé le suivi ou cliqué sur « Vérifier maintenant ».
 - La première version qui sait se mettre à jour s'installe encore à la main.
 - Windows peut avertir au premier lancement d'un installateur téléchargé à la main : Playprint n'a pas de certificat payant.
