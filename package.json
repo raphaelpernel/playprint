@@ -19,6 +19,7 @@
     "update:serve": "node release/try.mjs serve",
     "update:try": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass.ps1 -Try",
     "setup:pages": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass.ps1 -Pages",
+    "pages:probe": "powershell -NoProfile -MTA -ExecutionPolicy Bypass -File scripts/pass/test-real.ps1",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings",
     "test": "vitest run && cargo test --workspace && npm run test:pass",

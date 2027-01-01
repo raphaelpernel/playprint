@@ -11,6 +11,8 @@ using System.Text;
 public static class Win {
   public struct Rect { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] struct Monitor { public int Size; public Rect All, Work; public uint Flags; }
+  struct Spot { public int X, Y; }
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, ref Spot corner);
   delegate bool Each(IntPtr window, IntPtr state);
   [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
@@ -112,6 +114,15 @@ public static class Win {
   public static void Shot(IntPtr w, string file) {
     using (var image = Picture(w)) image.Save(file, ImageFormat.Png);
   }
+  // Its title and its page. The edge on the three other sides is never painted by the
+  // window itself: it would be black in a picture.
+  static Rectangle Seen(IntPtr w, Rect all) {
+    var whole = new Rectangle(0, 0, all.R - all.L, all.B - all.T);
+    Rect page; var corner = new Spot();
+    if (!GetClientRect(w, out page) || !ClientToScreen(w, ref corner)) return whole;
+    var seen = Rectangle.Intersect(whole, new Rectangle(corner.X - all.L, 0, page.R, corner.Y - all.T + page.B));
+    return seen.Width < 2 || seen.Height < 2 ? whole : seen;
+  }
   // The same, when a window may go at any moment: false, and no file, without a picture.
   public static bool TryShot(IntPtr w, string file) {
     if (!Own.Holds(w)) return false;
@@ -123,8 +134,9 @@ public static class Win {
         IntPtr dc = g.GetHdc(); drawn = PrintWindow(w, dc, 2); g.ReleaseHdc(dc);
       }
       // Gone while it was drawn: what is there may be half of it.
-      if (!drawn || !GetWindowRect(w, out r)) return false;
-      image.Save(file, ImageFormat.Png);
+      Rect after;
+      if (!drawn || !GetWindowRect(w, out after)) return false;
+      using (var part = image.Clone(Seen(w, r), image.PixelFormat)) part.Save(file, ImageFormat.Png);
     }
     return true;
   }
