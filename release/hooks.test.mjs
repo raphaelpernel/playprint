@@ -16,16 +16,20 @@ const between = (start, end) => {
     .filter((line) => line && !/^(;|AllowSkipFiles)/.test(line));
 };
 const steps = (name) =>
-  name.startsWith("-") ? between(`Section "${name}"`, "SectionEnd") : name.startsWith(".") ? between(`Function ${name}`, "FunctionEnd") : between(`!macro ${name}`, "!macroend");
+  name.startsWith("-")
+    ? between(`Section "${name}"`, "SectionEnd")
+    : source.some((line) => line.trim() === `Function ${name}`)
+      ? between(`Function ${name}`, "FunctionEnd")
+      : between(`!macro ${name}`, "!macroend");
 
 /** `fails` says which steps do: "Rename playprint.exe.old". `by` is the Playprint
  *  that started the setup, `keys` what Windows says of each product, `free` the room
- *  on the disk in MB. The program weighs 20 MB. */
-function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = {}, free = 1000, only } = {}) {
-  const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables, signs: 0, sealed: [], closed: [] };
+ *  on the disk in MB. The program weighs 20 MB. `dpi` is the one of the screen. */
+function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = {}, free = 1000, dpi = 96, only } = {}) {
+  const pc = { disk: { ...disk }, ran: [], said: [], errors: false, variables, signs: 0, sealed: [], closed: [], looks: [] };
   const stack = [];
   const names = { NO_ROOM: "3", NOT_OURS: "4", NOBODY_WAITS: "5", NO_PROGRAM: "6", NOT_CLOSED: "7", NOT_INSTALLED: "--not-installed", PRODUCTNAME: "Playprint" };
-  Object.assign(names, { OTHER_PRODUCT: "Playprint Test", OTHER_PROGRAM: "playprint-test.exe" });
+  Object.assign(names, { OTHER_PRODUCT: "Playprint Test", OTHER_PROGRAM: "playprint-test.exe", NEXT_IMAGES_DPI: "120" });
   const words = (line) =>
     [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(([, quoted, single, word]) =>
       (quoted ?? single ?? word)
@@ -38,6 +42,7 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
     if (what === "${Errors}") return pc.errors;
     if (what === "${FileExists}") return sign in pc.disk;
     if (sign === "<") return Number(variables[what]) < Number(variables[value]);
+    if (sign === ">=") return Number(variables[what]) >= Number(value);
     const is = (variables[what] ?? "") === value;
     if (sign === "=" || sign === "==") return is;
     if (sign === "<>" || sign === "!=") return !is;
@@ -65,6 +70,15 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
       if (!isRead) continue;
       const files = rest.filter((word) => !word.startsWith("/"));
       switch (step) {
+        case "!ifndef":
+        case "!endif":
+          break;
+        case "File":
+        case "SetBrandingImage":
+          // Only ever in the temporary folder of the setup.
+          expect(line).toContain("$PLUGINSDIR\\");
+          pc.looks.push(step);
+          break;
         case "ClearErrors":
           pc.errors = false;
           break;
@@ -123,7 +137,9 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
           break;
         }
         case "System::Call":
-          if (rest[0].includes("SetEvent(p $WaitedBy)")) {
+          if (rest[0].includes("GetDpiForWindow")) {
+            stack.push(String(dpi));
+          } else if (rest[0].includes("SetEvent(p $WaitedBy)")) {
             pc.signs++;
             pc.diskThen = { ...pc.disk };
             stack.push(by.isGone ? "0" : "1");
@@ -156,12 +172,9 @@ function setup(disk, fails = [], variables = { $UpdateMode: "1" }, { by, keys = 
     }
     return true;
   };
-  if (only) {
-    run(only);
-    return pc;
-  }
   // As in Tauri's template: our section, the hook, the file, the other hook.
   try {
+    if (only) return run(only), pc;
     run("-OwnFolder");
     // From here on, Tauri's sections write.
     pc.signsBefore = pc.signs;
@@ -281,4 +294,34 @@ test("the folder of the other identity is refused before anything is written", (
   }
   const ours = setup({ [uninstaller]: "x" }, [], {}, { keys: { Playprint: here } });
   expect(ours.disk[PROGRAM]).toBe("new");
+});
+
+test("before the first page, the refusal comes before the look", () => {
+  const first = "RefuseFolderOfOthers";
+  const other = { "playprint-test.exe": "other" };
+  const refused = setup(other, [], {}, { only: first, dpi: 144 });
+  expect([refused.disk, refused.code, refused.looks]).toEqual([other, "4", []]);
+  expect(refused.variables.$Doing).toBeUndefined();
+
+  const disk = { [PROGRAM]: "old" };
+  const sharp = setup(disk, [], {}, { only: first, dpi: 144 });
+  expect([sharp.disk, sharp.looks]).toEqual([disk, ["File", "SetBrandingImage", "File"]]);
+  expect(sharp.variables.$Doing).toBe("$(ownInstalling)");
+  expect(setup(disk, [], {}, { only: first, dpi: 96 }).looks).toEqual([]);
+  expect(steps("un.SharperImages")).toEqual(["!insertmacro SHARPER_IMAGES"]);
+  expect(source).toContain("!define MUI_CUSTOMFUNCTION_GUIINIT RefuseFolderOfOthers");
+  expect(source).toContain("!define MUI_CUSTOMFUNCTION_UNGUIINIT un.SharperImages");
+});
+
+test("the progress goes on by itself, and the uninstaller closes", () => {
+  // Read by the last page, which Tauri inserts right after this hook.
+  expect(steps("NSIS_HOOK_PREFINISHPAGE")).toContain("!undef MUI_FINISHPAGE_NOAUTOCLOSE");
+  // After everything that can fail.
+  expect(steps("NSIS_HOOK_POSTUNINSTALL").at(-1)).toBe("SetAutoClose true");
+});
+
+test("our section starts with what can refuse, and looks at nothing else", () => {
+  const own = steps("-OwnFolder");
+  expect(own[0]).toBe("!insertmacro REFUSE_FOLDER_OF_OTHERS");
+  expect(own.join()).not.toMatch(/SHARPER_IMAGES|CHOOSE_WORDS/);
 });

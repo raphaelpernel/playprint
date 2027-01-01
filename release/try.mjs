@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setupName } from "./latest.mjs";
+import { lookProblems } from "./look.mjs";
 import { scriptProblems, sealTry } from "./try-setups.mjs";
 import { NEW, OLD, PORT, PRODUCT, WAYS, serve } from "./try-server.mjs";
 
@@ -73,7 +74,10 @@ function build() {
       copyFileSync(join("target/release/bundle/nsis", file), at(file));
     }
     // The next version writes over it, and a review needs both.
-    const problems = scriptProblems(readFileSync(SCRIPT, "utf8"), version);
+    const problems = [
+      ...scriptProblems(readFileSync(SCRIPT, "utf8"), version),
+      ...lookProblems(readFileSync(at(name))),
+    ];
     if (problems.length > 0) stop(problems.join("\n"));
     copyFileSync(SCRIPT, at(`${version}.nsi`));
   }

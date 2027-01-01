@@ -1,11 +1,7 @@
 /** Looks for the PC that built a setup in everything the setup holds. Every setup
- *  that leaves this PC goes through it. Says how many, never what.
- *
- *  node release/traces.mjs <setup.exe> */
-import { readFileSync } from "node:fs";
+ *  that leaves this PC goes through it, by `look.mjs`. Says how many, never what. */
 import { homedir, userInfo } from "node:os";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { unpack } from "./unpack.mjs";
 
 export const thisPc = () => ({
@@ -75,18 +71,4 @@ export function tracesProblems(setup, content = unpack(setup), pc = thisPc()) {
     const count = parts.reduce((sum, part) => sum + part[name], 0);
     return count > 0 ? [`The setup holds ${said}, ${count} times.`] : [];
   });
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const setup = process.argv[2];
-  if (!setup) {
-    console.error("Which setup?");
-    process.exit(1);
-  }
-  const problems = tracesProblems(readFileSync(setup));
-  if (problems.length > 0) {
-    console.error(`Do not share:\n- ${problems.join("\n- ")}`);
-    process.exit(1);
-  }
-  console.log("Nothing of this PC in this setup.");
 }

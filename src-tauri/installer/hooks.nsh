@@ -79,6 +79,68 @@ Var IsOfOthers
 Var Uninstaller
 !define MUI_CUSTOMFUNCTION_GUIINIT RefuseFolderOfOthers
 
+; How the window looks, once it may stay: nothing below writes outside of the
+; temporary folder of the setup. The words are in French.nsh, the images are drawn by
+; release/images.mjs. Read docs/RELEASING.md before a new version of Tauri.
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.SharperImages
+; Only asked when Windows forgot the language of the installation.
+!define MUI_LANGDLL_WINDOWTITLE "Langue"
+!define MUI_LANGDLL_INFO "Choisis une langue."
+!define IMAGES "${__FILEDIR__}\images"
+!define NEXT_IMAGES_DPI 120
+
+Var Dpi
+; Two sentences for the page "already installed", two for the one that installs.
+Var UninstallFirst
+Var InstallOver
+Var Doing
+Var DoingThen
+Var Installed
+Var IsNewer
+
+; The configuration holds the images of 100 %. Modern UI has just put them in the
+; temporary folder: those of 150 % take their place on a screen that needs them, and
+; Windows stretches them to their box.
+!macro SHARPER_IMAGES
+  System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .s'
+  Pop $Dpi
+  ${If} $Dpi >= ${NEXT_IMAGES_DPI}
+    File "/oname=$PLUGINSDIR\modern-header.bmp" "${IMAGES}\header-150.bmp"
+    SetBrandingImage /IMGID=1046 /RESIZETOFIT "$PLUGINSDIR\modern-header.bmp"
+    !ifndef __UNINSTALL__
+      File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${IMAGES}\side-150.bmp"
+    !endif
+  ${EndIf}
+!macroend
+
+; "Par-dessus" is only checked for a version that is known and older: for the same
+; one, Tauri's second answer is to uninstall, and a newer one should stay.
+!macro CHOOSE_WORDS
+  StrCpy $Doing "$(ownInstalling)"
+  StrCpy $DoingThen "$(ownInstallingThen)"
+  ${If} $UpdateMode = 1
+    StrCpy $Doing "$(ownUpdating)"
+    StrCpy $DoingThen "$(ownUpdatingThen)"
+  ${EndIf}
+  StrCpy $UninstallFirst "$(ownUninstallUnknown)"
+  StrCpy $InstallOver "$(ownOverUnknown)"
+  ReadRegStr $Installed HKCU "${WINDOWSUNINSTKEY}\${PRODUCTNAME}" "DisplayVersion"
+  ${If} $Installed != ""
+    nsis_tauri_utils::SemverCompare "${VERSION}" $Installed
+    Pop $IsNewer
+    ${If} $IsNewer = 1
+      StrCpy $UninstallFirst "$(ownUninstallOlder)"
+      StrCpy $InstallOver "$(ownOverOlder)"
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
+    ${If} $IsNewer = -1
+      StrCpy $UninstallFirst "$(ownUninstallNewer)"
+      StrCpy $InstallOver "$(ownOverNewer)"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; What Playprint gave is for this setup alone, not for a program that it starts.
 !macro SEAL HANDLE
   System::Call 'kernel32::SetHandleInformation(p ${HANDLE}, i 1, i 0) i .s'
@@ -133,9 +195,18 @@ Var Uninstaller
     !define OTHER_PROGRAM "playprint.exe"
   !endif
 
+  ; Before the first page. The refusal first, always.
   Function RefuseFolderOfOthers
     !insertmacro REFUSE_FOLDER_OF_OTHERS
+    !insertmacro CHOOSE_WORDS
+    !insertmacro SHARPER_IMAGES
   FunctionEnd
+  Function un.SharperImages
+    !insertmacro SHARPER_IMAGES
+  FunctionEnd
+
+  ; Tauri keeps the page of the progress open: here it goes on to the last one.
+  !undef MUI_FINISHPAGE_NOAUTOCLOSE
 
   ; Tauri's own sections come after: the first one that writes is not reached before
   ; Playprint authorized this setup and ended.
@@ -275,4 +346,6 @@ Var Uninstaller
   ${ElseIf} $UpdateMode <> 1
     DeleteRegValue HKCU "${STARTUP_APPROVED}" "${PRODUCTNAME}"
   ${EndIf}
+  ; Nothing is left to read: the window closes by itself.
+  SetAutoClose true
 !macroend

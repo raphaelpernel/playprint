@@ -15,6 +15,10 @@ InstallDir "$TEMP\playprint-probe"
 
 Var InstallerArgs
 Var UpdateMode
+; What Tauri's template also gives, for the look of a window that is not here.
+Var ReinstallPageCheck
+!define MUI_FINISHPAGE_NOAUTOCLOSE
+!define /ifndef VERSION "1.0.0"
 
 ; "/CHILD=": what the setup starts first, with all the handles that pass on. The
 ; window of the real setup calls this function before anything else.

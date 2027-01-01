@@ -7,43 +7,27 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-
-const tools = join(process.env.LOCALAPPDATA ?? "", "tauri");
-const found = (start, end) =>
-  (existsSync(tools) ? readdirSync(tools) : [])
-    .filter((name) => name.startsWith(start))
-    .map((name) => join(tools, name, end))
-    .find(existsSync);
-const makensis = found("NSIS", "makensis.exe");
-const plugins = join(tools, "NSIS-plugins");
-const plugin =
-  existsSync(plugins) &&
-  readdirSync(plugins)
-    .map((name) => join(plugins, name, "Plugins", "x86-unicode"))
-    .find(existsSync);
+import { compile as compiled, makensis, plugins, run } from "./nsis.mjs";
 
 const KEY = `Software\\playprint-probe-${process.pid}`;
 const TEST = { product: "Playprint Test", program: "playprint-test.exe" };
 const REAL = { product: "Playprint", program: "playprint.exe" };
 
-describe.skipIf(!makensis || !plugin)("on this Windows", () => {
+describe.skipIf(!makensis || !plugins)("on this Windows", () => {
   let folder;
   let count = 0;
 
-  const run = (file, ...options) => spawnSync(file, options, { encoding: "utf8", windowsHide: true });
   const compile = ({ product, program }) => {
     const out = join(folder, `${product}.exe`);
-    const defines = {
+    const refused = compiled(resolve("release/probe.nsi"), {
       OUT: out,
-      PLUGINS: plugin,
+      PLUGINS: plugins,
       HOOKS: resolve("src-tauri/installer/hooks.nsh"),
       PRODUCTNAME: product,
       MAINBINARYNAME: program.replace(".exe", ""),
       WINDOWSUNINSTKEY: KEY,
-    };
-    const options = Object.entries(defines).map(([name, value]) => `/D${name}=${value}`);
-    const made = run(makensis, "/V2", ...options, resolve("release/probe.nsi"));
-    expect(made.status, made.stdout + made.stderr).toBe(0);
+    });
+    expect(refused).toBeNull();
   };
   /** A folder that holds these files. */
   const holding = (...files) => {

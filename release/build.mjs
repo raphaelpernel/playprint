@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { makeLatest, problemsOf, setupAddress, setupName } from "./latest.mjs";
-import { tracesProblems } from "./traces.mjs";
+import { lookProblems } from "./look.mjs";
 import { unpack } from "./unpack.mjs";
 
 const TARGET = "target/release";
@@ -87,7 +87,7 @@ if (!content.includes(plugins.updater.endpoints[0])) {
   problems.push("The program does not hold the address of the releases.");
 }
 if (content.includes(LOCAL)) problems.push("The program holds the address of the tests.");
-problems.push(...tracesProblems(bytes, content));
+problems.push(...lookProblems(bytes, content));
 if (problems.length > 0) stop(`Do not publish:\n- ${problems.join("\n- ")}`);
 
 rmSync(OUT, { recursive: true, force: true });
