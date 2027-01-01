@@ -100,6 +100,6 @@ In Réglages, "Tes données":
 - [Lot 1: what was checked on real Windows, and the known limits](docs/lot-1-validation.md)
 - [Try lot 1 step by step, in French](docs/lot-1-verification.md)
 
-## Fonts, icons and updates
+## Licence
 
-[Inter](https://github.com/rsms/inter) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (SIL Open Font License 1.1) and [Appica Icons](https://www.npmjs.com/package/@appica/icons-react) (MIT), and [Tauri's updater](https://github.com/tauri-apps/plugins-workspace/tree/v2/plugins/updater) (MIT or Apache-2.0). Their licences are in `public/licences` and in the installed app.
+Playprint is under the [MIT licence](LICENSE). Third-party parts (fonts, icons, adapted code) keep their own licences, in [`public/licences`](public/licences): the fonts [Inter](https://github.com/rsms/inter) and [Space Grotesk](https://github.com/floriankarsten/space-grotesk) (SIL Open Font License 1.1), [Appica Icons](https://www.npmjs.com/package/@appica/icons-react) (MIT), [Tauri's updater](https://github.com/tauri-apps/plugins-workspace/tree/v2/plugins/updater) (MIT or Apache-2.0), and everything else compiled into the app in [`Third-party-notices.txt`](public/licences/Third-party-notices.txt). Names and images of games belong to their owners and are not in this repository.
