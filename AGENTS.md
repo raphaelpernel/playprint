@@ -1,6 +1,6 @@
 # Playprint
 
-A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 (shell, light and dark themes, first launch, overview, games, page of a game, covers, settings) and lot 4 parts A (backup, restore, erase), B (updates inside the app), C (the shared card and its screen) and D (the Rewind).
+A Windows desktop app that tracks a player's game time, including outside Steam, and turns it into personal stats and a shareable yearly recap. For the player and their friends. Current state: lot 3 (shell, light and dark themes, first launch, overview, games, page of a game, covers, settings) and lot 4 parts A (backup, restore, erase), B (updates inside the app), C (the shared card and its screen), D (the Rewind) and E (the look and the words of the installer).
 
 ## Stack
 
@@ -12,6 +12,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
   - `src-tauri`: desktop shell (tracking thread, window, notification icon, commands, setup configuration).
   - `src`: the React page. It only displays what Rust sends and has no timer. `shell` (menu, tracking card, window bar), `overview`, `games`, `game` (page of one), `first` (first launch), `settings`, `share` (share screen, empreinte, shared card, its PNG), `rewind` (the four views of a year), `ui` (dialog, menu, select, switch), `styles`, and `preview` (invented data, never built).
   - `crates/test-window`: harmless window that stands for a game in validations. Never shipped.
+  - `src-tauri/installer`: what the setup adds to Tauri's template: steps (`hooks.nsh`), words (`French.nsh`), images.
   - `release`: signed setup, `latest.json` and its checks, and a real try of an update with the test identity (`docs/RELEASING.md`).
   - `scripts`: real Windows validations. `pass.ps1` is the main one, its blocks are in `pass/`.
 
@@ -46,6 +47,7 @@ Install the tools listed in `README.md`, then `npm ci`.
   - Each pass has its own new folder in `.validation/pass`, with its report, its captures and all it makes, except the data folder and two registry keys of the test identity. It only starts if those names are free, and removes them at its end. Nothing else is deleted before `-Clean`.
   - `-- -Block covers` asks Steam for two pictures: the only block that uses the Internet, never part of the default pass.
   - **An update from the app itself: `npm run update:try`,** only started by the owner, in front of the screen: they click, the script never does (`scripts/pass/try.ps1`). Three things: offered, refused during a game, then the real one. The owner says what they see, the script only states what it reads for certain, and the end is "Réussi", "Raté" or "Pas concluant" (`Get-Verdict`): a moment that was missed, an error of the script or a stop is never "Raté", which needs the proof that the update was tried and did wrong. An N always prevents "Réussi". Same folder, marks and cleaning as a pass. Ctrl+C, a game, a full screen and the installed Playprint stop it at any moment: `scripts/pass/desk.cs`, on the thread of the guard. It needs `npm run update:build` (test setups 9.0.0 and 9.1.0, from this very commit, nothing modified: any later commit asks for new ones) and `npm run pass:tools`, port 1431 free and a terminal that is not an administrator's. The app alone gives the setup its options (`/WAITED=` and the others): a script never does.
+  - **The pages of the installer: `npm run setup:pages`,** only started by the owner, who clicks (`scripts/pass/pages.ps1`): an installation, one over an older version, an uninstallation, with the two setups of `update:build`. It knows a page by its controls, keeps a picture of that window alone, and leaves only the pictures and the report. The guards, stops and cleaning of the try. Its one message to a window unticks "Ouvrir" on the last page.
   - What a pass makes outside of its folder goes through `Add-Place` and `Clear-Made` (`scripts/pass/place.ps1`), which put and read its mark. Never delete a place by its name, never change the attributes of a file.
   - A program or a window is only captured, focused or stopped through `Own` (`Own.Named`, `Own.Holds`): one that is not of this pass stops it.
   - Every program and setup starts through `Start-Own`: nothing starts after a stop.
@@ -156,6 +158,13 @@ Install the tools listed in `README.md`, then `npm ci`.
   - A replacement is exclusive: whatever writes goes through the gate (`src-tauri/src/gate.rs`, lock order at its top). `Tracking::change` for what starts now, `same` or `with_same` for what waited for a drive, a cache or a server, which always stays outside: it may never answer. `Covers::find` holds nothing and writes nothing, `publish` enters. `follow` is for the tracker's own work only. Add each new write to "Who writes" in the plan of lot 4A.
   - An erasure writes `erase.pending` first, then only goes forward. It is finished at start, before any data is opened.
   - A new table goes in `TABLES` of `store.rs`, else a restore would leave it out. A new file or folder of the data folder must be known by the erasure.
+- The installer is Tauri's template, never a copy of it: images and words in `tauri.conf.json`, steps in `hooks.nsh`. Rules to keep:
+  - What we rely on inside the template is listed in `release/template.mjs`, whose test fails when a new Tauri changes it: read `docs/RELEASING.md` before changing that list.
+  - Before the first page, `RefuseFolderOfOthers` refuses first, then chooses the words and the images, which only go to the temporary folder of the setup.
+  - "Installer par-dessus" is only checked for an older version. "Effacer" never is.
+  - A new sentence goes in `French.nsh`, says "tu", and has its box in `release/words.test.mjs`. No `SetFont`: with Segoe UI the box that erases touches the folder.
+  - The images are drawn by `node release/images.mjs`: never edit them by hand.
+  - After "Annuler" on an update, the button that takes its place is held for 0.7 s (`src/ui/useHeldAfter.ts`).
 - Updates are `src-tauri/src/update/`: `mod.rs` decides (no Tauri, no network), `github.rs` asks, downloads and verifies, `shell.rs` links them to the app. The plan of lot 4B has the decisions. Rules to keep:
   - Never announced by Windows, never during a game: `Tracker::running_game` also knows a game left behind other windows. `Tracker::open_game` looks at all the programs, only for a click and right before the setup starts: never by itself.
   - The setup is started from `held.rs`, never by its path once let go. `latest.json` is asked by `github.rs`, which limits its size.
