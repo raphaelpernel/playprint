@@ -62,7 +62,7 @@ npm ci              # dependencies
 npm run app:dev     # run in development, with its own data
 npm run screens     # every screen and state in a browser, with invented data
 npm run check       # typecheck, page build, lint and all tests
-npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.3.0_x64-setup.exe
+npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.4.0_x64-setup.exe
 npm run app:release # signed setup and latest.json: see docs/RELEASING.md
 ```
 
