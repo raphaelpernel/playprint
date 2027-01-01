@@ -35,7 +35,7 @@
 ## Tasks
 
 1. **"Annuler" fix.** `src/ui/useHeldAfter.ts`, `UpdateStrip.tsx`, `Updates.tsx`. Test in `app.test.tsx`: mouse, key, both places, then a click that counts.
-2. **Images.** `release/images.mjs`, `release/letters.mjs`, `src-tauri/installer/images/*.bmp`, `release/images.test.mjs` (same bytes, sizes, colours, lines that never touch). The drafts and their drawing program leave `docs/chief`.
+2. **Images.** `release/images.mjs`, `release/letters.mjs`, `src-tauri/installer/images/*.bmp`, `release/images.test.mjs` (same bytes, sizes, colours, lines that never touch). The drafts stay in `docs/chief`, whose page says what was chosen.
 3. **Words and hooks.** `French.nsh`, `hooks.nsh`, the configuration. `release/words.nsi` and `words.test.mjs`: each page's sentence as the compiled program says it, nobody is told "vous", and it fits. `hooks.test.mjs` knows the new steps and their order.
 4. **Template watched.** `release/template.mjs`, `template.test.mjs`. Each line we rely on, with what depends on it, and tried on a changed template.
 5. **A built setup.** `release/look.mjs`, asked by `release/build.mjs` too and by `npm run setup:check`: images and words inside, no "vous", no trace.

@@ -15,7 +15,7 @@ The study, with the sources: [the plan](../../../plans/2026-12-31-lot-4e-install
 
 ## Choice
 
-Not made yet.
+**A**, chosen by the owner on 1 January 2027. He decides again after seeing the real pages. Built from [this plan](../../../plans/2027-01-01-lot-4e-installer.md): the images that ship are drawn by `release/images.mjs`, those of this folder stay as drafts.
 
 ## What is faithful and what is not
 
