@@ -24,11 +24,11 @@ const downloading = (received: number, total: number | null): Update["phase"] =>
   received,
   total,
 });
-const strip = (update: Update, place: { playing?: boolean; settings?: boolean } = {}) =>
-  stripOf(update, { playing: false, settings: false, ...place });
+const strip = (update: Update, place: Partial<Parameters<typeof stripOf>[1]> = {}) =>
+  stripOf(update, { playing: false, settings: false, away: false, ...place });
 
 test("nothing to say, nothing shown", () => {
-  expect(stripOf(undefined, { playing: false, settings: false })).toBeUndefined();
+  expect(stripOf(undefined, { playing: false, settings: false, away: false })).toBeUndefined();
   expect(strip(quiet)).toBeUndefined();
   expect(strip({ ...quiet, phase: { kind: "upToDate" } })).toBeUndefined();
   // Réglages says why its own check failed.
@@ -57,6 +57,13 @@ test("what the player started goes on during a game, and says how it ends", () =
 test("later means later, even after a failure", () => {
   expect(strip({ ...offered, postponed: true })).toBeUndefined();
   expect(strip({ ...offered, postponed: true, phase: { kind: "ready" } })).toBeUndefined();
+});
+
+test("nothing is said while the Rewind fills the window", () => {
+  const away = { away: true };
+  expect(strip(offered, away)).toBeUndefined();
+  expect(strip({ ...offered, phase: downloading(1, 2) }, away)).toBeUndefined();
+  expect(strip({ ...quiet, outcome: { kind: "updated", version: "9.1.0" } }, away)).toBeUndefined();
 });
 
 test("Réglages says it all itself, except what became of the last setup", () => {

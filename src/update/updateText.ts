@@ -55,12 +55,13 @@ export function phaseText({ phase, offer, checking }: Update): string {
 export type Strip = "offer" | "work" | "tell" | "updated" | "notInstalled";
 
 /** What the strip under the screens says, or nothing. Never a new subject while a
- *  game runs: only what the player started goes on. */
+ *  game runs: only what the player started goes on. Nothing at all while it is `away`:
+ *  what is to say is still there afterwards. */
 export function stripOf(
   update: Update | undefined,
-  place: { playing: boolean; settings: boolean },
+  place: { playing: boolean; settings: boolean; away: boolean },
 ): Strip | undefined {
-  if (!update) return undefined;
+  if (!update || place.away) return undefined;
   const { phase, outcome, offer } = update;
   // Réglages says the rest itself.
   const elsewhere = !place.settings;

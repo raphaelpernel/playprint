@@ -14,13 +14,15 @@
 //! it, never the other way round:
 //!
 //! 1. `Data::checked`, one action on the data at a time. Only ever tried.
-//! 2. This gate. Never entered twice by one thread, nor while holding what
+//! 2. The turns of `Images`, saving then copying: an update takes both before it
+//!    closes the gate. Whoever has one enters nothing.
+//! 3. This gate. Never entered twice by one thread, nor while holding what
 //!    follows: a replacement would wait for it, and it for the replacement.
-//! 3. `Gallery::showing`, while pictures and their rows change together.
-//! 4. `Covers::writing`. No lock is held while a cover is looked for.
-//! 5. The tracker.
-//! 6. `Gallery::cancel`, `rows` and `asked`, for one line each.
-//! 7. `Updates::state`, never held while something else is asked.
+//! 4. `Gallery::showing`, while pictures and their rows change together.
+//! 5. `Covers::writing`. No lock is held while a cover is looked for.
+//! 6. The tracker.
+//! 7. `Gallery::cancel`, `rows` and `asked`, for one line each.
+//! 8. `Updates::state`, never held while something else is asked.
 //!
 //! The thread of the window and the tracking thread never enter: they would
 //! wait for a whole replacement. The plan lists what they write, and why it is

@@ -15,10 +15,12 @@ import { FIRST_VIEW, type View } from "./games/list";
 import { Overview, type Figures } from "./overview/Overview";
 import { rankId } from "./overview/Ranking";
 import { canRecover, UNFINISHED } from "./settings/dataText";
+import { Rewind } from "./rewind/Rewind";
 import { Recover } from "./settings/Recover";
 import { Settings } from "./settings/Settings";
 import { Unfinished } from "./settings/Unfinished";
 import { Profile } from "./shell/Profile";
+import { ShareScreen } from "./share/ShareScreen";
 import { Sidebar, type Screen } from "./shell/Sidebar";
 import { TrackingCard } from "./shell/TrackingCard";
 import { WindowBar } from "./shell/WindowBar";
@@ -35,11 +37,17 @@ interface Visit {
   screen: Screen;
   /** The page of this game, inside Jeux. */
   game?: number;
+  /** The card of this period, inside Aperçu or the Rewind. */
+  share?: Period;
+  /** The Rewind opens on the last view of this year, back from its card. */
+  year?: number;
+  /** Where the Rewind was opened from. */
+  before?: Visit;
   /** Element that takes the focus on the new screen. */
   focus?: string;
   /** Where the screen was left. */
   scroll?: number;
-  /** Set on the page of a game opened from Aperçu: where Aperçu was left. */
+  /** Set on what Aperçu opened, a game or the card: where Aperçu was left. */
   fromOverview?: number;
 }
 
@@ -50,6 +58,8 @@ export function App() {
   const [period, setPeriod] = useState<Period>({ kind: "week" });
   const [view, setView] = useState<View>(FIRST_VIEW);
   const [adding, setAdding] = useState(false);
+  /** The views of the Rewind are playing, over everything else. */
+  const [rewinding, setRewinding] = useState(false);
   const content = useRef<HTMLElement>(null);
   /** Of Jeux, when a game page was opened. */
   const left = useRef(0);
@@ -83,7 +93,7 @@ export function App() {
 
   useLayoutEffect(() => {
     // Aperçu puts itself back: its figures may not be there yet.
-    if (visit.screen === "overview") return;
+    if (visit.screen === "overview" && !visit.share) return;
     if (visit.scroll !== undefined) content.current?.scrollTo(0, visit.scroll);
     if (visit.focus) {
       document.getElementById(visit.focus)?.focus({ preventScroll: true });
@@ -133,6 +143,35 @@ export function App() {
       focus: "back",
       fromOverview: content.current?.scrollTop ?? 0,
     });
+  const share = () =>
+    setVisit({
+      screen: "overview",
+      share: period,
+      focus: "back",
+      fromOverview: content.current?.scrollTop ?? 0,
+    });
+  const leaveCard = () =>
+    setVisit(
+      visit.screen === "rewind"
+        ? {
+            screen: "rewind",
+            ...(visit.share?.kind === "year" && { year: visit.share.year }),
+            ...(visit.before && { before: visit.before }),
+          }
+        : { screen: "overview", scroll: visit.fromOverview ?? 0, focus: "share" },
+    );
+  const openRewind = () =>
+    setVisit({
+      screen: "rewind",
+      before:
+        visit.screen === "rewind"
+          ? (visit.before ?? { screen: "overview" })
+          : { ...visit, scroll: content.current?.scrollTop ?? 0 },
+    });
+  const shareYear = (year: number) =>
+    setVisit({ ...visit, share: { kind: "year", year }, focus: "back" });
+  const leaveRewind = () =>
+    setVisit({ ...(visit.before ?? { screen: "overview" }), focus: "nav-rewind" });
   const back = () =>
     setVisit(
       visit.fromOverview !== undefined && visit.game !== undefined
@@ -164,16 +203,19 @@ export function App() {
     />
   );
   if (overview && step) return <FirstLaunch overview={overview} step={step} />;
+  const sharing = !error && overview && visit.share;
   return (
     <div className="shell">
       <Sidebar
         screen={visit.screen}
         onChange={(screen) =>
-          setVisit(
-            screen === "games" && visit.game !== undefined && visit.fromOverview === undefined
-              ? { screen, scroll: left.current }
-              : { screen },
-          )
+          screen === "rewind"
+            ? openRewind()
+            : setVisit(
+                screen === "games" && visit.game !== undefined && visit.fromOverview === undefined
+                  ? { screen, scroll: left.current }
+                  : { screen },
+              )
         }
       >
         {status && (
@@ -193,8 +235,26 @@ export function App() {
         />
       </Sidebar>
       {/* A new element for each screen, so that it opens at its top. */}
-      <main className="content" key={`${visit.screen}-${game?.id}`} ref={content} tabIndex={-1}>
-        {visit.screen === "overview" ? (
+      <main className="content" key={`${visit.screen}-${sharing ? "card" : game?.id}`} ref={content} tabIndex={-1}>
+        {sharing ? (
+          <ShareScreen
+            overview={overview}
+            period={sharing}
+            from={visit.screen === "rewind" ? "Rewind" : "Aperçu"}
+            onBack={leaveCard}
+          />
+        ) : visit.screen === "rewind" ? (
+          <Rewind
+            overview={overview}
+            error={error}
+            recover={recover}
+            year={visit.year}
+            onShare={shareYear}
+            onGames={openGames}
+            onClose={leaveRewind}
+            onPlaying={setRewinding}
+          />
+        ) : visit.screen === "overview" ? (
           <Overview
             overview={overview}
             error={error}
@@ -202,6 +262,7 @@ export function App() {
             onPeriod={setPeriod}
             onGames={openGames}
             onOpen={openFromOverview}
+            onShare={share}
             figures={figures}
             recover={recover}
             back={
@@ -246,6 +307,7 @@ export function App() {
         <UpdateStrip
           playing={overview.running !== null || overview.status.kind === "inGame"}
           settings={visit.screen === "settings"}
+          away={rewinding}
           onDetails={() => setVisit({ screen: "settings", focus: "part-updates" })}
         />
       )}

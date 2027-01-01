@@ -4,12 +4,15 @@
  *  /preview.html?state=playing&theme=dark&screen=games&period=year&bar=off
  *  /preview.html?state=playing&screen=game&game=2&file=slow
  *  /preview.html?state=startupRefused&screen=settings
+ *  /preview.html?state=shareCopied&screen=share&period=year
+ *  /preview.html?state=rewindUsual&screen=rewind&view=podium
  *  /preview.html?screen=card&card=year&theme=dark&width=1600&view=card
  *  `game` is a place in the list of the state, `file` what choosing a file gives. */
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import {
   setTheme,
+  type CardChoice,
   type GamesChoice,
   type Period,
   type Span,
@@ -22,7 +25,8 @@ import { lengthOf, LONGEST } from "../nickname";
 import { version } from "../../package.json";
 import { artOf, drawnAddress } from "./art";
 import { CARDS } from "./cards";
-import { historyOf, idOf, isLive, statsOf } from "./history";
+import { figuresOf } from "./figures";
+import { daysOf, historyOf, idOf, isLive, statsOf, TODAY } from "./history";
 import { DRAWN, STATES, type DataState } from "./states";
 import "./selector.css";
 
@@ -78,7 +82,9 @@ const realMatchMedia = window.matchMedia.bind(window);
 window.matchMedia = (query) =>
   query.includes("prefers-color-scheme")
     ? (theme as unknown as MediaQueryList)
-    : realMatchMedia(query);
+    : query.includes("prefers-reduced-motion") && state.rewind?.still
+      ? realMatchMedia("all")
+      : realMatchMedia(query);
 
 let coverDownload = true;
 let startup: StartupState = state.startup ?? "off";
@@ -147,6 +153,42 @@ async function download() {
   }
   updated({ phase: { kind: "installing" } });
 }
+let hidden = (state.share?.hidden ?? []).map(idOf);
+let cardChoice: CardChoice = {
+  covers: true,
+  withNickname: true,
+  nickname: null,
+  ...state.share?.choice,
+};
+/** Nothing is copied or saved: the state says what to answer. */
+async function shared(action: "figures" | "copy" | "save" | "keep") {
+  const answer = state?.share?.[action];
+  if (answer === "slow") await new Promise(() => undefined);
+  if (action === "copy" || action === "save") await wait(400);
+  if (answer) throw answer;
+}
+/** Whether the image left, after what the player does in the meantime. */
+async function left(action: "copy" | "save") {
+  await shared(action);
+  state?.share?.meanwhile?.forEach(press);
+  await wait(200);
+  return !state?.share?.dropped;
+}
+let isStalled = state.share?.stalled === true;
+const cardOf = (period: Period, without: number[]) => {
+  const [from, to] = daysOf(period);
+  return figuresOf(
+    { from, to, unit: period.kind === "year" ? "month" : "day", since: state.since },
+    // As everywhere, under 30 seconds nothing counts.
+    kept().filter(({ minutes }) => minutes >= 0.5),
+    kept().map(({ game }) => game).filter((game) => without.includes(idOf(game))),
+  );
+};
+/** One for each question, then the figures. React asks twice at once in development:
+ *  both get the same answer. */
+const rewindAnswers = [...(state.rewind?.answers ?? [])];
+let rewindAsked = 0;
+let savedAs = "";
 
 let maximized = false;
 const changed = () => void emit("overview-changed");
@@ -174,7 +216,9 @@ mockIPC(
     }
     if (command === "plugin:dialog|save") {
       const { defaultPath } = sent["options"] as { defaultPath: string };
-      return `D:\\Sauvegardes\\${defaultPath}`;
+      if (state.share?.cancelled) return null;
+      savedAs = `D:\\Sauvegardes\\${defaultPath}`;
+      return savedAs;
     }
     if (command.startsWith("plugin:")) return null;
     if (unreadable && !["inspect_backup", "cancel_restore", "restore_data"].includes(command)) {
@@ -185,6 +229,57 @@ mockIPC(
         return structuredClone(overview);
       case "stats":
         return statsOf(kept(), sent["period"] as Period, state.since);
+      case "open_card":
+        return {
+          takenUtcMs: Date.parse(`${TODAY}T21:05:00`),
+          totalMs: overview.totalMs,
+          running: running()?.gameId ?? null,
+          games: cardOf(sent["period"] as Period, []).games,
+          hidden,
+          choice: cardChoice,
+        };
+      case "rewind": {
+        const again = rewindAsked > 0 && performance.now() - rewindAsked > 500;
+        rewindAsked = performance.now();
+        if (again) rewindAnswers.shift();
+        const [answer] = rewindAnswers;
+        if (answer === "slow") await new Promise(() => undefined);
+        if (answer) throw answer;
+        const years = statsOf(kept(), { kind: "year", year: Number(TODAY.slice(0, 4)) }, state.since).years;
+        return {
+          today: TODAY,
+          totalMs: overview.totalMs,
+          // As Rust does: a year after today cannot be shown.
+          years: years
+            .filter((year) => year <= Number(TODAY.slice(0, 4)))
+            .map((year) => cardOf({ kind: "year", year }, []))
+            .filter(({ totalMs }) => totalMs > 0),
+          hidden,
+          choice: cardChoice,
+        };
+      }
+      case "share_figures":
+        await shared("figures");
+        if (isStalled && hidden.length < (sent["hidden"] as number[]).length) {
+          isStalled = false;
+          await new Promise(() => undefined);
+        }
+        return cardOf(sent["period"] as Period, sent["hidden"] as number[]);
+      case "set_hidden_games":
+        await shared("keep");
+        hidden = sent["hidden"] as number[];
+        return;
+      case "set_card_choice":
+        await shared("keep");
+        cardChoice = sent["choice"] as CardChoice;
+        return;
+      case "copy_image":
+        if (!(await left("copy"))) return "dropped";
+        return state.share?.partly ? "partly" : "whole";
+      case "save_image":
+        return (await left("save")) ? savedAs : null;
+      case "cancel_image":
+        return;
       case "set_paused": {
         const paused = sent["paused"] === true;
         if (paused) {
@@ -459,7 +554,7 @@ setInterval(() => {
 await setTheme(chosen("theme", "system") as Theme);
 const screen = chosen("screen", "overview");
 if (screen === "card") {
-  // Not a screen of the app yet: the drawing alone, on its own page.
+  // The drawing alone, on its own page.
   await import("../styles/tokens.css");
   await import("../styles/base.css");
   const { showCard } = await import("./card");
@@ -475,7 +570,11 @@ function press(selector: string) {
 if (screen === "card") {
   // Nothing to open.
 } else if (screen === "settings") press("#nav-settings");
-else if (screen !== "overview") press("#nav-games");
+else if (screen === "rewind") {
+  press("#nav-rewind");
+  const view = address.get("view");
+  if (view) press(`#rewind-step-${view}`);
+} else if (screen !== "overview" && screen !== "share") press("#nav-games");
 if (screen === "game") {
   const place = address.get("game");
   const game =
@@ -512,6 +611,23 @@ if (screen === "settings" && address.get("state")?.startsWith("update")) {
 }
 const period = ["week", "month", "year"].indexOf(chosen("period", "week"));
 if (period > 0 && screen !== "card") press(`.picker label:nth-of-type(${period + 1}) input`);
+if (screen === "share") {
+  // The figures of the period first: the button waits for them.
+  while (document.querySelector("[data-stale]")) await wait(20);
+  press("#share");
+  // The covers come first, as for a player who looks at the card.
+  if (state.share?.press) await wait(600);
+  state.share?.press?.forEach(press);
+  const name = document.querySelector<HTMLInputElement>("#card-nickname");
+  if (name && state.share?.nickname) {
+    // As a key would: React looks at what the element itself was given.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+      name,
+      state.share.nickname,
+    );
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
 
 if (chosen("bar", "on") !== "off") addSelector();
 
@@ -529,11 +645,13 @@ function addSelector() {
   if (screen === "card") {
     add("card", Object.entries(CARDS).map(([key, { name }]) => [key, name]), "year");
     add("width", [["1600", "1600 px"], ["400", "400 px"], ["both", "Les deux"]], "1600");
-    add("view", [["card", "Carte"], ["motion", "Mouvement"], ["file", "Fichier"]], "card");
+    add("view", [["card", "Carte"], ["motion", "Mouvement"], ["rewind", "Coût du Rewind"], ["file", "Fichier"]], "card");
   } else add("state", Object.entries(STATES).map(([key, { name }]) => [key, name]), "playing");
   add("theme", [["system", "Système"], ["light", "Clair"], ["dark", "Sombre"]], "system");
-  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"], ["settings", "Réglages"], ["card", "Carte"]], "overview");
-  if (screen !== "card") add(
+  add("screen", [["overview", "Aperçu"], ["games", "Jeux"], ["game", "Fiche"], ["settings", "Réglages"], ["share", "Partage"], ["rewind", "Rewind"], ["card", "Carte"]], "overview");
+  if (screen === "rewind") {
+    add("view", [["year", "Ton année"], ["podium", "Ton podium"], ["fact", "Ton anecdote"], ["print", "Ton empreinte"]], "year");
+  } else if (screen !== "card") add(
     "file",
     [
       ["found", "Fichier trouvé"],

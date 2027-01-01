@@ -22,6 +22,8 @@ import SettingsFilled from "@appica/icons-react/icons/system/settings-filled";
 import User from "@appica/icons-react/icons/system/user";
 import Radar from "@appica/icons-react/icons/map-and-travel/radar";
 import Restore from "@appica/icons-react/icons/shapes/squares";
+import Rewind from "@appica/icons-react/icons/media/player-track-prev";
+import RewindFilled from "@appica/icons-react/icons/media/player-track-prev-filled";
 import Right from "@appica/icons-react/icons/arrows/chevron-right";
 import Stack from "@appica/icons-react/icons/design/stack-2";
 import Check from "@appica/icons-react/icons/system/check";
@@ -42,6 +44,9 @@ import Sort from "@appica/icons-react/icons/system/sort-descending";
 import Trash from "@appica/icons-react/icons/system/trash";
 import Undo from "@appica/icons-react/icons/arrows/arrow-back-up";
 import Window from "@appica/icons-react/icons/buildings/window";
+import Copy from "@appica/icons-react/icons/document/clipboard-copy";
+import Save from "@appica/icons-react/icons/devices/device-floppy";
+import Share from "@appica/icons-react/icons/arrows/share-3";
 import Close from "@appica/icons-react/icons/system/x";
 
 /** Each one by its own path, so that only these reach the build. */
@@ -68,6 +73,7 @@ const ICONS = {
   window: Window,
   calendar: Calendar,
   close: Close,
+  copy: Copy,
   gamepad: Gamepad,
   gamepadFilled: GamepadFilled,
   grid: Grid,
@@ -86,10 +92,14 @@ const ICONS = {
   radar: Radar,
   radarOff: RadarOff,
   restore: Restore,
+  rewind: Rewind,
+  rewindFilled: RewindFilled,
   right: Right,
+  save: Save,
   sessions: Stack,
   settings: Settings,
   settingsFilled: SettingsFilled,
+  share: Share,
   user: User,
 };
 

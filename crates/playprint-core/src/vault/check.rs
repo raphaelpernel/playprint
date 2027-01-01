@@ -179,11 +179,14 @@ fn read_all(path: &Path) -> Result<Vec<SessionRecord>, VaultError> {
     Rules::build(&store.claims().map_err(wrong)?);
     store.theme().map_err(wrong)?;
     store.cover_download().map_err(wrong)?;
-    let nickname = store.nickname().map_err(wrong)?;
-    if let Some(name) = nickname
-        && checked_nickname(&name).ok().flatten() != Some(name)
-    {
-        return Err(VaultError::Damaged);
+    store.hidden_games().map_err(wrong)?;
+    // None at all is also what the player may want on the card.
+    let on_card = store.card_choice().map_err(wrong)?.nickname;
+    let names = [store.nickname().map_err(wrong)?, on_card];
+    for name in names.into_iter().flatten().filter(|name| !name.is_empty()) {
+        if checked_nickname(&name).ok().flatten() != Some(name) {
+            return Err(VaultError::Damaged);
+        }
     }
     store.sessions().map_err(wrong)
 }

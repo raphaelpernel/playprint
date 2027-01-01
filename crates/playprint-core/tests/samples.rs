@@ -2,14 +2,17 @@
 //! They overlap: they must never be added together.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Europe::Paris;
 use playprint_core::engine::{Change, GameId};
+use playprint_core::observe::{Clock, Foreground, Moment, Observer, ProcessId};
 use playprint_core::report::{Report, SessionRecord, report, report_between};
 use playprint_core::share::{ShareFigures, share_figures};
 use playprint_core::stats::{Period, period_stats};
 use playprint_core::store::Store;
+use playprint_core::tracker::Tracker;
 use serde_json::Value;
 
 fn load(json: &str) -> (Value, HashMap<String, GameId>, Vec<SessionRecord>) {
@@ -17,6 +20,12 @@ fn load(json: &str) -> (Value, HashMap<String, GameId>, Vec<SessionRecord>) {
     assert_eq!(sample["timezone"], "Europe/Paris");
     let folder = tempfile::tempdir().unwrap();
     let mut store = Store::open(&folder.path().join("sample.db")).unwrap();
+    let games = fill(&mut store, &sample);
+    let sessions = store.sessions().unwrap();
+    (sample, games, sessions)
+}
+
+fn fill(store: &mut Store, sample: &Value) -> HashMap<String, GameId> {
     let mut games = HashMap::new();
     for (key, name) in sample["games"].as_object().unwrap() {
         let path = format!(r"c:\samples\{key}.exe");
@@ -52,8 +61,91 @@ fn load(json: &str) -> (Value, HashMap<String, GameId>, Vec<SessionRecord>) {
         changes.push(Change::Close);
         store.apply(&changes).unwrap();
     }
-    let sessions = store.sessions().unwrap();
-    (sample, games, sessions)
+    games
+}
+
+/// Sunday evening of the sample week, in front of nothing.
+struct SundayEvening;
+
+impl Clock for SundayEvening {
+    fn now(&self) -> Moment {
+        let now = DateTime::parse_from_rfc3339("2026-12-13T23:30:00+01:00").unwrap();
+        Moment {
+            mono_ms: 0,
+            utc_ms: now.timestamp_millis(),
+        }
+    }
+}
+
+impl Observer for SundayEvening {
+    fn foreground(&mut self) -> Foreground {
+        Foreground::None
+    }
+    fn is_running(&mut self, _: ProcessId) -> bool {
+        false
+    }
+    fn session_locked(&mut self) -> Option<bool> {
+        Some(false)
+    }
+    fn programs(&mut self) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+}
+
+/// A day goes by each time it is looked at.
+struct Hurried(AtomicI64);
+
+impl Clock for Hurried {
+    fn now(&self) -> Moment {
+        let days = self.0.fetch_add(1, Ordering::Relaxed);
+        let first = SundayEvening.now();
+        Moment {
+            utc_ms: first.utc_ms + days * 86_400_000,
+            ..first
+        }
+    }
+}
+
+#[test]
+fn a_card_is_of_one_instant() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(&folder.path().join("sample.db")).unwrap();
+    let clock = Box::new(Hurried(AtomicI64::new(0)));
+    let mut tracker = Tracker::new(store, clock, Box::new(SundayEvening)).unwrap();
+    let card = tracker.open_card(1, Period::Week, &Paris).unwrap().unwrap();
+    let figures = tracker.share_figures(1, Period::Week, &BTreeSet::new(), &Paris);
+    let taken = DateTime::from_timestamp_millis(card.taken_utc_ms).unwrap();
+    assert_eq!(
+        taken.with_timezone(&Paris).date_naive(),
+        figures.unwrap().unwrap().to
+    );
+}
+
+/// The way of the app: opened from Aperçu, then a game is hidden.
+#[test]
+fn the_card_of_the_week_says_nothing_of_a_hidden_game() {
+    let sample: Value = serde_json::from_str(include_str!("data/semaine.json")).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&folder.path().join("sample.db")).unwrap();
+    let games = fill(&mut store, &sample);
+    let (clock, observer) = (Box::new(SundayEvening), Box::new(SundayEvening));
+    let mut tracker = Tracker::new(store, clock, observer).unwrap();
+
+    let opened = tracker.open_card(1, Period::Week, &Paris).unwrap().unwrap();
+    assert_eq!(
+        (opened.total_ms / 60_000, opened.games.len()),
+        (18 * 60 + 42, 3)
+    );
+    let hidden = games["wow"];
+    let name = sample["games"]["wow"].as_str().unwrap();
+    let figures = tracker
+        .share_figures(1, Period::Week, &[hidden].into(), &Paris)
+        .unwrap()
+        .unwrap();
+    assert_eq!(figures.total_ms / 60_000, 12 * 60 + 34);
+    assert_eq!((figures.sessions, figures.games.len()), (8, 2));
+    let said = serde_json::to_string(&figures).unwrap();
+    assert!(!said.contains(name));
 }
 
 fn check(report: &Report, expected: &Value, games: &HashMap<String, GameId>) {
@@ -165,4 +257,53 @@ fn a_shared_year_has_the_totals_of_apercu() {
         assert_eq!(figures.total_ms, stats.total_ms);
         assert_eq!(figures.sessions, stats.sessions);
     }
+}
+
+/// One second before midnight on 31 December, or one after.
+struct NewYear {
+    after: bool,
+}
+
+impl Clock for NewYear {
+    fn now(&self) -> Moment {
+        let midnight = DateTime::parse_from_rfc3339("2027-01-01T00:00:00+01:00").unwrap();
+        Moment {
+            mono_ms: 0,
+            utc_ms: midnight.timestamp_millis() + if self.after { 1_000 } else { -1_000 },
+        }
+    }
+}
+
+/// The way of the app, on both sides of New Year.
+#[test]
+fn the_rewind_of_the_year_has_the_figures_of_apercu() {
+    let sample: Value = serde_json::from_str(include_str!("data/annee.json")).unwrap();
+    let rewind = |after| {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&folder.path().join("sample.db")).unwrap();
+        fill(&mut store, &sample);
+        let clock = Box::new(NewYear { after });
+        let tracker = Tracker::new(store, clock, Box::new(SundayEvening)).unwrap();
+        let stats = tracker.stats(Period::Year { year: 2026 }, &Paris).unwrap();
+        let mut rewind = tracker.rewind(&Paris).unwrap();
+        assert_eq!(rewind.years.len(), 1, "2027 has no play yet");
+        let year = rewind.years.remove(0);
+        assert_eq!((year.total_ms, year.sessions), (stats.total_ms, 226));
+        assert_eq!(year.games.len(), stats.games);
+        assert_eq!(year.others, stats.others);
+        for (game, top) in year.games.iter().zip(&stats.top) {
+            assert_eq!(
+                (game.id, game.duration_ms, game.percent),
+                (top.id, top.duration_ms, top.percent)
+            );
+        }
+        for (zone, bar) in year.zones.iter().zip(&stats.bars) {
+            assert_eq!(zone.total_ms, bar.total_ms);
+        }
+        assert!(year.fact.is_some());
+        (rewind.today.to_string(), year)
+    };
+    let (before, after) = (rewind(false), rewind(true));
+    assert_eq!((&*before.0, &*after.0), ("2026-12-31", "2027-01-01"));
+    assert_eq!(before.1, after.1);
 }

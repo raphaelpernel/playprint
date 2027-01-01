@@ -1,5 +1,6 @@
-import type { Overview, StartupState, Summary, Update } from "../api";
+import type { CardChoice, Overview, StartupState, Summary, Update } from "../api";
 import type { Drawn } from "./art";
+import * as cards from "./cards";
 import { idOf, overviewOf, TODAY, type Played } from "./history";
 import type { Scene } from "./pictures";
 
@@ -28,6 +29,10 @@ export interface State {
   update?: Partial<Update>;
   /** What "Mettre à jour" and "Vérifier maintenant" give. */
   updateRefused?: string;
+  /** The share screen: what was hidden before, what to press, what answers. */
+  share?: ShareState;
+  /** The Rewind: what its figures answer, one question after the other. */
+  rewind?: RewindState;
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -41,6 +46,37 @@ export interface DataState {
   erase?: "slow" | (string & {});
   backup?: Summary;
   copy?: string;
+}
+
+export interface RewindState {
+  /** Then they come. `slow` never answers, another text is a refusal. */
+  answers?: ("slow" | (string & {}))[];
+  /** Windows asks for less movement. */
+  still?: boolean;
+}
+
+/** `slow` never answers, another text is a refusal. */
+export interface ShareState {
+  hidden?: string[];
+  choice?: Partial<CardChoice>;
+  press?: string[];
+  figures?: "slow" | (string & {});
+  copy?: "slow" | (string & {});
+  save?: "slow" | (string & {});
+  /** The window of Windows is closed without a choice. */
+  cancelled?: boolean;
+  /** The choices cannot be kept. */
+  keep?: string;
+  /** Written in the field of the card. */
+  nickname?: string;
+  /** Pressed once Rust has the image, which leaves all the same. */
+  meanwhile?: string[];
+  /** Rust stops the image in time. */
+  dropped?: boolean;
+  /** Only one format went into the clipboard. */
+  partly?: boolean;
+  /** The figures that follow the first game hidden here never come. */
+  stalled?: boolean;
 }
 
 const A = "Comète Zéro";
@@ -331,6 +367,47 @@ const failed = (name: string, failure: string) =>
   updateState(name, { ...available, failure }, { updateRefused: failure });
 const unchecked = (name: string, failure: string) =>
   updateState(name, { phase: { kind: "idle" }, failure }, { updateRefused: failure });
+const several = [...usual, at(9, D, 45), at(12, E, 65), at(13, D, 25)];
+const shareState = (name: string, share: ShareState, history = several, nickname: string | null = "Zoé"): State => ({
+  name: `Partage : ${name}`,
+  history,
+  since,
+  overview: { ...calm(history), nickname },
+  share,
+});
+const COPY_IMAGE = ["#copy-image"];
+const SAVE_IMAGE = ["#save-image"];
+const HIDE = [`.share-games [title="${A}"]`];
+
+/** The usual year of the shared card, until today, after a first partial one. */
+const { invented: seasonal, seasons, slowly, MANY } = cards;
+const THIS_YEAR = { ...cards.YEAR, to: TODAY };
+const yearWith = (size: number) => seasonal(THIS_YEAR, MANY.slice(0, size), slowly, seasons, 170);
+const twelve = [
+  ...seasonal({ from: since, to: "2025-12-31", unit: "month" }, MANY.slice(0, 5), slowly, seasons, 170),
+  ...yearWith(12),
+  // Each one at least once.
+  ...MANY.slice(0, 12).map((game, index): Played => ({
+    day: `2026-${String(1 + (index % 11)).padStart(2, "0")}-17`,
+    game,
+    minutes: 40 + index * 5,
+  })),
+];
+const nights = yearWith(3);
+const rewindState = (
+  name: string,
+  history: Played[],
+  more: Partial<Pick<State, "rewind" | "share" | "since" | "overview">> = {},
+): State => ({
+  name: `Rewind : ${name}`,
+  history,
+  since: history.reduce((first, { day }) => (day < first ? day : first), TODAY),
+  overview: { ...calm(history), nickname: "Zoé" },
+  drawn: { ...DRAWN, ...cards.drawn },
+  ...more,
+});
+const retitled = (titles: Record<string, string>) =>
+  nights.map((one) => ({ ...one, game: titles[one.game] ?? one.game }));
 
 export const STATES: Record<string, State> = {
   playing: usualState("En jeu", {
@@ -692,6 +769,12 @@ export const STATES: Record<string, State> = {
     phase: { kind: "ready" },
     failure: "L'installateur n'a pas pu être arrêté. Rien n'a changé : ferme-le avant de réessayer.",
   }),
+  updateImage: updateState("image en cours", {
+    ...available,
+    phase: { kind: "ready" },
+    failure:
+      "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.",
+  }),
   updateStopped: updateState("installation arrêtée", {
     ...available,
     phase: { kind: "ready" },
@@ -721,4 +804,128 @@ export const STATES: Record<string, State> = {
     unreadable:
       "Un fichier est encore utilisé par un autre programme : l'effacement n'est pas terminé. Quitte Playprint puis rouvre-le, il finira tout seul.",
   },
+  shareUsual: shareState("habituel", {}),
+  sharePlaying: {
+    ...shareState("en jeu", {}),
+    overview: {
+      ...overviewOf(several, live, STORES),
+      nickname: "Zoé",
+      status: { kind: "inGame", game: B },
+    },
+  },
+  shareMany: { ...library("Partage : beaucoup de jeux", 60), share: {} },
+  shareHidden: shareState("un jeu masqué", { hidden: [A] }),
+  shareAllHidden: shareState("tout masqué", { hidden: [A, B, C, D, E, F] }),
+  shareNoNickname: shareState("sans pseudo", { choice: { withNickname: false } }),
+  shareUnnamed: shareState("pseudo jamais choisi", {}, several, null),
+  shareNoCovers: shareState("sans images", { choice: { covers: false } }),
+  shareCopying: shareState("copie en cours", { press: COPY_IMAGE, copy: "slow" }),
+  shareCopied: shareState("copiée", { press: COPY_IMAGE }),
+  shareCopyRefused: shareState("copie impossible", {
+    press: COPY_IMAGE,
+    copy: "Une autre application utilise le presse-papiers. Réessaie dans un instant, ou enregistre l'image.",
+  }),
+  shareSaved: shareState("enregistrée", { press: SAVE_IMAGE }),
+  shareSaveCancelled: shareState("enregistrement annulé", { press: SAVE_IMAGE, cancelled: true }),
+  shareSaveRefused: shareState("enregistrement impossible", {
+    press: SAVE_IMAGE,
+    save: "Il n'y a plus assez de place sur ce disque.",
+  }),
+  shareUnkept: shareState("choix impossible à garder", {
+    press: ["#with-covers"],
+    keep: "Les données locales ne sont pas accessibles (database is locked).",
+  }),
+  shareDropped: shareState("copie arrêtée par un changement", {
+    press: COPY_IMAGE,
+    meanwhile: HIDE,
+    dropped: true,
+  }),
+  shareLate: shareState("copiée avant le changement", {
+    press: COPY_IMAGE,
+    meanwhile: [...HIDE, "#with-covers"],
+  }),
+  shareSaveLate: shareState("enregistrée avant le changement", {
+    press: SAVE_IMAGE,
+    meanwhile: HIDE,
+  }),
+  sharePartly: shareState("copiée en un seul format", { press: COPY_IMAGE, partly: true }),
+  shareTaken: shareState("un fichier du même nom", {
+    press: SAVE_IMAGE,
+    save: "« Playprint semaine.png » existe déjà dans ce dossier et n'a pas été remplacé. Enregistre l'image sous un autre nom.",
+  }),
+  shareStalled: shareState("jeu masqué, chiffres en attente", { press: HIDE, stalled: true }),
+  shareFull: {
+    ...library("Partage : tous les messages", 60),
+    share: {
+      hidden: [A, B],
+      nickname: "Un pseudo beaucoup trop long pour elle",
+      press: COPY_IMAGE,
+      meanwhile: ["#with-covers"],
+      keep: "Les données locales ne sont pas accessibles (database is locked).",
+    },
+  },
+  shareUpdate: { ...shareState("nouvelle version", {}), update: available },
+  shareUpdateFull: {
+    ...library("Partage : tous les messages, et une image qui retient la mise à jour", 60),
+    share: { hidden: [A, B], press: COPY_IMAGE, copy: "slow" },
+    update: {
+      ...available,
+      phase: { kind: "ready" },
+      failure:
+        "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.",
+    },
+  },
+  shareUnread: shareState("chiffres illisibles", {
+    figures: "Les données locales ne sont pas accessibles (database is locked).",
+  }),
+  shareLoading: shareState("chiffres en attente", { figures: "slow" }),
+  shareNothing: shareState("rien sur la période", {}, older.filter(({ day }) => day < "2026-11-20")),
+  rewindUsual: rewindState("année habituelle, 12 jeux", twelve),
+  rewindPlaying: rewindState("en jeu", twelve, {
+    overview: { ...overviewOf(twelve, live, STORES), status: { kind: "inGame", game: B } },
+  }),
+  rewindForty: rewindState("40 jeux", [
+    ...seasonal(THIS_YEAR, MANY, (rank) => (rank < 3 ? 6 - rank : 0.4), seasons, 170),
+    ...MANY.map((game, index): Played => ({
+      day: `2026-${String(1 + (index % 11)).padStart(2, "0")}-15`,
+      game,
+      minutes: 30,
+    })),
+  ]),
+  rewindOne: rewindState("un seul jeu", nights.map((one) => ({ ...one, game: A }))),
+  rewindTwo: rewindState("deux jeux", nights.map((one) => (one.game === C ? { ...one, game: A } : one))),
+  rewindTwoDays: rewindState("deux jours, sans anecdote", [at(12, A, 134), at(12, B, 52), at(13, A, 167)]),
+  rewindDay: rewindState("un seul jour", [at(13, A, 47)]),
+  rewindPartial: rewindState("année partielle", yearWith(6).filter(({ day }) => day >= "2026-08-21")),
+  rewindThousands: rewindState(
+    "3 000 heures",
+    seasonal(THIS_YEAR, MANY.slice(0, 5), slowly, () => 1, 480),
+  ),
+  rewindTitles: rewindState(
+    "titres très longs",
+    retitled({ [A]: LONG, [B]: "Anticonstitutionnellementissimement", [C]: `${LONG} 2` }),
+  ),
+  rewindScripts: rewindState(
+    "emoji et autres écritures",
+    retitled({ [A]: "🚀 Fusée 🛰️ Party 🎉", [B]: "星の海を渡る長い長い旅の物語", [C]: "مدينة الضباب القديمة" }),
+  ),
+  rewindHidden: rewindState("un jeu masqué au partage", twelve, { share: { hidden: [A] } }),
+  rewindAllHidden: rewindState("tout masqué au partage", twelve, { share: { hidden: MANY.slice(0, 12) } }),
+  rewindStill: rewindState("mouvements réduits", twelve, { rewind: { still: true } }),
+  rewindEmpty: rewindState("jamais joué", []),
+  rewindUpdate: {
+    ...rewindState("nouvelle version prête, à retrouver en partant", twelve),
+    update: { ...available, phase: { kind: "ready" } },
+  },
+  rewindUpdateDone: {
+    ...rewindState("mise à jour faite, à retrouver en partant", twelve),
+    update: { phase: { kind: "idle" }, outcome: { kind: "updated", version: "9.1.0" } },
+  },
+  rewindUpdateEmpty: { ...rewindState("jamais joué, nouvelle version", []), update: available },
+  rewindAhead: rewindState("horloge corrigée, rien à montrer", [{ day: "2027-01-01", game: A, minutes: 90 }]),
+  rewindInactive: newcomer("Rewind : suivi non activé", known, null),
+  rewindRefused: rewindState("illisible, puis réessayé", twelve, {
+    rewind: { answers: ["Les données locales ne sont pas accessibles (database is locked)."] },
+  }),
+  rewindLoading: rewindState("chiffres en attente, puis réessayé", twelve, { rewind: { answers: ["slow"] } }),
 };

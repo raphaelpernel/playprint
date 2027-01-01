@@ -7,6 +7,7 @@ mod covers;
 mod data;
 mod detection;
 mod gate;
+mod share;
 mod snap;
 mod startup;
 mod tracking;
@@ -23,6 +24,7 @@ use playprint_core::vault::Vault;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::data::Data;
+use crate::share::Images;
 use crate::startup::{Registry, Startup};
 use crate::tracking::Tracking;
 
@@ -81,7 +83,14 @@ fn main() {
             commands::install_update,
             commands::postpone_update,
             commands::dismiss_update,
-            commands::copy_test_image
+            share::rewind,
+            share::open_card,
+            share::share_figures,
+            share::set_hidden_games,
+            share::set_card_choice,
+            share::copy_image,
+            share::save_image,
+            share::cancel_image
         ])
         .register_asynchronous_uri_scheme_protocol(covers::SCHEME, covers::answer)
         .on_window_event(|window, event| match event {
@@ -99,6 +108,7 @@ fn main() {
         })
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;
+            app.manage(Arc::new(Images::new(data.clone())));
             let vault = Vault::new(data);
             let tracking = Tracking::open(&vault);
             let covers = tracking.with(|tracker| tracker.covers_folder());
