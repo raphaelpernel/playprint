@@ -79,6 +79,68 @@ Var IsOfOthers
 Var Uninstaller
 !define MUI_CUSTOMFUNCTION_GUIINIT RefuseFolderOfOthers
 
+; How the window looks, once it may stay: nothing below writes outside of the
+; temporary folder of the setup. The words are in French.nsh, the images are drawn by
+; release/images.mjs. Read docs/RELEASING.md before a new version of Tauri.
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.SharperImages
+; Only asked when Windows forgot the language of the installation.
+!define MUI_LANGDLL_WINDOWTITLE "Langue"
+!define MUI_LANGDLL_INFO "Choisis une langue."
+!define IMAGES "${__FILEDIR__}\images"
+!define NEXT_IMAGES_DPI 120
+
+Var Dpi
+; Two sentences for the page "already installed", two for the one that installs.
+Var UninstallFirst
+Var InstallOver
+Var Doing
+Var DoingThen
+Var Installed
+Var IsNewer
+
+; The configuration holds the images of 100 %. Modern UI has just put them in the
+; temporary folder: those of 150 % take their place on a screen that needs them, and
+; Windows stretches them to their box.
+!macro SHARPER_IMAGES
+  System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .s'
+  Pop $Dpi
+  ${If} $Dpi >= ${NEXT_IMAGES_DPI}
+    File "/oname=$PLUGINSDIR\modern-header.bmp" "${IMAGES}\header-150.bmp"
+    SetBrandingImage /IMGID=1046 /RESIZETOFIT "$PLUGINSDIR\modern-header.bmp"
+    !ifndef __UNINSTALL__
+      File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${IMAGES}\side-150.bmp"
+    !endif
+  ${EndIf}
+!macroend
+
+; "Par-dessus" is only checked for a version that is known and older: for the same
+; one, Tauri's second answer is to uninstall, and a newer one should stay.
+!macro CHOOSE_WORDS
+  StrCpy $Doing "$(ownInstalling)"
+  StrCpy $DoingThen "$(ownInstallingThen)"
+  ${If} $UpdateMode = 1
+    StrCpy $Doing "$(ownUpdating)"
+    StrCpy $DoingThen "$(ownUpdatingThen)"
+  ${EndIf}
+  StrCpy $UninstallFirst "$(ownUninstallUnknown)"
+  StrCpy $InstallOver "$(ownOverUnknown)"
+  ReadRegStr $Installed HKCU "${WINDOWSUNINSTKEY}\${PRODUCTNAME}" "DisplayVersion"
+  ${If} $Installed != ""
+    nsis_tauri_utils::SemverCompare "${VERSION}" $Installed
+    Pop $IsNewer
+    ${If} $IsNewer = 1
+      StrCpy $UninstallFirst "$(ownUninstallOlder)"
+      StrCpy $InstallOver "$(ownOverOlder)"
+      StrCpy $ReinstallPageCheck 2
+    ${EndIf}
+    ${If} $IsNewer = -1
+      StrCpy $UninstallFirst "$(ownUninstallNewer)"
+      StrCpy $InstallOver "$(ownOverNewer)"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; What Playprint gave is for this setup alone, not for a program that it starts.
 !macro SEAL HANDLE
   System::Call 'kernel32::SetHandleInformation(p ${HANDLE}, i 1, i 0) i .s'
@@ -123,6 +185,73 @@ Var Uninstaller
   ${EndIf}
 !macroend
 
+; A setup of the tests only writes in the folder of the pass that started it, whatever
+; is typed on the page of the folder: nothing would clean another one. The pass says
+; which (scripts/pass.ps1) and has made it, an ordinary folder inside its own, whose
+; mark names it (`Get-MarkText` in scripts/pass/place.ps1). Anything else is refused:
+; started by hand, it does nothing. This is for mistakes, not for someone who forges a
+; mark. The real setup holds none of this, which release/look.mjs checks.
+!macro REFUSE_OUTSIDE_PASS
+  !if "${PRODUCTNAME}" != "Playprint"
+    StrCpy $IsOfPass 0
+    ReadEnvStr $PassFolder "PLAYPRINT_TEST_FOLDER"
+    ${If} $PassFolder != ""
+    ${AndIf} $PassFolder == $INSTDIR
+      ${GetParent} $INSTDIR $PassFolder
+      StrCpy $IsOfPass 1
+      !insertmacro ORDINARY_FOLDER $INSTDIR
+      !insertmacro ORDINARY_FOLDER $PassFolder
+      ClearErrors
+      FileOpen $PassMark "$PassFolder\passage-de-test.txt" r
+      !insertmacro LINE_OF_MARK "playprint-pass$\r$\n"
+      !insertmacro LINE_OF_MARK "$PassFolder$\r$\n"
+      !insertmacro LINE_OF_MARK "$PassFolder$\r$\n"
+      ${If} ${Errors}
+        StrCpy $IsOfPass 0
+      ${EndIf}
+      !insertmacro LINE_OF_MARK ""
+      FileClose $PassMark
+    ${EndIf}
+    ${If} $IsOfPass = 0
+      ${If} $WaitedBy == ""
+        MessageBox MB_OK|MB_ICONSTOP "Cette version d'essai ne s'installe que dans le dossier de son essai. Rien n'a ${U+00E9}t${U+00E9} ${U+00E9}crit." /SD IDOK
+      ${EndIf}
+      SetErrorLevel ${NOT_OURS}
+      Quit
+    ${EndIf}
+  !endif
+!macroend
+; There, a folder (16), and not a link to another one (1024).
+!macro ORDINARY_FOLDER PATH
+  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .s'
+  Pop $PassLine
+  IntOp $PassLine $PassLine & 1040
+  ${If} $PassLine <> 16
+    StrCpy $IsOfPass 0
+  ${EndIf}
+!macroend
+!macro LINE_OF_MARK EXPECTED
+  FileReadUTF16LE $PassMark $PassLine
+  ${If} $PassLine != "${EXPECTED}"
+    StrCpy $IsOfPass 0
+  ${EndIf}
+!macroend
+
+; "Désinstaller avant" on the page "already installed" starts the uninstaller that is
+; there, from its own folder. It would take the key that holds the mark of the pass, and
+; nothing could clean the next one. During a pass it does nothing: with the code 1, as
+; after "Annuler", Tauri's template goes back to that page. Opened by the player, an
+; uninstaller works from a copy, and goes on. The real one holds none of this.
+!macro REFUSE_INSIDE_SETUP
+  !if "${PRODUCTNAME}" != "Playprint"
+    ${If} $EXEDIR == $INSTDIR
+      MessageBox MB_OK|MB_ICONINFORMATION "Pas pendant cet essai : choisis ${U+00AB} Installer par-dessus ${U+00BB}." /SD IDOK
+      SetErrorLevel 1
+      Quit
+    ${EndIf}
+  !endif
+!macroend
+
 ; Inserted once the names are known, and before every section of Tauri's template.
 !macro NSIS_HOOK_PREFINISHPAGE
   !if "${PRODUCTNAME}" == "Playprint"
@@ -131,16 +260,33 @@ Var Uninstaller
   !else
     !define OTHER_PRODUCT "Playprint"
     !define OTHER_PROGRAM "playprint.exe"
+    Var PassFolder
+    Var PassMark
+    Var PassLine
+    Var IsOfPass
   !endif
 
+  ; Before the first page. The refusals first, always.
   Function RefuseFolderOfOthers
     !insertmacro REFUSE_FOLDER_OF_OTHERS
+    !insertmacro REFUSE_OUTSIDE_PASS
+    !insertmacro CHOOSE_WORDS
+    !insertmacro SHARPER_IMAGES
   FunctionEnd
+  ; Before the first page of the uninstaller.
+  Function un.SharperImages
+    !insertmacro REFUSE_INSIDE_SETUP
+    !insertmacro SHARPER_IMAGES
+  FunctionEnd
+
+  ; Tauri keeps the page of the progress open: here it goes on to the last one.
+  !undef MUI_FINISHPAGE_NOAUTOCLOSE
 
   ; Tauri's own sections come after: the first one that writes is not reached before
   ; Playprint authorized this setup and ended.
   Section "-OwnFolder"
     !insertmacro REFUSE_FOLDER_OF_OTHERS
+    !insertmacro REFUSE_OUTSIDE_PASS
     ${If} $WaitedBy != ""
       !insertmacro ASK_PLAYPRINT
     ${EndIf}
@@ -275,4 +421,6 @@ Var Uninstaller
   ${ElseIf} $UpdateMode <> 1
     DeleteRegValue HKCU "${STARTUP_APPROVED}" "${PRODUCTNAME}"
   ${EndIf}
+  ; Nothing is left to read: the window closes by itself.
+  SetAutoClose true
 !macroend

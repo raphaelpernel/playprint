@@ -45,23 +45,22 @@ function Install-WithPages([string]$setup) {
   $run = Start-Own $setup '/NS'
   $dialog = Wait-For { [Win]::Find($run.Id, '#32770', $true) } 15
   Push-Control $dialog 'Suivant*'
-  $default = Wait-For { Find-Control $dialog 'Désinstaller avant*' }
-  Check 'The assistant sees the older version' ([bool]$default)
-  Push-Control $dialog 'Ne pas désinstaller*'
+  $default = Wait-For { Find-Control $dialog 'Installer par-dessus*' }
+  Check 'The assistant sees the older version, and installs over it' ($default -and [Win]::SendMessage([IntPtr]$default.Current.NativeWindowHandle, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) -eq [IntPtr]1)
   [Win]::Shot($dialog, "$Out\assistant-mise-a-jour.png")
-  # Folder, installation: each page has one button to go on, once it is ready.
+  # Each page has one button to go on, and the installation goes on by itself.
   $limit = (Get-Date).AddSeconds(30)
-  while (-not (Find-Control $dialog 'Lancer*') -and (Get-Date) -lt $limit) {
+  while (-not (Find-Control $dialog 'Ouvrir*') -and (Get-Date) -lt $limit) {
     $next = Find-Control $dialog 'Installer'
     if (-not $next) { $next = Find-Control $dialog 'Suivant*' }
     if ($next -and $next.Current.IsEnabled) { [void][Win]::PostMessage([IntPtr]$next.Current.NativeWindowHandle, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) }
     [Guard]::Rest(700)
   }
   # The last page offers to start the app: not here, it would lose its test stores.
-  Push-Control $dialog 'Lancer*'
+  Push-Control $dialog 'Ouvrir*'
   # A click message is ignored while the assistant is not the active window: this
   # is the command its main button (1) sends.
-  if (-not (Find-Control $dialog 'Fermer')) { throw "Assistant: no 'Fermer'" }
+  if (-not (Find-Control $dialog 'Terminer')) { throw "Assistant: no 'Terminer'" }
   [void][Win]::PostMessage($dialog, 0x111, [IntPtr]1, [IntPtr]::Zero)
   if (-not $run.WaitForExit(10000)) {
     [Win]::Shot($dialog, "$Out\assistant-bloque.png")

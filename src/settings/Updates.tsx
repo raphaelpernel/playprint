@@ -1,15 +1,11 @@
-import {
-  cancelUpdate,
-  checkUpdate,
-  downloadUpdate,
-  installUpdate,
-  setUpdateCheck,
-} from "../api";
+import { cancelUpdate, checkUpdate, setUpdateCheck } from "../api";
 import { Setting, SwitchSetting } from "../ui/Setting";
 import { useChoice } from "../ui/useChoice";
+import { useHeldAfter } from "../ui/useHeldAfter";
 import { useKeptFocus } from "../ui/useKeptFocus";
 import { CancelUpdate } from "../update/CancelUpdate";
 import { Notes, Progress } from "../update/Progress";
+import { UpdateNow } from "../update/UpdateNow";
 import { rereadUpdate, useUpdate } from "../update/updates";
 import { checkedText, phaseText } from "../update/updateText";
 import { Part } from "./Part";
@@ -18,6 +14,7 @@ import { Part } from "./Part";
 export function Updates({ version }: { version: string }) {
   const update = useUpdate();
   const automatic = useChoice(update?.automatic ?? false, setUpdateCheck, rereadUpdate);
+  const cancelGone = useHeldAfter(update?.phase.kind === "downloading");
   // "Mettre à jour" becomes "Annuler", which goes in its turn.
   useKeptFocus("[aria-labelledby=part-updates]", "#part-updates");
 
@@ -78,16 +75,7 @@ export function Updates({ version }: { version: string }) {
               <CancelUpdate onCancel={() => void cancelUpdate()} />
             ) : (
               phase.kind !== "installing" && (
-                <button
-                  type="button"
-                  id="update-now"
-                  className="button primary"
-                  onClick={() =>
-                    void (phase.kind === "ready" ? installUpdate() : downloadUpdate())
-                  }
-                >
-                  {phase.kind === "ready" ? "Installer" : "Mettre à jour"}
-                </button>
+                <UpdateNow phase={phase} held={cancelGone} act={(action) => void action()} />
               )
             )
           }

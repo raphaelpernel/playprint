@@ -13,7 +13,7 @@ param([string]$Out = "$PSScriptRoot\..\.validation", [int]$Port = 9333)
 . "$PSScriptRoot\harness.ps1"
 . "$PSScriptRoot\tray.ps1"
 
-Initialize-Test
+Initialize-Test 'other', 'Jeu de test.lnk'
 New-Item -ItemType Directory -Force "$Out\other" | Out-Null
 Copy-Item $game "$Out\other\playprint-test-window.exe" -Force
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$Out\Jeu de test.lnk")

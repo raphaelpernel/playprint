@@ -32,6 +32,7 @@
       "nsis"
     ],
     "publisher": "Playprint",
+    "copyright": "Playprint",
     "shortDescription": "Tes jeux, tes heures, sur ce PC.",
     "icon": [
       "icons/32x32.png",
@@ -47,10 +48,16 @@
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/images/side-100.bmp",
+        "headerImage": "installer/images/header-100.bmp",
+        "uninstallerHeaderImage": "installer/images/header-100.bmp",
         "installerHooks": "installer/hooks.nsh",
         "languages": [
           "French"
-        ]
+        ],
+        "customLanguageFiles": {
+          "French": "installer/French.nsh"
+        }
       }
     }
   },

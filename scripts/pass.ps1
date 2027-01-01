@@ -12,6 +12,8 @@
 #                                         uses the Internet, never by default
 #   npm run update:try                    an update from the app itself, with the
 #                                         player who clicks: see pass/try.ps1
+#   npm run setup:pages                   the pages of the installer, shown to the
+#                                         player who clicks: see pass/pages.ps1
 #   npm run pass -- -Check                only says whether it could start, and
 #                                         everything that is against it: it
 #                                         writes nothing
@@ -23,7 +25,8 @@
 # makes stays, except three places: see pass/place.ps1.
 #
 # The setups of 0.1.0 and 0.2.0 are made from commits 088b122 and c1503af with
-# their test configuration, see validate-update.ps1, and put in .validation/setups.
+# their test configuration, and put in .validation/setups. For 088b122, add
+# "bundle": { "publisher": "Playprint Test" } to its tauri.test.conf.json first.
 # The player's own Playprint must be closed: the pass refuses to start otherwise,
 # and never closes it. It is only looked at from outside, before and after.
 param(
@@ -33,6 +36,7 @@ param(
   [string]$New,
   [int]$Port = 9333,
   [switch]$Try,
+  [switch]$Pages,
   [switch]$Check,
   [switch]$Clean
 )
@@ -43,7 +47,11 @@ $blocks = @($known.Keys | Where-Object { $_ -in $Block.Split(',').Trim() })
 $strange = $Block.Split(',').Trim() | Where-Object { $_ -notin $known.Keys }
 if ($strange -or -not $blocks) { throw "Unknown block: $strange. Known: $($known.Keys -join ', ')" }
 
+if ($Try -and $Pages) { throw '-Try and -Pages: one of them.' }
 if ($Try) { $blocks = 'try' }
+if ($Pages) { $blocks = 'pages' }
+# The player is there, and uses the mouse.
+$guided = $Try -or $Pages
 if ($Check -and $Clean) { throw '-Check writes nothing and -Clean deletes: ask for one of them.' }
 if (-not $Old) { $Old = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.2.0_x64-setup.exe" }
 if (-not $Older) { $Older = "$PSScriptRoot\..\.validation\setups\Playprint Test_0.1.0_x64-setup.exe" }
@@ -68,15 +76,15 @@ if ($Clean) {
 $seconds = ($blocks | ForEach-Object { $known[$_] } | Measure-Object -Sum).Sum
 # Watched before the first look at the PC, until our windows are closed. A minute to
 # look, then twice what is announced: more is not a slow PC any more. The player uses
-# the mouse during the try: another desk watches it, from its first line.
-if ($Try) { $desk = New-Object TryDesk "$release\examples\playing.exe" }
+# the mouse when they are guided: another desk watches it, from its first line.
+if ($guided) { $desk = New-Object TryDesk "$release\examples\playing.exe" }
 else { $desk = New-Object RealDesk; [Guard]::Start($desk, 60 + [Math]::Min(2 * $seconds, 720)) }
 . "$PSScriptRoot\setup.ps1"
 . "$PSScriptRoot\pass\page.ps1"
-foreach ($one in @($known.Keys) + 'try') { . "$PSScriptRoot\pass\$one.ps1" }
+foreach ($one in @($known.Keys) + 'try' + 'pages') { . "$PSScriptRoot\pass\$one.ps1" }
 $tools = "$release\examples"
 $testPlaces = Get-TestPlaces
-$folders = @{ 'try' = 'essai'; covers = 'images-steam'; update = 'mise-a-jour'; screens = 'ecrans'; counting = 'comptage'; idle = 'repos' }
+$folders = @{ 'try' = 'essai'; pages = 'pages'; covers = 'images-steam'; update = 'mise-a-jour'; screens = 'ecrans'; counting = 'comptage'; idle = 'repos' }
 
 function Write-Line([string]$text) {
   Write-Host $text
@@ -91,6 +99,7 @@ function Save-Window([string]$called) { [Win]::Shot($window, "$Out\$($folders[$c
 function New-Own([string]$name) {
   $folder = "$Out\$name-$((++$script:made))"
   New-Item -ItemType Directory $folder | Out-Null
+  $script:owned += $folder
   $folder
 }
 function Use-EmptyStores { $env:PLAYPRINT_TEST_STORES = $script:stores = New-Own 'sans-boutique' }
@@ -135,6 +144,9 @@ function Reset-Test {
   [Guard]::Check()
   $script:install = New-Own 'programme'
   $script:installed = "$install\playprint-test.exe"
+  # The test setups refuse any other folder by themselves, whatever is typed in their
+  # window: `REFUSE_OUTSIDE_PASS` in installer/hooks.nsh. The app hands it on.
+  $env:PLAYPRINT_TEST_FOLDER = $install
   $env:WEBVIEW2_USER_DATA_FOLDER = New-Own 'webview'
   Use-EmptyStores
   foreach ($one in $testPlaces.Made) { Add-Place $Out $one }
@@ -143,26 +155,28 @@ function Get-Playing { if (Test-Path -LiteralPath "$tools\playing.exe") { "$(& "
 # Everything that is against a start. It only looks: `-Check` stops right after.
 function Get-Obstacles {
   $setups = @()
-  if ($Try) { $setups += $tryOld, $tryNew }
+  if ($guided) { $setups += $tryOld, $tryNew }
   if ('update' -in $blocks) { $setups += $Older, $Old, $New }
-  $files = $setups + $game + "$tools\invented.exe" + "$tools\playing.exe"
-  if ($blocks | Where-Object { $_ -notin 'try', 'update' }) { $files += $app }
+  $files = $setups + "$tools\playing.exe"
+  if (-not $Pages) { $files += $game, "$tools\invented.exe" }
+  if ($blocks | Where-Object { $_ -notin 'try', 'pages', 'update' }) { $files += $app }
   foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file)) { "Il manque un fichier : $file" } }
   foreach ($setup in $setups) { if (Test-Path -LiteralPath $setup) { try { Assert-TestSetup $setup } catch { "Ce n'est pas une installation de test : $setup" } } }
-  if ($Try) { Get-TryObstacles }
+  if ($guided) { Get-TryObstacles -Alone:$Pages }
   Get-WebviewRefusal (Get-WebviewPlaces)
   if (Get-Process playprint-test, playprint-test-window -ErrorAction SilentlyContinue) { 'La version de test est déjà ouverte.' }
-  if (Test-Port) { "Le port $Port est déjà pris." }
+  if (-not $Pages -and (Test-Port)) { "Le port $Port est déjà pris." }
   Get-Damaged $base | ForEach-Object { "Le journal de ce passage est abîmé ou illisible : $_" }
   $taken = @(Get-Taken $testPlaces)
   $taken | ForEach-Object { "Cette place est déjà prise, et reste telle quelle : $_" }
   if ($taken) { "Si un passage l'a faite, son fichier $markName dit lequel : lance npm run pass -- -Clean dans son dossier." }
-  $idle = if ($Try) { $quietSeconds } else { ($desk.Now() - [Guard]::Since) / 1000 }
+  $idle = if ($guided) { $quietSeconds } else { ($desk.Now() - [Guard]::Since) / 1000 }
   Get-Refusals (Get-Playing) ([Win]::FullScreen()) $idle (Get-PlayerProcesses)
   if ([Guard]::Reason) { "Arrêté pendant ces vérifications : $([Guard]::Reason)" }
 }
 
 if ($Try) { 'Essai de la mise à jour, avec toi : trois choses, environ trois minutes. Ctrl+C arrête et range tout.' }
+elseif ($Pages) { Get-PagesPlan }
 else { "Passage : $($blocks -join ', '). Durée prévue : environ $([Math]::Ceiling($seconds / 60)) minutes." }
 $obstacles = @(Get-Obstacles)
 if ($obstacles) { 'Ne démarre pas.'; $obstacles | ForEach-Object { "- $_" }; Exit-Pass 2 }
@@ -172,16 +186,17 @@ if ($onlyCheck) { "Rien ne s'y oppose. Rien n'a été ouvert ni écrit."; Exit-P
 $total = [Diagnostics.Stopwatch]::StartNew()
 $stopped = $player = $null
 $made = 0
+$owned = @()
 $tryFailed = ''
 $tryDone = $false
-$console = if ($Try) { [Console]::TreatControlCAsInput }
+$console = if ($guided) { [Console]::TreatControlCAsInput }
 try {
   try {
     # Ctrl+C is a key from here on: a stop tidies up like the end.
-    if ($Try) { [Console]::TreatControlCAsInput = $true; $desk.Open(); [Guard]::Start($desk, 1200) }
+    if ($guided) { [Console]::TreatControlCAsInput = $true; $desk.Open(); [Guard]::Start($desk, 1200) }
     $Out = New-Pass $base
     $report = "$Out\rapport.txt"
-    [Own]::Places = @("$Out\") + @($app, $game, $Older, $Old, $New, $tryOld | ForEach-Object { [IO.Path]::GetFullPath($_) })
+    [Own]::Places = @("$Out\") + @($app, $game, $Older, $Old, $New, $tryOld, $tryNew | ForEach-Object { [IO.Path]::GetFullPath($_) })
     $player = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
     Write-Line "Le Playprint installé, avant : $(Write-PlayerState $player)"
     Clear-TestEnvironment
@@ -193,7 +208,7 @@ try {
       New-Item -ItemType Directory "$Out\$($folders[$current])" | Out-Null
       try { Reset-Test; & "Test-$current" }
       catch {
-        if ($Try -or [Guard]::Reason) { throw }
+        if ($guided -or [Guard]::Reason) { throw }
         Check "La partie « $($folders[$current]) » va à son terme" $false "$_"
         # Another program came in front: the next blocks would fight with it.
         if ("$_" -match '^INCONCLUSIVE') { throw }
@@ -208,13 +223,15 @@ try {
     Close-Own
     if ([Guard]::Reason) { $stopped = [Guard]::Reason }
     [Guard]::Stop()
-    if ($Try) { $desk.Close() }
+    if ($guided) { $desk.Close() }
     if ($Out) {
       $settled = Clear-Made $testPlaces $Out
+      $extra = if ($Pages) { @(Clear-Pages) }
       $left = @(Get-Taken $testPlaces)
       Write-Line "`r`n--- fin"
       if ($settled) { Write-Line 'Enlevé : les données inventées de Playprint Test, et ses deux traces dans Windows.' }
       Check 'Rien ne reste hors du dossier de ce passage' (-not $left) ($left -join ', ')
+      if ($Pages) { Check 'De ces pages, il ne reste que les images et ce rapport' (-not $extra) ($extra -join ', ') }
       if ($player) {
         $after = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
         Write-Line "      Le Playprint installé, après : $(Write-PlayerState $after)"
@@ -229,9 +246,10 @@ try {
   if (-not $Out) { "Rien n'a été ouvert : $stopped" }
   else {
     if ($Try) { Write-Line "`r`nMISE À JOUR : $(Get-Verdict $tryFailed $tryDone $stopped)" }
+    elseif ($Pages) { Write-Line "`r`nPAGES : $(Get-Verdict $tryFailed $tryDone $stopped 'des pages')" }
     elseif ($stopped) { Write-Line "ARRÊTÉ avant la fin, le passage ne dit rien du reste : $stopped" }
-    Write-Line ("{0} échec(s){1}, {2:n0} s. Rapport : $report" -f $failures, $(if ($Try) { ' dans le rangement' } elseif ($stopped) { " avant l'arrêt" }), $total.Elapsed.TotalSeconds)
+    Write-Line ("{0} échec(s){1}, {2:n0} s. Rapport : $report" -f $failures, $(if ($guided) { ' dans le rangement' } elseif ($stopped) { " avant l'arrêt" }), $total.Elapsed.TotalSeconds)
     Write-Line 'Tout le reste est dans ce dossier. Une fois regardé, npm run pass -- -Clean l''enlève.'
   }
-} finally { if ($Try) { [Console]::TreatControlCAsInput = $console } }
+} finally { if ($guided) { [Console]::TreatControlCAsInput = $console } }
 Exit-Pass $(if ($tryFailed) { 1 } elseif ($stopped -and -not $tryDone) { 3 } elseif ($failures) { 1 } else { 0 })

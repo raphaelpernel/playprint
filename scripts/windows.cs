@@ -11,6 +11,8 @@ using System.Text;
 public static class Win {
   public struct Rect { public int L, T, R, B; }
   [StructLayout(LayoutKind.Sequential)] struct Monitor { public int Size; public Rect All, Work; public uint Flags; }
+  struct Spot { public int X, Y; }
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, ref Spot corner);
   delegate bool Each(IntPtr window, IntPtr state);
   [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
@@ -31,6 +33,39 @@ public static class Win {
   [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr monitor, ref Monitor info);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr w, int kind, out int value, int size);
   [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+
+  // One part of a window of ours: a button, a field, a sentence.
+  public sealed class Control {
+    public IntPtr Window; public int Id; public string Class, Text, Kind; public bool Shown, Checked; public Rect Place;
+  }
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, Each each, IntPtr state);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr w);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr a, StringBuilder text, uint how, uint ms, out IntPtr answer);
+  // It only reads. A window that is busy or gone gives empty answers.
+  static int Ask(IntPtr w, uint message, int size, StringBuilder text) {
+    IntPtr answer;
+    return SendMessageTimeout(w, message, (IntPtr)size, text, 2, 300, out answer) == IntPtr.Zero ? 0 : (int)answer;
+  }
+  public static Control[] Controls(IntPtr window) {
+    var found = new List<Control>();
+    if (!Own.Holds(window)) return found.ToArray();
+    EnumChildWindows(window, (w, _) => {
+      var one = new Control { Window = w, Id = GetDlgCtrlID(w), Class = ClassOf(w), Kind = "", Shown = IsWindowVisible(w) };
+      var text = new StringBuilder(2048); Ask(w, 0x000D, text.Capacity, text); one.Text = text.ToString();
+      if (one.Class == "Button") {
+        int kind = GetWindowLong(w, -16) & 15;
+        one.Kind = kind == 2 || kind == 3 ? "box" : kind == 4 || kind == 9 ? "choice" : kind == 7 ? "frame" : "button";
+        one.Checked = (one.Kind == "box" || one.Kind == "choice") && Ask(w, 0x00F0, 0, null) == 1;
+      }
+      GetWindowRect(w, out one.Place);
+      found.Add(one); return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
+  // Takes the tick of a box away, without a click: only on a window of ours.
+  public static void Untick(IntPtr window, IntPtr box) {
+    if (Own.Holds(window)) { IntPtr answer; SendMessageTimeout(box, 0x00F1, IntPtr.Zero, null, 2, 300, out answer); }
+  }
 
   static string ClassOf(IntPtr w) {
     var s = new StringBuilder(128); GetClassName(w, s, 128); return s.ToString();
@@ -78,6 +113,32 @@ public static class Win {
   }
   public static void Shot(IntPtr w, string file) {
     using (var image = Picture(w)) image.Save(file, ImageFormat.Png);
+  }
+  // Its title and its page. The edge on the three other sides is never painted by the
+  // window itself: it would be black in a picture.
+  static Rectangle Seen(IntPtr w, Rect all) {
+    var whole = new Rectangle(0, 0, all.R - all.L, all.B - all.T);
+    Rect page; var corner = new Spot();
+    if (!GetClientRect(w, out page) || !ClientToScreen(w, ref corner)) return whole;
+    var seen = Rectangle.Intersect(whole, new Rectangle(corner.X - all.L, 0, page.R, corner.Y - all.T + page.B));
+    return seen.Width < 2 || seen.Height < 2 ? whole : seen;
+  }
+  // The same, when a window may go at any moment: false, and no file, without a picture.
+  public static bool TryShot(IntPtr w, string file) {
+    if (!Own.Holds(w)) return false;
+    Rect r;
+    if (!GetWindowRect(w, out r) || r.R - r.L < 2 || r.B - r.T < 2) return false;
+    using (var image = new Bitmap(r.R - r.L, r.B - r.T)) {
+      bool drawn;
+      using (var g = Graphics.FromImage(image)) {
+        IntPtr dc = g.GetHdc(); drawn = PrintWindow(w, dc, 2); g.ReleaseHdc(dc);
+      }
+      // Gone while it was drawn: what is there may be half of it.
+      Rect after;
+      if (!drawn || !GetWindowRect(w, out after)) return false;
+      using (var part = image.Clone(Seen(w, r), image.PixelFormat)) part.Save(file, ImageFormat.Png);
+    }
+    return true;
   }
   // From 0, black, to 1, white: the middle of the picture, without its borders.
   public static double Brightness(Bitmap image) {

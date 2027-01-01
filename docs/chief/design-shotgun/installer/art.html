@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Playprint · installer images (draft)</title>
+<style>
+  @font-face { font-family: "Space Grotesk"; font-weight: 700; src: url("../../../../src/fonts/SpaceGrotesk-Bold.woff2"); }
+  @font-face { font-family: "Inter"; font-weight: 400; src: url("../../../../src/fonts/Inter-Regular.woff2"); }
+  html, body { margin: 0; overflow: hidden; }
+  svg { display: block; }
+</style>
+</head>
+<body>
+<script>
+// ?img=side|header&w=<px>&h=<px>. Colours are the roles of src/styles/tokens.css.
+const q = new URLSearchParams(location.search);
+const W = +q.get("w"), H = +q.get("h");
+// src/shell/symbol.ts
+const SYMBOL = "M8 53V17C8 8.1 15.3 4.9 23 9L51 24.4C58.1 28.3 58.1 35.8 51 39.7L27 53C21.8 56 18 53.3 18 47.3V22.3C18 18.5 20.7 18 24.1 19.8L42.6 30C44.5 31.1 44.4 33 42.6 34L31.4 40.2C28.7 41.7 27.6 40.3 27.6 37.8V31.5";
+const gradient = (id, [a, b, c]) =>
+  `<linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${a}"/><stop offset=".55" stop-color="${b}"/><stop offset="1" stop-color="${c}"/></linearGradient>`;
+const symbol = (x, y, size, stroke, extra = "") =>
+  `<g transform="translate(${x} ${y}) scale(${size / 64})"><path d="${SYMBOL}" fill="none" stroke="${stroke}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" ${extra}/></g>`;
+
+let body;
+if (q.get("img") === "side") {
+  const u = W / 191;                       // design unit: the 100 % width
+  // The empreinte: the symbol again, larger and thinner each time, cut by the edges.
+  let lines = "";
+  for (let i = 0; i < 9; i++) {
+    const size = (170 + i * 34) * u;
+    lines += symbol(W * 0.56 - size * 0.45, H * 0.80 - size * 0.48, size, "#639dff",
+      `opacity="${(0.34 - i * 0.033).toFixed(3)}" vector-effect="non-scaling-stroke" style="stroke-width:${1.1 * u}px"`);
+  }
+  body = `<rect width="${W}" height="${H}" fill="#090b11"/>${lines}
+    ${symbol(22 * u, 30 * u, 62 * u, "url(#g)")}
+    <text x="${22 * u}" y="${128 * u}" font-family="Space Grotesk" font-weight="700" font-size="${28 * u}" fill="#f6f8ff">Playprint</text>
+    <text font-family="Inter" font-size="${12.5 * u}" fill="#a6b0c3">
+      <tspan x="${22 * u}" y="${150 * u}">Tes jeux, tes heures,</tspan>
+      <tspan x="${22 * u}" y="${167 * u}">sur ce PC.</tspan>
+    </text>`;
+  body = `<defs>${gradient("g", ["#aeedff", "#639dff", "#7974ff"])}</defs>${body}`;
+} else {
+  const s = H * 0.72;
+  body = `<defs>${gradient("g", ["#00a5ff", "#1259fa", "#3433ee"])}</defs>
+    <rect width="${W}" height="${H}" fill="#ffffff"/>${symbol(W - s - H * 0.22, (H - s) / 2, s, "url(#g)")}`;
+}
+document.body.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${body}</svg>`;
+</script>
+</body>
+</html>

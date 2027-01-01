@@ -224,7 +224,7 @@ function Test-Games {
 
 $gameWindows = @()
 $failures = 0
-Initialize-Test
+Initialize-Test 'deplace', 'second', 'protege'
 try {
   switch ($Scenario) { 'pause' { Test-Pause } 'system' { Test-System } 'crash' { Test-Crash } 'games' { Test-Games } }
 } finally {

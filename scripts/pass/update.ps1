@@ -1,5 +1,5 @@
 ﻿# From 0.1.0 then 0.2.0 to 0.3.0 with their hours, the hidden start, the uninstallation, then
-# a new installation. All with the test identity and invented data.
+# a new installation, over an open Playprint, and the uninstallation that erases. All with the test identity and invented data.
 
 function Copy-Fixture([string]$file) {
   Copy-Item "$PSScriptRoot\..\..\crates\playprint-core\tests\data\$file" "$data\playprint.db"
@@ -10,7 +10,7 @@ function Read-Settled {
 }
 function Get-Ignored($overview) { ($overview.games | Where-Object ignored | ForEach-Object name) -join ', ' }
 
-# As the player does: "Ne pas désinstaller", then the next pages. Leaves the new
+# As the player does: "Installer par-dessus", already checked, then the next pages. Leaves the new
 # version open and returns it.
 function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$schema, [int]$games, [long]$ms) {
   Install-Setup $setup
@@ -79,5 +79,19 @@ function Test-Update {
   $counted = Get-Overview
   Check 'Après « Activer le suivi », le jeu compte' ($counted.active -and $counted.recent.Count -eq 1 -and $counted.recent[0].open)
   Close-Game
+
+  # A setup started by hand while Playprint is open.
+  # Its session ends first: what is compared below would change by itself.
+  $before = Wait-For { $now = Get-Overview; if ($now.status.kind -eq 'waiting' -and -not ($now.recent | Where-Object open)) { $now } } 60
+  if (-not $before) { throw 'La session du jeu de test ne s''est pas terminée.' }
+  Install-Setup $New
+  Check 'L''installateur ferme le Playprint qui est ouvert' $process.WaitForExit(5000)
   Close-App $process
+  $process = Open-App $installed
+  $after = Get-Overview
+  Check 'Mêmes heures, sessions et noms' ((Get-Kept $after) -ceq (Get-Kept $before)) "$($after.totalMs) ms"
+  Close-App $process
+
+  Uninstall-App '/S', '/DELETEAPPDATA'
+  Check 'Désinstallée en effaçant : les données sont parties' ([bool](Wait-For { -not (Test-Path $data) } 15))
 }

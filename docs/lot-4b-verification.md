@@ -6,7 +6,7 @@ L'essai se fait avec « Playprint Test » : un autre programme, avec ses propres
 
 ## L'essai guidé (environ 3 min)
 
-**Commence par là : il suffit pour savoir si une mise à jour marche en vrai.** Le reste de cette page est pour aller plus loin, environ 20 minutes.
+**Il suffit pour savoir si une mise à jour marche en vrai.**
 
 1. Une seule fois, dans le dossier du projet : `npm run update:build`, puis `npm run pass:tools`. Environ 10 minutes d'attente.
 2. Quitte ton Playprint : clic droit sur son icône près de l'horloge, puis « Quitter ». Ferme tes jeux.
@@ -32,64 +32,18 @@ Avec ton Playprint, quand tu veux. Aucun programme ne bouge plus ta souris pour 
 - Clique sur la croix, puis relance Playprint par le menu Démarrer. **Attendu :** la même fenêtre revient, avec une seule icône près de l'horloge.
 - Clic droit sur cette icône, puis « Quitter ». **Attendu :** l'icône disparaît.
 
-# Pour aller plus loin
+## Ce qui ne se fait plus à la main
 
-Environ 20 minutes, plus la préparation, sans jeu ouvert.
+Les installateurs d'essai ne s'installent plus que dans le dossier d'un essai en cours. **Lancés à la main, ils refusent et n'écrivent rien** : aucun programme d'essai ne peut plus rester quelque part sur ton PC. L'essai à la main de cette page, qui commençait par là, est donc retiré.
 
-## Préparer (une fois, environ 10 minutes d'attente)
+L'essai guidé montre le principal : la mise à jour proposée, refusée pendant un jeu, puis la vraie. Le reste est vérifié par des tests, **pas vu en vrai** :
 
-Dans le dossier du projet :
+- annuler pendant le téléchargement, et un deuxième clic juste après ;
+- un jeu ouvert pendant le téléchargement, ou pendant une pause du suivi ;
+- GitHub qui ne répond pas, qui n'a pas la nouvelle version ou qui répond n'importe quoi, et un téléchargement coupé ;
+- un fichier falsifié, et une installation qui meurt tout de suite.
 
-1. `npm run update:build`
-   **Attendu :** deux installateurs de « Playprint Test », 9.0.0 et 9.1.0, dans `.validation/update-try`. Les numéros sont inventés, et la clé est faite pour cet essai.
-2. Lance l'installateur 9.0.0, puis ouvre Playprint Test. Termine le premier lancement avec « Activer le suivi ». À la dernière étape, « Vérifier les mises à jour » est allumé : laisse-le.
-3. Ajoute un petit programme comme s'il était un jeu, par exemple le Bloc-notes, garde-le une minute au premier plan, puis ferme-le. Note le temps total. Donne-toi un pseudo et choisis un thème.
-4. Dans le terminal : `npm run update:serve -- slow`. Laisse-le ouvert.
-
-## Une mise à jour normale (5 min)
-
-5. Dans Réglages, « Mises à jour », clique sur « Vérifier maintenant ».
-   **Attendu :** « Playprint 9.1.0 est disponible », avec deux nouveautés. Aucune notification de Windows, aucun son.
-6. Reviens dans l'Aperçu.
-   **Attendu :** une bande en bas de la fenêtre dit la même chose, sans rien cacher.
-7. Clique sur « Mettre à jour », puis sur « Annuler » pendant que la barre avance.
-   **Attendu :** le téléchargement s'arrête tout de suite. « Rien n'a changé. »
-8. Clique encore sur « Mettre à jour » et laisse faire, environ 30 secondes.
-   **Attendu :** Playprint Test se ferme, une petite fenêtre d'installation avance toute seule, sans question, puis Playprint Test se rouvre, visible. La bande dit « Playprint est à jour : version 9.1.0 ».
-9. Regarde le temps total, le pseudo, le thème et le suivi. L'ouverture avec Windows ne se vérifie pas ici : dans Playprint Test, ce réglage n'écrit rien dans Windows et s'oublie à la fermeture.
-   **Attendu :** tout est comme avant. Il n'y a qu'une icône près de l'horloge.
-
-## Quand il ne faut pas (5 min)
-
-Pour revenir en arrière : désinstalle Playprint Test sans cocher la suppression des données, puis réinstalle la 9.0.0.
-
-10. Ouvre ton « jeu » de l'étape 3, reviens dans Playprint Test et clique sur « Mettre à jour » depuis Réglages.
-    **Attendu :** c'est refusé, et le message dit quel jeu fermer. Le jeu reste ouvert, le suivi continue.
-11. Ferme le jeu, lance la mise à jour, et rouvre le jeu pendant que la barre avance.
-    **Attendu :** le téléchargement finit, mais rien ne s'installe. Le bouton « Installer » attend que tu fermes le jeu.
-12. Mets le suivi en pause, ouvre ton « jeu », puis clique sur « Installer ».
-    **Attendu :** c'est refusé aussi, avec le nom du jeu, même en pause.
-13. Ferme le jeu, laisse le suivi en pause, ferme la fenêtre avec la croix, rouvre-la depuis l'icône, puis installe.
-    **Attendu :** après la mise à jour, le suivi est toujours en pause et la fenêtre est visible.
-
-## Quand ça se passe mal (5 min)
-
-Reviens à la 9.0.0. Pour chaque ligne, arrête le serveur avec Ctrl+C, relance-le avec le mot indiqué, puis essaie de mettre à jour.
-
-| Commande | Attendu |
-| --- | --- |
-| serveur arrêté | « GitHub ne répond pas. » |
-| `npm run update:serve -- none` | « GitHub ne donne pas la nouvelle version pour l'instant. » |
-| `npm run update:serve -- broken` | « La réponse de GitHub n'est pas lisible. » |
-| `npm run update:serve -- cut` | « Le téléchargement s'est interrompu. » |
-
-À chaque fois, Playprint Test continue de fonctionner et de compter. Un fichier falsifié et une installation qui meurt tout de suite sont vérifiés par les tests, sans rien installer.
-
-## Ranger
-
-14. Arrête le serveur, désinstalle Playprint Test en cochant la suppression des données, et supprime le dossier `.validation/update-try`.
-
-**Si Playprint Test ne se rouvre pas ou si un total change, arrête-toi là et dis-le-moi.** Ne publie rien avant.
+**Si l'essai guidé dit « Raté », arrête-toi là et dis-le-moi.** Ne publie rien avant.
 
 ## Bon à savoir
 
@@ -98,7 +52,7 @@ Reviens à la 9.0.0. Pour chaque ligne, arrête le serveur avec Ctrl+C, relance-
 - Si quelque chose tue l'installateur juste après cet accord, rien ne rouvre Playprint tout seul : ouvre-le toi-même. Il est resté dans son ancienne version, et te proposera à nouveau la mise à jour.
 - « Tout effacer » ou restaurer une sauvegarde oublie la mise à jour proposée et le fichier déjà téléchargé.
 - Si l'installateur s'arrête au milieu, il doit remettre l'ancien programme et rouvrir Playprint, qui dit alors que rien n'a été installé. S'il n'y arrive pas, il n'ouvre rien et te demande d'installer Playprint à nouveau. Ces cas ont été simulés, pas vus en vrai.
-- **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le, en choisissant « Ne pas désinstaller ». Tes heures ne sont pas dans ce fichier : elles sont intactes.
+- **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le, en choisissant « Installer par-dessus ». Tes heures ne sont pas dans ce fichier : elles sont intactes.
 - « Explorer sans activer » : Playprint ne demande rien à GitHub de lui-même tant que tu n'as pas activé le suivi ou cliqué sur « Vérifier maintenant ».
 - La première version qui sait se mettre à jour s'installe encore à la main.
 - Windows peut avertir au premier lancement d'un installateur téléchargé à la main : Playprint n'a pas de certificat payant.

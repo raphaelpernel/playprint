@@ -81,12 +81,13 @@ function Get-State([string]$pass, [string]$place) {
   } catch { return 'unreadable' }
   if ([string]::Equals("$said", (Get-MarkText $pass $place), [StringComparison]::Ordinal)) { 'ours' } else { 'other' }
 }
-# Makes a place that is not there, with its mark first.
+# Makes a place that is not there, with its mark first. In 16 bits: the test setups read
+# the one of the pass (installer/hooks.nsh), whose path may hold an accent.
 function Add-Place([string]$pass, [string]$place) {
   # Refused by Windows when the name is taken, whatever has it.
   New-Item $place -ErrorAction Stop -ItemType $(if (Test-Key $place) { 'Key' } else { 'Directory' }) | Out-Null
   $text = Get-MarkText $pass $place
-  if (Test-Key $place) { New-ItemProperty -LiteralPath $place $markName -Value $text | Out-Null } else { [IO.File]::WriteAllText("$place\$markName", $text) }
+  if (Test-Key $place) { New-ItemProperty -LiteralPath $place $markName -Value $text | Out-Null } else { [IO.File]::WriteAllText("$place\$markName", $text, [Text.Encoding]::Unicode) }
 }
 function New-Pass([string]$base) {
   [void][IO.Directory]::CreateDirectory($base)
