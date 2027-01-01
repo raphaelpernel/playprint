@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::engine::{Change, GameId};
@@ -134,7 +134,7 @@ pub fn is_covers_folder(name: &str) -> bool {
 }
 
 /// Short, so that a locked database cannot delay the observations.
-const WRITE_PATIENCE: Duration = Duration::from_millis(250);
+const WRITE_PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 250 });
 
 /// What the player chose, not what is shown: `System` follows Windows.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,7 +220,7 @@ pub enum StoreError {
         "Tes données viennent d'une version plus récente de Playprint. Installe la dernière version pour les ouvrir."
     )]
     NewerDatabase,
-    #[error("Les données locales ne sont pas accessibles ({0}).")]
+    #[error("Les données locales ne sont pas accessibles ({}).", reason(.0))]
     Sqlite(#[from] rusqlite::Error),
     #[error("Le dossier des données n'est pas accessible ({0}).")]
     Io(#[from] std::io::Error),
@@ -601,10 +601,6 @@ impl Store {
         Ok(self.preference(PAUSED)?.as_deref() == Some("1"))
     }
 
-    pub fn set_paused(&mut self, paused: bool) -> Result<(), StoreError> {
-        self.set_preference(PAUSED, if paused { "1" } else { "0" })
-    }
-
     /// Whether the player agreed to the tracking. A database from before this
     /// question says nothing, and was already tracking.
     pub fn is_active(&self) -> Result<bool, StoreError> {
@@ -907,12 +903,25 @@ impl Store {
 
     /// Applies every change, or none of them.
     pub fn apply(&mut self, changes: &[Change]) -> Result<(), StoreError> {
-        if changes.is_empty() {
+        self.apply_with_pause(changes, None)
+    }
+
+    /// The same with the pause, if there is one to write: what is refused can be
+    /// given again whole.
+    pub fn apply_with_pause(
+        &mut self,
+        changes: &[Change],
+        paused: Option<bool>,
+    ) -> Result<(), StoreError> {
+        if changes.is_empty() && paused.is_none() {
             return Ok(());
         }
         let transaction = self.connection.transaction()?;
         for change in changes {
             apply_one(&transaction, change)?;
+        }
+        if let Some(paused) = paused {
+            save_preference(&transaction, PAUSED, if paused { "1" } else { "0" })?;
         }
         transaction.commit()?;
         Ok(())
@@ -1239,6 +1248,34 @@ pub(crate) fn version(connection: &Connection) -> Result<usize, StoreError> {
     usize::try_from(version).map_err(|_| StoreError::NewerDatabase)
 }
 
+/// Why SQLite refuses, for the player: its own words are for a developer.
+pub(crate) fn reason(error: &rusqlite::Error) -> String {
+    let known = match error.sqlite_error_code() {
+        Some(ErrorCode::DiskFull) => "le disque est plein",
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
+            "un autre programme les utilise"
+        }
+        Some(
+            ErrorCode::ReadOnly
+            | ErrorCode::PermissionDenied
+            | ErrorCode::AuthorizationForStatementDenied,
+        ) => "Windows refuse l'écriture",
+        Some(ErrorCode::CannotOpen) => "le fichier ne s'ouvre pas",
+        Some(ErrorCode::SystemIoFailure) => "le disque ne répond pas correctement",
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => "le fichier est abîmé",
+        Some(ErrorCode::OutOfMemory) => "ce PC manque de mémoire",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.into();
+    }
+    // The number is enough to look for the cause.
+    match error.sqlite_error() {
+        Some(error) => format!("erreur {}", error.extended_code),
+        None => "contenu inattendu".into(),
+    }
+}
+
 fn apply_one(transaction: &Transaction, change: &Change) -> rusqlite::Result<()> {
     let changed = match *change {
         Change::Open { game } => {
@@ -1267,6 +1304,37 @@ fn apply_one(transaction: &Transaction, change: &Change) -> rusqlite::Result<()>
         Ok(())
     } else {
         Err(rusqlite::Error::StatementChangedRows(changed))
+    }
+}
+
+#[cfg(test)]
+impl Store {
+    /// A disk without any room left: the files cannot grow any more, as SQLite
+    /// itself sees it. What fits in the pages that are there still does, so they are
+    /// filled first, with a game that no test looks at.
+    pub(crate) fn fill_disk(&mut self, game: GameId) {
+        self.connection
+            .execute_batch(
+                "PRAGMA synchronous = OFF;
+                 PRAGMA max_page_count = 1;",
+            )
+            .unwrap();
+        let session = [
+            Change::Open { game },
+            Change::StartSegment { start_utc_ms: 1 },
+            Change::Close,
+        ];
+        loop {
+            if let Err(StoreError::Sqlite(error)) = self.apply(&session) {
+                assert_eq!(error.sqlite_error_code(), Some(ErrorCode::DiskFull));
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn free_disk(&mut self) {
+        let free = "PRAGMA max_page_count = 1000000";
+        self.connection.execute_batch(free).unwrap();
     }
 }
 

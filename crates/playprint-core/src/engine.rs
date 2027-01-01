@@ -72,7 +72,7 @@ struct Session {
     counted_ms: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Engine {
     last: Option<Moment>,
     candidate: Option<Candidate>,

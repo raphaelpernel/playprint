@@ -15,6 +15,7 @@ import {
   type CardChoice,
   type GamesChoice,
   type Period,
+  type Question,
   type Span,
   type StartupState,
   type Step,
@@ -190,6 +191,15 @@ const rewindAnswers = [...(state.rewind?.answers ?? [])];
 let rewindAsked = 0;
 let savedAs = "";
 
+/** Asked once the page is as the state wants it: see the end. */
+let question: Question | null = null;
+let questions = 0;
+/** Each refusal is a new question. What the time becomes is not. */
+const ask = (next: { lostMs: number } | null, isSame = false) => {
+  question = next && { number: isSame ? questions : ++questions, ...next };
+  void emit("closing-changed");
+};
+
 let maximized = false;
 const changed = () => void emit("overview-changed");
 
@@ -227,6 +237,17 @@ mockIPC(
     switch (command) {
       case "overview":
         return structuredClone(overview);
+      case "closing":
+        return question;
+      case "keep_open":
+        ask(null);
+        return;
+      case "quit_anyway":
+        // As long as the real one.
+        await wait(3_000);
+        if (!question) return;
+        ask(sent["shownMs"] === 0 && state.closing?.againMs ? { lostMs: state.closing.againMs } : null);
+        return;
       case "stats":
         return statsOf(kept(), sent["period"] as Period, state.since);
       case "open_card":
@@ -359,7 +380,7 @@ mockIPC(
       case "inspect_backup":
         await answered("inspect");
         return {
-          currentUnreadable: unreadable !== undefined,
+          currentUnreadable: unreadable !== undefined || Boolean(state.data?.broken),
           ...(state.data?.backup ?? {
             madeUtcMs: Date.parse("2026-12-06T21:05:00"),
             games: 1,
@@ -627,6 +648,14 @@ if (screen === "share") {
     );
     name.dispatchEvent(new Event("input", { bubbles: true }));
   }
+}
+
+if (state.closing && screen !== "card") {
+  const { lostMs, savedAfterMs } = state.closing;
+  // Over what was pressed above.
+  await wait(100);
+  ask({ lostMs });
+  if (savedAfterMs) setTimeout(() => question && ask({ lostMs: 0 }, true), savedAfterMs);
 }
 
 if (chosen("bar", "on") !== "off") addSelector();

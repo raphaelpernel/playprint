@@ -38,7 +38,8 @@
 .found-top > p,
 .history-foot p,
 .history table,
-.compare td {
+.compare td,
+.dialog-words strong {
   font-variant-numeric: tabular-nums;
 }
 

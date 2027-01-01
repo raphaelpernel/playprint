@@ -139,9 +139,9 @@ impl Tracking {
         }
     }
 
-    pub fn stop(&self) {
-        // Without data there is nothing to stop.
-        let _ = self.follow(Tracker::stop);
+    /// See `Tracker::stop`. Without data there is nothing to lose.
+    pub fn stop(&self) -> bool {
+        self.follow(Tracker::stop).unwrap_or(true)
     }
 
     fn lock(&self) -> MutexGuard<'_, Result<Tracker, String>> {

@@ -34,7 +34,7 @@ use serde::Serialize;
 use crate::covers::{self, Covers, PlayerImage};
 use crate::engine::GameId;
 use crate::path::is_link;
-use crate::store::{FIRST_COVERS, Store, StoreError, VERSION, is_covers_folder, version};
+use crate::store::{FIRST_COVERS, Store, StoreError, VERSION, is_covers_folder, reason, version};
 use crate::tracker::Tracker;
 
 use draft::Draft;
@@ -127,7 +127,7 @@ pub enum VaultError {
     )]
     Picture(String),
     #[error(
-        "Tes données actuelles ne peuvent pas être vérifiées pour l'instant ({0}). Un autre programme les utilise peut-être : attends un peu, puis réessaie."
+        "Tes données actuelles ne peuvent pas être vérifiées pour l'instant ({0}). Attends un peu, puis réessaie."
     )]
     Held(String),
     #[error(
@@ -140,6 +140,11 @@ pub enum VaultError {
     Elsewhere(&'static str),
     #[error("La session en cours n'a pas pu être enregistrée. {0}")]
     Session(String),
+    #[error(
+        "Playprint n'arrive pas à enregistrer {} de jeu, et cette restauration perdrait ce temps. Pour l'accepter, clique sur Quitter dans l'icône près de l'horloge, puis sur « Quitter quand même ». Rouvre Playprint et recommence avant de jouer.",
+        duration_text(*.0)
+    )]
+    Hours(u64),
     #[error("{0}")]
     Closed(String),
     #[error("Tes données n'ont pas pu être remplacées. {0}")]
@@ -161,6 +166,23 @@ impl From<io::Error> for VaultError {
     fn from(error: io::Error) -> Self {
         Self::NotSaved(error)
     }
+}
+
+/// As `exactDuration` in `src/format.ts`: « 2 h 14 min », « 1 min 59 s ». To the
+/// second, since the player decides what to lose with it.
+fn duration_text(ms: u64) -> String {
+    // Under a second, there is still something to lose.
+    let seconds = (ms / 1000).max(1);
+    [
+        (seconds / 3600, "h"),
+        (seconds / 60 % 60, "min"),
+        (seconds % 60, "s"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, unit)| format!("{count}\u{a0}{unit}"))
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn refused(error: &io::Error) -> String {
@@ -674,6 +696,7 @@ impl Vault {
     /// `is_readable` said may be old: it is looked at again just before, and
     /// data that is not broken stays. The consent to the tracking cannot be read
     /// either: the tracking stays off until the player activates it again.
+    /// Refused while the tracker holds hours that this data does not take.
     ///
     /// On an error, the current files are back where they were, or
     /// `VaultError::Waiting` says that the next start finishes.
@@ -703,8 +726,13 @@ impl Vault {
                 return Err(VaultError::Readable);
             }
             aside = self.new_aside(now_said)?;
-            if let Ok(tracker) = &mut *tracker {
-                tracker.stop();
+            // Broken data refuses the hours too: they are in memory only, and the
+            // player alone can give them up, by quitting.
+            if let Ok(tracker) = &mut *tracker
+                && !tracker.leave()
+                && tracker.waiting_ms() > 0
+            {
+                return Err(VaultError::Hours(tracker.waiting_ms()));
             }
             // Leaving it closes the database: its files can move.
             *tracker = Err(VaultError::Waiting.to_string());
@@ -1159,7 +1187,7 @@ impl Shown {
 
 fn held(error: &StoreError) -> VaultError {
     VaultError::Held(match error {
-        StoreError::Sqlite(error) => error.to_string(),
+        StoreError::Sqlite(error) => reason(error),
         error => error.to_string(),
     })
 }

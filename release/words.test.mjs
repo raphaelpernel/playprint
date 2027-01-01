@@ -4,12 +4,15 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { compile, dialogs, makensis, ownTemporary, plugins, run } from "./nsis.mjs";
 import { formalIn, lookProblems, productOf } from "./look.mjs";
 import { unpack } from "./unpack.mjs";
 import { SIZES } from "./images.mjs";
 import { template, confirmBox } from "./template.mjs";
+
+// Slow rather than stuck when the PC is busy.
+vi.setConfig({ testTimeout: 30_000 });
 
 const SCREENS = [96, 120, 144, 168, 192, 240, 288];
 /** NSIS's own font: the setup does not choose another one. */

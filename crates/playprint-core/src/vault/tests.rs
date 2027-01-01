@@ -2092,3 +2092,66 @@ fn a_restore_brings_the_hidden_games_and_leaves_the_updates() {
         assert_eq!(tracker.update_installing().unwrap(), Some(installing));
     });
 }
+
+/// A damaged database refuses the hours: a recovery would drop the only place where
+/// they are.
+#[test]
+fn a_recovery_never_drops_hours_that_only_playprint_holds() {
+    let source = other();
+    let file = source.save("new.playprint");
+    let bench = Bench::broken(Broken::Sessions);
+    let before = fs::read(bench.vault.database()).unwrap();
+    bench.play(Some("Lune Rousse"), 90);
+    let refused = bench.recover(&file).unwrap_err();
+    assert!(matches!(refused, VaultError::Hours(90_000)), "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("enregistrer 1\u{a0}min 30\u{a0}s de jeu")
+    );
+    bench.is_untouched(&before, "refused");
+    // The tracking goes on, and the hours are still there.
+    bench.play(Some("Lune Rousse"), 10);
+    assert_eq!(bench.with(|tracker| tracker.waiting_ms()), 100_000);
+
+    // The player quits and accepts it: the next start holds nothing.
+    assert!(bench.with(|tracker| tracker.leave_losing(100_000)));
+    let Bench { folder, held, .. } = bench;
+    drop(held);
+    let bench = Bench::on(folder);
+    bench.recover(&file).unwrap();
+    assert_eq!(bench.state(), source.state());
+}
+
+#[test]
+fn a_restore_is_refused_while_hours_wait_and_keeps_them() {
+    let source = other();
+    let file = source.save("new.playprint");
+    let bench = Bench::player();
+    let before = bench.total_seconds();
+    let keeper = Connection::open(bench.vault.database()).unwrap();
+    keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+    bench.play(Some("Lune Rousse"), 60);
+    let refused = bench.restore(&file).unwrap_err();
+    assert!(matches!(refused, VaultError::Session(_)), "{refused}");
+    drop(keeper);
+    bench.play(None, 2);
+    assert_eq!(bench.total_seconds(), before + 60);
+    bench.restore(&file).unwrap();
+    assert_eq!(bench.state(), source.state());
+}
+
+#[test]
+fn a_time_is_said_as_on_the_screens() {
+    for (ms, said) in [
+        (400, "1 s"),
+        (18_000, "18 s"),
+        (42 * 60_000, "42 min"),
+        (8_040_000, "2 h 14 min"),
+        (3_600_000, "1 h"),
+        (119_000, "1 min 59 s"),
+        (3_659_000, "1 h 59 s"),
+    ] {
+        assert_eq!(duration_text(ms).replace('\u{a0}', " "), said);
+    }
+}
