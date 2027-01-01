@@ -1,6 +1,5 @@
 //! Reads the stores' files on a thread of its own, at start and on demand.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
@@ -9,6 +8,7 @@ use playprint_core::sources::{Places, scan_all};
 use tauri::{AppHandle, Manager};
 
 use crate::covers;
+use crate::reach::{self, Reach};
 use crate::tracking::{self, Tracking};
 
 /// Returns at once, and does nothing if one is already running, or before the
@@ -63,7 +63,7 @@ fn start_for(app: &AppHandle, asked_for: u64) -> bool {
                 .follow(|tracker| tracker.start_detection(asked_for));
             tracking::refresh(app);
         },
-        move || scan_all(&places(&reader)),
+        move || places(&reader).map_or_else(Vec::new, |places| scan_all(&places)),
         move |detected| {
             let applied = applier.state::<Tracking>().with_same(asked_for, |tracker| {
                 tracker.finish_detection(asked_for, detected)
@@ -77,12 +77,11 @@ fn start_for(app: &AppHandle, asked_for: u64) -> bool {
     )
 }
 
-/// The test identity can be given invented stores. No other one listens.
-fn places(app: &AppHandle) -> Places {
-    invented_stores(app).map_or_else(Places::of_this_pc, |root| Places::under(&root))
-}
-
-pub fn invented_stores(app: &AppHandle) -> Option<PathBuf> {
-    let root = std::env::var_os("PLAYPRINT_TEST_STORES").map(PathBuf::from);
-    root.filter(|_| app.config().identifier.ends_with(".test"))
+/// `None` when this build may not look for games.
+fn places(app: &AppHandle) -> Option<Places> {
+    match reach::of(app) {
+        Reach::ThisPc => Some(Places::of_this_pc()),
+        Reach::Invented(stores) => Some(Places::under(&stores)),
+        Reach::Nothing => None,
+    }
 }
