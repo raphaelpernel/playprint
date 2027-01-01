@@ -20,6 +20,7 @@ nsis-tauri-utils (MIT OR Apache-2.0, Copyright Tauri Programme within The Common
 Conservancy).
 
 What is compiled into Playprint for Windows, by name, version and licence:
+- @appica/icons-react 1.1.1: MIT
 - @tauri-apps/api 2.13.0: Apache-2.0 OR MIT
 - @tauri-apps/plugin-dialog 2.9.0: MIT OR Apache-2.0
 - adler2 2.0.1: 0BSD OR MIT OR Apache-2.0

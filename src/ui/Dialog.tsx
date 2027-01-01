@@ -8,7 +8,7 @@ import {
 import { createPortal } from "react-dom";
 import { swallowRestOfClick } from "./restOfClick";
 
-const CONTROLS = "button, input, select, textarea, a[href]";
+const CONTROLS = "button, input, select, textarea, a[href], [tabindex='0']";
 
 /** Over the page, which stops answering. The buttons of the window still answer
  *  the mouse: that is why this is not `showModal`, which would freeze them too.
