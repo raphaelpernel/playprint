@@ -1,4 +1,4 @@
-﻿# From 0.1.0 then 0.2.0 to 0.3.0 with their hours, the hidden start, the uninstallation, then
+﻿# From 0.1.0 then 0.2.0 to 0.4.0 with their hours, the hidden start, the uninstallation, then
 # a new installation, over an open Playprint, and the uninstallation that erases. All with the test identity and invented data.
 
 function Copy-Fixture([string]$file) {
@@ -23,10 +23,10 @@ function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$s
 
   Install-WithPages $New
   $entries = Get-EntryCount
-  Check 'Une seule installation, en 0.3.0' ((Get-ItemProperty $entry).DisplayVersion -eq '0.3.0' -and $entries -eq 1)
+  Check 'Une seule installation, en 0.4.0' ((Get-ItemProperty $entry).DisplayVersion -eq '0.4.0' -and $entries -eq 1)
   $process = Open-App $installed
   $after = Read-Settled
-  Check "De $version à 0.3.0 : mêmes heures, sessions et noms" ((Get-Kept $after) -ceq (Get-Kept $before)) "$($after.games.Count) jeux, $($after.recent.Count) sessions, $($after.totalMs) ms"
+  Check "De $version à 0.4.0 : mêmes heures, sessions et noms" ((Get-Kept $after) -ceq (Get-Kept $before)) "$($after.games.Count) jeux, $($after.recent.Count) sessions, $($after.totalMs) ms"
   Check 'Mêmes jeux ignorés' ((Get-Ignored $after) -ceq (Get-Ignored $before)) (Get-Ignored $after)
   Check 'Aucun premier lancement, le suivi continue' (-not $after.firstLaunch -and $after.active -and $after.status.kind -eq 'waiting' -and (Invoke-Page "document.querySelector('#nav-games') !== null")) $after.status.kind
   Check 'La base a été copiée avant de changer' (Test-Path "$data\playprint.v$schema.bak")

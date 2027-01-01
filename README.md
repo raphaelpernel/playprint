@@ -62,7 +62,7 @@ npm ci              # dependencies
 npm run app:dev     # run in development, with its own data
 npm run screens     # every screen and state in a browser, with invented data
 npm run check       # typecheck, page build, lint and all tests
-npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.3.0_x64-setup.exe
+npm run app:build   # setup: target/release/bundle/nsis/Playprint_0.4.0_x64-setup.exe
 npm run app:release # signed setup and latest.json: see docs/RELEASING.md
 ```
 
@@ -92,6 +92,7 @@ In Réglages, "Tes données":
 ## More
 
 - [Release a version](docs/RELEASING.md)
+- [Update from 0.3.0 to 0.4.0, then the last tries of lot 4, in French](docs/lot-4-verification.md)
 - [Try an update step by step, in French](docs/lot-4b-verification.md)
 - [Try saving, restoring and erasing step by step, in French](docs/lot-4a-verification.md)
 - [Update from 0.1.0 and try lots 2 and 3 step by step, in French](docs/lot-3-verification.md)

@@ -1,6 +1,6 @@
 # Lot 4, partie B · À vérifier par Raphaël
 
-La mise à jour depuis Playprint. Les refus, les pannes, les calculs et les écrans sont déjà vérifiés par des tests et avec des données inventées. **Aucune vraie installation n'a été lancée** : il reste à voir Playprint se fermer, s'installer et se rouvrir.
+La mise à jour depuis Playprint. Les refus, les pannes, les calculs et les écrans sont déjà vérifiés par des tests et avec des données inventées. **Tu as fait l'essai guidé ci-dessous le 1er janvier 2027, avec succès** : la mise à jour proposée, refusée pendant un jeu, puis Playprint Test qui se ferme, s'installe et se rouvre avec les mêmes sessions. Restent non vus : la mise à jour de ton vrai Playprint depuis GitHub (rien n'est publié), « La fenêtre, à la main » si tu ne l'as pas faite, et les cas listés plus bas.
 
 L'essai se fait avec « Playprint Test » : un autre programme, avec ses propres données, installé à côté du tien. Ton Playprint et tes heures ne sont pas touchés. Rien ne vient d'Internet, tout reste sur ce PC.
 
@@ -52,7 +52,7 @@ L'essai guidé montre le principal : la mise à jour proposée, refusée pendant
 - Si quelque chose tue l'installateur juste après cet accord, rien ne rouvre Playprint tout seul : ouvre-le toi-même. Il est resté dans son ancienne version, et te proposera à nouveau la mise à jour.
 - « Tout effacer » ou restaurer une sauvegarde oublie la mise à jour proposée et le fichier déjà téléchargé.
 - Si l'installateur s'arrête au milieu, il doit remettre l'ancien programme et rouvrir Playprint, qui dit alors que rien n'a été installé. S'il n'y arrive pas, il n'ouvre rien et te demande d'installer Playprint à nouveau. Ces cas ont été simulés, pas vus en vrai.
-- **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le, en choisissant « Installer par-dessus ». Tes heures ne sont pas dans ce fichier : elles sont intactes.
+- **Si le courant se coupe pendant la seconde où le programme est écrit, Playprint peut ne plus s'ouvrir.** Télécharge l'installateur sur la page GitHub de Playprint et relance-le. Choisis « Installer par-dessus (conseillé) » s'il est proposé, sinon « Réinstaller », jamais un choix qui dit « Désinstaller ». Si aucun des deux n'est proposé, choisis « Annuler » et signale-le. Tes heures ne sont pas dans ce fichier : elles sont intactes.
 - « Explorer sans activer » : Playprint ne demande rien à GitHub de lui-même tant que tu n'as pas activé le suivi ou cliqué sur « Vérifier maintenant ».
 - La première version qui sait se mettre à jour s'installe encore à la main.
 - Windows peut avertir au premier lancement d'un installateur téléchargé à la main : Playprint n'a pas de certificat payant.

@@ -42,6 +42,8 @@ The command above refuses to end if one of these is wrong. `npm run app:release 
 
 Any other setup meant to be shared goes through the same search: `npm run setup:check -- "<the setup>"`.
 
+The last test of `release/pages.test.mjs` is skipped, and `npm run check` still passes, when the test setup has not been built or when the last setup built is the real one. Before a release, run `npm run app:setup:test`, then `npx vitest run release/pages.test.mjs`: no test may be skipped. `app:release` builds again after it, so this comes before step 4 of "Make it".
+
 What it cannot check is how the pages look. Before publishing:
 
 1. `npm run update:build` on a clean commit, `npm run pass:tools`, then `npm run setup:pages`. The owner clicks, the script never does. It shows the three courses with the test identity (an installation, one over an older version, an uninstallation), keeps a picture of each page in `.validation/pass`, and removes the rest. `npm run setup:pages -- -Check` says what it would do and what is against it, and writes nothing. In French: `docs/lot-4e-verification.md`.
@@ -81,7 +83,7 @@ The installer is Tauri's own template with our images, our words (`src-tauri/ins
 - **The setup dies before it does anything, or is never ready:** Playprint has not closed and went on tracking. It ends the setup after a minute at most, says so and goes on. The setup writes nothing until Playprint authorizes it.
 - **The setup is killed by force right after Playprint closed:** nothing opens Playprint again. The old program is still whole: the player opens it, and the new version is offered again.
 - **The setup fails or is closed later:** the old program takes its place again and Playprint opens. If it cannot be put back, nothing is run, a message says to install Playprint again, and the old program stays beside, as `playprint.exe.old`.
-- **The power goes out during the second when the program is written:** nothing runs afterwards to repair it, and Playprint may no longer open. The player downloads the setup from the releases page and runs it again, choosing "Installer par-dessus". Their hours are elsewhere and untouched, and Playprint also copied them just before. Say it like that to whoever asks.
+- **The power goes out during the second when the program is written:** nothing runs afterwards to repair it, and Playprint may no longer open. The player downloads the setup from the releases page and runs it again, choosing "Installer par-dessus (conseillé)" if it is offered, otherwise "Réinstaller" (the same version is already recorded), and never a choice that says "Désinstaller". If neither is offered, "Annuler", and they report it. Their hours are elsewhere and untouched, and Playprint also copied them just before. Say it like that to whoever asks.
 
 A replacement that a power cut cannot break needs the new program to be written beside the old one, then to take its name in one step. Tauri's setup template does not work like that: see "Left for the installer" in the plan of lot 4B.
 

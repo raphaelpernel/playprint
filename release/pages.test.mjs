@@ -42,7 +42,11 @@ test("a key of this PC is seen in what was compiled, whoever includes it", () =>
   expect(foreignKeys(text("Software\\essai2\\a"), "Software\\essai")).toEqual(["Software\\essai2\\a"]);
 });
 
-test.skipIf(!makensis || !existsSync(join(MADE, "installer.nsi")))("the programs and their uninstaller, with all they include, know no key of this PC but those of NSIS", () => {
+// The script of the last setup that was built: only one of the test identity makes pages.
+const last = join(MADE, "installer.nsi");
+const ofTests = existsSync(last) && /^!define PRODUCTNAME "Playprint Test"\r?$/m.test(readFileSync(last, "utf8"));
+
+test.skipIf(!makensis || !ofTests)("the programs and their uninstaller, with all they include, know no key of this PC but those of NSIS", () => {
   const folder = mkdtempSync(join(tmpdir(), "playprint-real-pages-"));
   try {
     // Those of NSIS, in the program itself and not in what it unpacks. The setups hold

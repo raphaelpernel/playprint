@@ -178,4 +178,4 @@ Install the tools listed in `README.md`, then `npm ci`.
   - The two identities never share a folder: `REFUSE_FOLDER_OF_OTHERS` in the hooks. `release/installer.test.mjs` compiles these steps with Tauri's NSIS and runs them on invented folders, never a setup.
   - `installer/hooks.nsh` keeps the old program until the new one has started, opens it again after a failure, and never runs a program that may be broken. `release/hooks.test.mjs` runs its steps on an invented disk: teach it each new instruction.
   - `update_check`, `update_checked` and `update_installing` belong to this PC: a restore keeps them.
-- Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db`, `lot-2b.db`, `lot-2b-empty.db` and `lot-3c.db` were created by the code of those lots: never regenerate them.
+- Database changes: add an entry to `MIGRATIONS` in `store.rs`, never edit a released one. `tests/data/lot-1.db`, `lot-2a.db`, `lot-2b.db`, `lot-2b-empty.db` and `lot-3c.db` were created by the code of those lots, and the folder `0.3.0/` by the code of the installed 0.3.0 (`tests/from_0_3_0.rs`): never regenerate them.
