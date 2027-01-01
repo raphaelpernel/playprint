@@ -16,11 +16,15 @@ if (-not $Out) { $Out = "$PSScriptRoot\..\.validation" }
 if (-not $New) { $New = (Get-Item "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_*_x64-setup.exe" | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
 . "$PSScriptRoot\harness.ps1"
 . "$PSScriptRoot\setup.ps1"
-$app = $installed
-
+foreach ($place in $places) { if (Test-Path $place) { throw "Already there, left as it is: $place" } }
 Assert-TestSetup $Old
 Assert-TestSetup $New
-foreach ($place in $places) { if (Test-Path $place) { throw "Already there, left as it is: $place" } }
+# A test setup only writes in the folder of a pass, and looks for its mark:
+# `REFUSE_OUTSIDE_PASS` in installer/hooks.nsh.
+$pass = New-Pass ([IO.Path]::GetFullPath("$PSScriptRoot\..\.validation\pass"))
+$install = "$pass\programme"
+$app = $installed = "$install\playprint-test.exe"
+$env:PLAYPRINT_TEST_FOLDER = $install
 
 # What Windows shows of the player's own installation. Its data is not opened.
 function Get-Installed {
@@ -75,8 +79,9 @@ try {
   if (Test-Path "$install\uninstall.exe") { Uninstall-App '/S', '/DELETEAPPDATA' }
   # Nothing of this was here before: the guard above made sure of it.
   foreach ($place in $data, $roaming, $stores) { if (Test-There $place) { Remove-Tree $place } }
+  Remove-Place $pass $pass
 }
-$left = @($places | Where-Object { Test-Path $_ }) + @(Get-Shortcuts | ForEach-Object FullName)
+$left = @(@($places) + $pass | Where-Object { Test-Path $_ }) + @(Get-Shortcuts | ForEach-Object FullName)
 Check 'Nothing is left on this PC' (-not $left) ($left -join ', ')
 Check "The player's own installation did not move" ((Get-Installed) -eq $own)
 "`n$failures failure(s)"

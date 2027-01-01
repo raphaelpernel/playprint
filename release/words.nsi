@@ -12,7 +12,14 @@ RequestExecutionLevel user
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
 OutFile "${OUT}"
-InstallDir "$TEMP\playprint-words"
+; As Tauri writes it: it tells a test setup from the real one.
+VIProductVersion "1.0.0.0"
+VIAddVersionKey "ProductName" "${PRODUCTNAME}"
+VIAddVersionKey "FileVersion" "1.0.0"
+VIAddVersionKey "FileDescription" "${PRODUCTNAME}"
+VIAddVersionKey "LegalCopyright" "${COPYRIGHT}"
+; The folder of an invented pass: our first section asks for it.
+InstallDir "$EXEDIR\programme"
 
 Var InstallerArgs
 Var UpdateMode

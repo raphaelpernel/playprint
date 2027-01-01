@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { compile, dialogs, makensis, plugins, run } from "./nsis.mjs";
-import { formalIn, lookProblems } from "./look.mjs";
+import { formalIn, lookProblems, productOf } from "./look.mjs";
 import { unpack } from "./unpack.mjs";
 import { SIZES } from "./images.mjs";
 import { template, confirmBox } from "./template.mjs";
@@ -55,6 +55,26 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
   let folder;
   let parts;
   const program = () => join(folder, "words.exe");
+  const build = (out, product) => {
+    const list = join(folder, "list.nsh");
+    writeFileSync(list, names.map((name) => `FileWriteUTF16LE $1 "${name}$\\t$(${name})$\\n"`).join("\n"));
+    // Tauri includes a copy of its own, which it starts with this mark.
+    const copy = join(folder, "French.nsh");
+    writeFileSync(copy, `\ufeff${words}`);
+    const refused = compile(resolve("release/words.nsi"), {
+      OUT: out,
+      PLUGINS: plugins,
+      HOOKS: resolve("src-tauri/installer/hooks.nsh"),
+      WORDS: copy,
+      LIST: list,
+      PRODUCTNAME: product,
+      COPYRIGHT: "Playprint",
+      MAINBINARYNAME: product === PRODUCT ? "playprint-test" : "playprint",
+      VERSION: "9.1.0",
+      WINDOWSUNINSTKEY: KEY,
+    });
+    expect(refused).toBeNull();
+  };
   /** What it says with this version already there, or none. */
   const say = (installed, ...options) => {
     run("reg", "delete", `HKCU\\${KEY}`, "/f");
@@ -81,30 +101,16 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
 
   beforeAll(() => {
     folder = mkdtempSync(join(tmpdir(), "playprint-words-"));
-    const list = join(folder, "list.nsh");
-    writeFileSync(list, names.map((name) => `FileWriteUTF16LE $1 "${name}$\\t$(${name})$\\n"`).join("\n"));
-    // Tauri includes a copy of its own, which it starts with this mark.
-    const copy = join(folder, "French.nsh");
-    writeFileSync(copy, `\ufeff${words}`);
-    const refused = compile(resolve("release/words.nsi"), {
-      OUT: program(),
-      PLUGINS: plugins,
-      HOOKS: resolve("src-tauri/installer/hooks.nsh"),
-      WORDS: copy,
-      LIST: list,
-      PRODUCTNAME: PRODUCT,
-      COPYRIGHT: "Playprint",
-      MAINBINARYNAME: "playprint-test",
-      VERSION: "9.1.0",
-      WINDOWSUNINSTKEY: KEY,
-    });
-    expect(refused).toBeNull();
+    build(program(), PRODUCT);
+    writeFileSync(join(folder, "passage-de-test.txt"), "playprint-pass\r\n");
+    process.env.PLAYPRINT_TEST_FOLDER = join(folder, "programme");
     const [ui, right] = ["modern.exe", "modern_headerbmpr.exe"].map((name) => join(dialogs, name));
     const asked = { dialogs: [[ui, FOLDER], [right, WINDOW], [ui, PROGRESS], [ui, CONFIRM]], texts: [] };
     const [folderPage, window, progress, confirm] = measure(asked).dialogs.map(partsOf);
     parts = { folderPage, window, progress, confirm };
   }, 60_000);
   afterAll(() => {
+    delete process.env.PLAYPRINT_TEST_FOLDER;
     run("reg", "delete", `HKCU\\${KEY}`, "/f");
     rmSync(folder, { recursive: true, force: true });
   });
@@ -142,6 +148,23 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
     const formal = Buffer.concat([unpack(setup), Buffer.from("\0Veuillez fermer\0", "utf16le")]);
     expect(lookProblems(setup, formal).join()).toContain("says « vous »: Veuillez fermer");
   });
+
+  test("the real setup holds nothing of the limit of the test ones", () => {
+    const real = join(folder, "real.exe");
+    const { productName } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8"));
+    build(real, productName);
+    const [ours, tests] = [real, program()].map((file) => readFileSync(file));
+    expect([productOf(ours), productOf(tests)]).toEqual(["Playprint", "Playprint Test"]);
+    expect(lookProblems(ours)).toEqual([]);
+    const held = unpack(ours);
+    for (const word of ["PLAYPRINT_TEST_FOLDER", "passage-de-test", "version d'essai"]) {
+      expect(held.includes(Buffer.from(word, "utf16le")), word).toBe(false);
+      expect(unpack(tests).includes(Buffer.from(word, "utf16le")), word).toBe(true);
+    }
+    // And the look that a release goes through would say so, both ways.
+    expect(lookProblems(ours, unpack(tests)).join()).toContain("it holds the limit of the tests");
+    expect(lookProblems(tests, held).join()).toContain("may write outside of the folder of a pass");
+  }, 30_000);
 
   test("only an older version has par-dessus checked", () => {
     for (const [installed, checked, first, second] of [

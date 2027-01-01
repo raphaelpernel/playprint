@@ -143,6 +143,9 @@ function Reset-Test {
   [Guard]::Check()
   $script:install = New-Own 'programme'
   $script:installed = "$install\playprint-test.exe"
+  # The test setups refuse any other folder by themselves, whatever is typed in their
+  # window: `REFUSE_OUTSIDE_PASS` in installer/hooks.nsh. The app hands it on.
+  $env:PLAYPRINT_TEST_FOLDER = $install
   $env:WEBVIEW2_USER_DATA_FOLDER = New-Own 'webview'
   Use-EmptyStores
   foreach ($one in $testPlaces.Made) { Add-Place $Out $one }

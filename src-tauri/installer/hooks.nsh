@@ -185,6 +185,38 @@ Var IsNewer
   ${EndIf}
 !macroend
 
+; A setup of the tests only writes in the folder of the pass that started it, whatever
+; is typed on the page of the folder: nothing would clean another one. The pass says
+; which (scripts/pass.ps1), and its own mark stands beside. Without both, it refuses:
+; started by hand, it does nothing. The real setup holds none of this, which
+; release/look.mjs checks.
+!macro REFUSE_OUTSIDE_PASS
+  !if "${PRODUCTNAME}" != "Playprint"
+    StrCpy $IsOfPass 0
+    ReadEnvStr $PassFolder "PLAYPRINT_TEST_FOLDER"
+    ${If} $PassFolder != ""
+      ${If} $PassFolder == $INSTDIR
+        ClearErrors
+        FileOpen $PassMark "$INSTDIR\..\passage-de-test.txt" r
+        ${IfNot} ${Errors}
+          FileRead $PassMark $PassFolder
+          FileClose $PassMark
+          ${If} $PassFolder == "playprint-pass$\r$\n"
+            StrCpy $IsOfPass 1
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ${If} $IsOfPass = 0
+      ${If} $WaitedBy == ""
+        MessageBox MB_OK|MB_ICONSTOP "Cette version d'essai ne s'installe que dans le dossier de son essai. Rien n'a ${U+00E9}t${U+00E9} ${U+00E9}crit." /SD IDOK
+      ${EndIf}
+      SetErrorLevel ${NOT_OURS}
+      Quit
+    ${EndIf}
+  !endif
+!macroend
+
 ; Inserted once the names are known, and before every section of Tauri's template.
 !macro NSIS_HOOK_PREFINISHPAGE
   !if "${PRODUCTNAME}" == "Playprint"
@@ -193,11 +225,15 @@ Var IsNewer
   !else
     !define OTHER_PRODUCT "Playprint"
     !define OTHER_PROGRAM "playprint.exe"
+    Var PassFolder
+    Var PassMark
+    Var IsOfPass
   !endif
 
-  ; Before the first page. The refusal first, always.
+  ; Before the first page. The refusals first, always.
   Function RefuseFolderOfOthers
     !insertmacro REFUSE_FOLDER_OF_OTHERS
+    !insertmacro REFUSE_OUTSIDE_PASS
     !insertmacro CHOOSE_WORDS
     !insertmacro SHARPER_IMAGES
   FunctionEnd
@@ -212,6 +248,7 @@ Var IsNewer
   ; Playprint authorized this setup and ended.
   Section "-OwnFolder"
     !insertmacro REFUSE_FOLDER_OF_OTHERS
+    !insertmacro REFUSE_OUTSIDE_PASS
     ${If} $WaitedBy != ""
       !insertmacro ASK_PLAYPRINT
     ${EndIf}

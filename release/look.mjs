@@ -19,12 +19,30 @@ const sentences = (content) =>
     (bytes) => bytes.toString("utf16le", 0, bytes.length & ~1).match(/[\x20-\u024f\u2018-\u201d\r\n\t]{4,}/g) ?? [],
   );
 
+/** The name in the properties of the file, which Windows shows too. */
+export function productOf(setup) {
+  const name = Buffer.from("ProductName\0", "utf16le");
+  const at = setup.indexOf(name);
+  const said = at < 0 ? "" : setup.toString("utf16le", at + name.length, at + name.length + 128);
+  return said.replace(/^\0+/, "").split("\0")[0].trim();
+}
+/** What ties a setup of the tests to the folder of its pass: see REFUSE_OUTSIDE_PASS. */
+const OF_PASS = Buffer.from("PLAYPRINT_TEST_FOLDER", "utf16le");
+
 const SAID = ["Installer par-dessus (conseillé)", "C'est prêt", "Laisse-le tel quel", "Encore un instant."];
 const SAID_LAST = ["Effacer aussi tes heures et tes réglages (définitif)", "Rien n'est effacé sans ton accord."];
 
 /** Everything wrong in what the player sees, and in what tells who built it. */
 export function lookProblems(setup, content = unpack(setup)) {
   const problems = tracesProblems(setup, content);
+  const product = productOf(setup);
+  const isTied = content.includes(OF_PASS);
+  if (!product) problems.push("The setup does not say which product it installs.");
+  else if (product === "Playprint" && isTied) {
+    problems.push("The real setup refuses the folders that the player chooses: it holds the limit of the tests.");
+  } else if (product !== "Playprint" && !isTied) {
+    problems.push(`The setup of ${product} may write outside of the folder of a pass.`);
+  }
   // The uninstaller is a setup of its own, packed once more inside.
   const at = content.indexOf(STUB);
   if (at < 0) return [...problems, "The setup holds no uninstaller."];
