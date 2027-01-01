@@ -279,8 +279,23 @@ try {
   Check '-Check with -Clean is refused before anything' ($refused -and $both -lt $alone)
   # Every start goes through the guard. The rehearsal has no window and no guard.
   $starts = $trees | Where-Object { $_.Extent.File -notmatch 'rehearse' } | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] -and $args[0].GetCommandName() -eq 'Start-Process' }, $true) }
-  Check 'Every program starts through the guard' (@($starts).Count -eq 1 -and "$($bodies['Start-Own'])".Contains("[Guard]::Run({ $starts })")) ($starts -join ' / ')
-  $default = "$(($entry.ParamBlock.Parameters | Where-Object { "$($_.Name)" -eq '$Block' }).DefaultValue)"
+  $direct = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.InvokeMemberExpressionAst] -and "$($args[0])" -like '`[Diagnostics.Process`]::Start(*' }, $true) }
+  $own = "$($bodies['Start-Own'])"
+  Check 'Every program starts through the guard' (@($starts).Count -eq 1 -and @($direct).Count -eq 1 -and $own.Contains("[Guard]::Run({ $starts })") -and $own.Contains("[Guard]::Run({ $direct })")) (@($starts) + @($direct) -join ' / ')
+  # NSIS takes all that follows /D= as the folder, spaces included: the command line
+  # must end with it. A program without a window writes the one it was given.
+  $echo = 'using System; using System.IO; using System.Runtime.InteropServices; static class Echo { [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetCommandLineW(); static void Main() { File.WriteAllText(Environment.GetEnvironmentVariable("PLAYPRINT_TEST_LINE"), Marshal.PtrToStringUni(GetCommandLineW())); } }'
+  Add-Type -TypeDefinition $echo -OutputAssembly "$work\ligne.exe" -OutputType WindowsApplication
+  $env:PLAYPRINT_TEST_LINE = "$work\ligne.txt"
+  . ([scriptblock]::Create($bodies['Start-Own'].Extent.Text))
+  [Guard]::Start((New-Object FakeDesk), 60)
+  $given = "/NS /D=$work\un dossier"
+  $one = Start-Own "$work\ligne.exe" '/NS', "/D=$work\un dossier"
+  $ended = $one.WaitForExit(10000)
+  [Guard]::Stop()
+  $line = [IO.File]::ReadAllText("$work\ligne.txt")
+  Check 'A setup gets its folder with no space after it' ($ended -and $line.EndsWith(" $given")) "[$($line.Replace("$work", '...'))]"
+  $default = "$(($entry.ParamBlock.Parameters| Where-Object { "$($_.Name)" -eq '$Block' }).DefaultValue)"
   $online = $pass | Select-String 'PLAYPRINT_TEST_DOWNLOADS|https:|Invoke-WebRequest' | Where-Object Path -notmatch '\\(covers|rehearse)\.ps1$'
   Check 'Nothing of the default pass uses the Internet' ($default -match 'update' -and $default -notmatch 'covers' -and -not $online) ($online -join ' / ')
   # The startup list of Windows is read, and nothing asks the app to write it. The

@@ -29,8 +29,16 @@ function Get-TestApps {
 }
 # Every program and setup starts here: nothing does once someone is there.
 function Start-Own([string]$file, [string[]]$options, [hashtable]$more = @{}) {
-  if ($options) { $more.ArgumentList = $options }
-  $one = [Guard]::Run({ Start-Process $file -PassThru @more })
+  # NSIS takes all that follows /D= as the folder, and Start-Process ends the
+  # command line with a space: such a setup is started without it.
+  if (@($options) -like '/D=*') {
+    $how = New-Object Diagnostics.ProcessStartInfo $file, ($options -join ' ')
+    $how.UseShellExecute = $false
+    $one = [Guard]::Run({ [Diagnostics.Process]::Start($how) })
+  } else {
+    if ($options) { $more.ArgumentList = $options }
+    $one = [Guard]::Run({ Start-Process $file -PassThru @more })
+  }
   $null = $one.Handle
   $one
 }
