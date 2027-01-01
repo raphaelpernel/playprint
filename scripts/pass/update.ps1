@@ -81,8 +81,9 @@ function Test-Update {
   Close-Game
 
   # A setup started by hand while Playprint is open.
-  [void](Wait-For { -not (Get-Overview).recent[0].open })
-  $before = Get-Overview
+  # Its session ends first: what is compared below would change by itself.
+  $before = Wait-For { $now = Get-Overview; if ($now.status.kind -eq 'waiting' -and -not ($now.recent | Where-Object open)) { $now } } 60
+  if (-not $before) { throw 'La session du jeu de test ne s''est pas terminée.' }
   Install-Setup $New
   Check 'L''installateur ferme le Playprint qui est ouvert' $process.WaitForExit(5000)
   Close-App $process
