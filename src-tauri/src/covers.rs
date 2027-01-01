@@ -24,8 +24,8 @@ use serde::Serialize;
 use tauri::http::{HeaderValue, Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager, UriSchemeContext, UriSchemeResponder, Url, Wry};
 
-use crate::detection;
 use crate::gate::Closed;
+use crate::reach::{self, Reach};
 use crate::tracking::Tracking;
 use crate::window;
 
@@ -133,11 +133,12 @@ fn network_of_a_validation() -> Box<dyn Transport> {
 }
 
 pub fn prepare(app: &AppHandle, folder: PathBuf) {
-    // Only the test identity can have invented stores.
-    let engine = match detection::invented_stores(app) {
-        Some(stores) => Covers::new(folder, Caches::under(&stores), network_of_a_validation()),
-        None => Covers::new(folder, Caches::of_this_pc(), Box::new(WinHttp)),
+    let (caches, network): (_, Box<dyn Transport>) = match reach::of(app) {
+        Reach::ThisPc => (Caches::of_this_pc(), Box::new(WinHttp)),
+        Reach::Invented(stores) => (Caches::under(&stores), network_of_a_validation()),
+        Reach::Nothing => (Caches::none(), Box::new(NoNetwork)),
     };
+    let engine = Covers::new(folder, caches, network);
     let (wake, wakes) = mpsc::sync_channel(1);
     app.manage(Gallery::new(engine, wake));
     let app = app.clone();

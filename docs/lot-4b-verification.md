@@ -4,6 +4,36 @@ La mise à jour depuis Playprint. Les refus, les pannes, les calculs et les écr
 
 L'essai se fait avec « Playprint Test » : un autre programme, avec ses propres données, installé à côté du tien. Ton Playprint et tes heures ne sont pas touchés. Rien ne vient d'Internet, tout reste sur ce PC.
 
+## L'essai guidé (environ 3 min)
+
+**Commence par là : il suffit pour savoir si une mise à jour marche en vrai.** Le reste de cette page est pour aller plus loin, environ 20 minutes.
+
+1. Une seule fois, dans le dossier du projet : `npm run update:build`, puis `npm run pass:tools`. Environ 10 minutes d'attente.
+2. Quitte ton Playprint : clic droit sur son icône près de l'horloge, puis « Quitter ». Ferme tes jeux.
+3. `npm run update:try`
+   **Attendu :** soit une phrase dit ce qui empêche de commencer, soit Playprint Test s'ouvre et le terminal te guide. C'est toi qui cliques, jamais lui. Trois choses, dans l'ordre : la mise à jour est proposée, elle est refusée pendant un jeu, puis la vraie.
+4. Après chacune, dis ce que tu as vu : Entrée si c'est bien ça, N sinon. N arrête l'essai. Chaque ligne précise si c'est toi ou le script qui l'a vu.
+5. Pour arrêter à tout moment : Ctrl+C dans le terminal. Tout est rangé comme à la fin. Un jeu, un plein écran ou ton Playprint qui s'ouvre l'arrêtent aussi.
+6. La fin tient en une ligne, « MISE À JOUR » :
+   - **Réussi** : tout est bon.
+   - **Raté** : la ligne dit quoi. Dis-le-moi, et ne publie rien.
+   - **Pas concluant** : l'essai s'est arrêté ou n'a pas pu voir. Ça ne dit rien de la mise à jour : recommence.
+
+Si tu fermes le terminal en plein milieu, Playprint Test se ferme aussi. `npm run pass -- -Clean` range alors ce qui reste.
+
+## La fenêtre, à la main (1 min)
+
+Avec ton Playprint, quand tu veux. Aucun programme ne bouge plus ta souris pour le vérifier.
+
+- Attrape la barre du haut et déplace la fenêtre. **Attendu :** elle suit, sans changer de taille.
+- Double-clique sur cette barre, deux fois de suite. **Attendu :** elle s'agrandit sans cacher la barre des tâches, puis reprend sa taille. Le bouton Agrandir fait pareil.
+- Laisse la souris une seconde sur le bouton Agrandir. **Attendu :** Windows propose ses dispositions.
+- Tire chaque bord, puis le coin en bas à droite vers l'intérieur. **Attendu :** seul ce bord bouge, et la fenêtre s'arrête à une taille où tout se lit encore.
+- Clique sur la croix, puis relance Playprint par le menu Démarrer. **Attendu :** la même fenêtre revient, avec une seule icône près de l'horloge.
+- Clic droit sur cette icône, puis « Quitter ». **Attendu :** l'icône disparaît.
+
+# Pour aller plus loin
+
 Environ 20 minutes, plus la préparation, sans jeu ouvert.
 
 ## Préparer (une fois, environ 10 minutes d'attente)
@@ -26,7 +56,7 @@ Dans le dossier du projet :
    **Attendu :** le téléchargement s'arrête tout de suite. « Rien n'a changé. »
 8. Clique encore sur « Mettre à jour » et laisse faire, environ 30 secondes.
    **Attendu :** Playprint Test se ferme, une petite fenêtre d'installation avance toute seule, sans question, puis Playprint Test se rouvre, visible. La bande dit « Playprint est à jour : version 9.1.0 ».
-9. Regarde le temps total, le pseudo, le thème, le suivi et l'ouverture avec Windows.
+9. Regarde le temps total, le pseudo, le thème et le suivi. L'ouverture avec Windows ne se vérifie pas ici : dans Playprint Test, ce réglage n'écrit rien dans Windows et s'oublie à la fermeture.
    **Attendu :** tout est comme avant. Il n'y a qu'une icône près de l'horloge.
 
 ## Quand il ne faut pas (5 min)
@@ -52,10 +82,8 @@ Reviens à la 9.0.0. Pour chaque ligne, arrête le serveur avec Ctrl+C, relance-
 | `npm run update:serve -- none` | « GitHub ne donne pas la nouvelle version pour l'instant. » |
 | `npm run update:serve -- broken` | « La réponse de GitHub n'est pas lisible. » |
 | `npm run update:serve -- cut` | « Le téléchargement s'est interrompu. » |
-| `npm run update:serve -- early` | « L'installation s'est arrêtée avant de commencer. » Playprint Test ne se ferme pas. |
-| `npm run update:serve -- forged` | « Le fichier reçu n'est pas une version authentique de Playprint. » Rien ne s'installe. |
 
-À chaque fois, Playprint Test continue de fonctionner et de compter.
+À chaque fois, Playprint Test continue de fonctionner et de compter. Un fichier falsifié et une installation qui meurt tout de suite sont vérifiés par les tests, sans rien installer.
 
 ## Ranger
 

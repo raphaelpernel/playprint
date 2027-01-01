@@ -4,8 +4,11 @@
 //   node scripts/page.mjs <port> shot <file.png>
 // Never waits for ever: after a while it fails, and says what still answers.
 import { writeFileSync } from "node:fs";
+import { URL } from "node:url";
 
 const [port, action, argument] = process.argv.slice(2);
+/** The page of the app, and no other. */
+const origin = process.env.PLAYPRINT_PAGE_ORIGIN ?? "http://tauri.localhost";
 const patience = Number(process.env.PLAYPRINT_PAGE_PATIENCE_MS ?? 20_000);
 
 function within(ms, promise) {
@@ -16,14 +19,24 @@ function within(ms, promise) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
+/** Only this PC answers, itself: no redirection is followed. */
+const list = () => fetch(`http://127.0.0.1:${port}/json`, { redirect: "error" });
+
+/** Where the page listens: on this very port. */
+function socketOf(page) {
+  const { protocol, host } = new URL(page.webSocketDebuggerUrl);
+  if (protocol !== "ws:" || host !== `127.0.0.1:${port}`) throw new Error("Another place.");
+  return page.webSocketDebuggerUrl;
+}
+
 async function findPage() {
   for (let attempt = 0; attempt < 60; attempt++) {
     try {
-      const pages = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
-      const page = pages.find((candidate) => candidate.type === "page");
-      if (page) return page.webSocketDebuggerUrl;
+      const pages = await (await list()).json();
+      const page = pages.find(({ type, url }) => type === "page" && new URL(url).origin === origin);
+      if (page) return socketOf(page);
     } catch {
-      // Not listening yet.
+      // Not listening yet, or not the page of the app.
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
@@ -55,7 +68,7 @@ async function whatAnswers() {
   const command = (name) =>
     `window.__TAURI_INTERNALS__.invoke('${name}').then(() => 'answers', () => 'refuses')`;
   const steps = {
-    port: async () => (await fetch(`http://127.0.0.1:${port}/json`)).status,
+    port: async () => (await list()).status,
     page: () =>
       ask(...evaluate("document.readyState + ' ' + document.visibilityState")),
     // Without the data of the tracker, then with it.

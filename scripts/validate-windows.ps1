@@ -11,6 +11,7 @@
 param([string]$Out = "$PSScriptRoot\..\.validation", [int]$Port = 9333)
 
 . "$PSScriptRoot\harness.ps1"
+. "$PSScriptRoot\tray.ps1"
 
 Initialize-Test
 New-Item -ItemType Directory -Force "$Out\other" | Out-Null

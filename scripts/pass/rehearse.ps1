@@ -70,12 +70,13 @@ function Test-Digits([string]$address, [int]$width, [int]$height, [string]$selec
 
 # The job ends both, whatever happens here.
 [Own]::Begin()
+$env:PLAYPRINT_PAGE_ORIGIN = "http://localhost:$Web"
 try {
   $quiet = @{ NoNewWindow = $true; PassThru = $true }
   New-Item -ItemType Directory $place | Out-Null
   [void](Start-Process node "`"$root\node_modules\vite\bin\vite.js`" --port $Web --strictPort" -WorkingDirectory $root -RedirectStandardOutput "$place\vite.txt" -RedirectStandardError "$place\vite-errors.txt" @quiet)
   if (-not (Wait-For { try { (Invoke-WebRequest "http://localhost:$Web/preview.html" -UseBasicParsing).StatusCode -eq 200 } catch { $false } } 20)) { throw 'No preview server' }
-  [void](Start-Process $edge "--headless=new --remote-debugging-port=$Port --user-data-dir=`"$place\edge`" --no-first-run --window-size=1280,800 about:blank" -RedirectStandardError "$place\edge.txt" @quiet)
+  [void](Start-Process $edge "--headless=new --remote-debugging-port=$Port --user-data-dir=`"$place\edge`" --no-first-run --window-size=1280,800 http://localhost:$Web/preview.html" -RedirectStandardError "$place\edge.txt" @quiet)
 
   Open-State 'state=playing&theme=light'
   foreach ($screen in 'overview', 'games', 'settings') { Open-Screen $screen; Check "Screen $screen, nothing too wide" (Test-Fits) }

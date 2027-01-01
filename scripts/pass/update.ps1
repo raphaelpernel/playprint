@@ -2,20 +2,17 @@
 # a new installation. All with the test identity and invented data.
 
 function Copy-Fixture([string]$file) {
-  New-Item -ItemType Directory -Force $data | Out-Null
   Copy-Item "$PSScriptRoot\..\..\crates\playprint-core\tests\data\$file" "$data\playprint.db"
 }
 function Read-Settled {
   [void](Wait-For { -not (Get-Overview).detecting })
   Get-Overview
 }
-function Get-Startup { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).'Playprint Test' }
 function Get-Ignored($overview) { ($overview.games | Where-Object ignored | ForEach-Object name) -join ', ' }
 
 # As the player does: "Ne pas désinstaller", then the next pages. Leaves the new
 # version open and returns it.
 function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$schema, [int]$games, [long]$ms) {
-  Use-EmptyStores
   Install-Setup $setup
   Check "$version est installée" ((Get-ItemProperty $entry).DisplayVersion -eq $version)
   Copy-Fixture $fixture
@@ -43,19 +40,13 @@ function Test-Update {
   # The version some players still have, then the last one.
   $process = Update-From $Older '0.1.0' 'lot-1.db' 1 3 5444123
   Close-App $process
-  Clear-Test
+  Reset-Test
   $process = Update-From $Old '0.2.0' 'lot-2b.db' 3 5 15300821
   Check 'Le jeu ignoré est là' ((Get-Ignored (Get-Overview)) -ceq 'Vieux Donjon')
 
-  # Hidden start: what Windows would run, without restarting the PC.
-  Open-Screen 'settings'
-  Click '#startup'
-  $wanted = "`"$installed`" --hidden"
-  $written = Wait-For { Get-Startup }
-  Check "L'option écrit sa ligne dans la liste de Windows" ($written -ceq $wanted)
+  # Hidden start: the command Windows would run, without ever writing it there.
   Close-App $process
   $front = [Win]::GetForegroundWindow()
-  if ($written -cne $wanted) { throw 'The startup entry is not the expected one: it is not run.' }
   $process = Open-App $installed '--hidden' -Hidden
   [Guard]::Rest(2500)
   Check 'Démarrage masqué : aucune fenêtre, rien ne passe devant' ([Win]::Find($process.Id, $windowClass, $true) -eq [IntPtr]::Zero -and [Win]::Owner([Win]::GetForegroundWindow()) -ne $process.Id) $(if ([Win]::GetForegroundWindow() -eq $front) { 'même fenêtre devant' })
@@ -69,9 +60,9 @@ function Test-Update {
   $hash = (Get-FileHash "$data\playprint.db").Hash
   Uninstall-App '/S'
   Check 'Désinstallée : programme et raccourcis partis' (-not (Test-Path $install) -and -not (Test-Path $entry) -and -not (Get-Shortcuts))
-  Check 'La ligne de démarrage est partie' (-not ((Get-TestPlaces).Lists | Where-Object { Test-Entry $_ $name }))
+  Check "Rien n'a été écrit dans la liste de démarrage de Windows" (-not ((Get-TestPlaces).Lists | Where-Object { Test-Entry $_ $name }))
   Check 'Les données restent, intactes' ((Get-FileHash "$data\playprint.db").Hash -eq $hash)
-  Clear-Test
+  Reset-Test
 
   # A new player.
   Install-Setup $New

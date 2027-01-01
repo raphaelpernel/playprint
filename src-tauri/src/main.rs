@@ -7,6 +7,7 @@ mod covers;
 mod data;
 mod detection;
 mod gate;
+mod reach;
 mod share;
 mod snap;
 mod startup;
@@ -125,7 +126,9 @@ fn main() {
             app.manage(Startup::new(
                 window::product_name(app.handle()),
                 &std::env::current_exe()?,
-                Box::new(Registry::of_this_user()),
+                reach::entries(&app.config().identifier, || {
+                    Box::new(Registry::of_this_user())
+                }),
             ));
             update::prepare(app.handle());
             window::prepare(app.handle(), startup::is_hidden(std::env::args()))?;

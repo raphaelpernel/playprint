@@ -1,5 +1,15 @@
 ﻿# What the pass may touch, what it must not, and when it must not start.
 # Nothing runs when this file is read.
+#
+# A pass works in a folder of its own, new and with a random name, in
+# `.validation/pass`. Three places must be elsewhere, because Windows or the app says
+# where: the data of the test version and two registry keys. They are made only if
+# their name is free. Each holds a mark: which pass made it, and which place it is.
+# The mark of the folder of the pass is its journal: it goes last, once the three
+# others are settled. In doubt a place is kept and named, never deleted.
+#
+# This is for accidents: a crash, a kill, something left or already there. Not for a
+# program that would replace our folders between two lines.
 
 # The folders everything below starts from, as Windows knows them. The app and the
 # scripts read the environment: another answer there is a reason to stop.
@@ -24,131 +34,162 @@ function Get-TestPlaces($roots = (Get-Roots)) {
   $run = "$($roots.Registry)\Microsoft\Windows\CurrentVersion"
   @{
     Roots = $roots
+    # What a pass makes, and removes.
+    Made = @("$($roots.Local)\fr.playprint.desktop.test", "$run\Uninstall\Playprint Test", "$($roots.Registry)\Playprint Test")
     Folders = @("$($roots.Local)\Playprint Test", "$($roots.Local)\fr.playprint.desktop.test", "$($roots.Roaming)\fr.playprint.desktop.test")
     Keys = @("$run\Uninstall\Playprint Test", "$($roots.Registry)\Playprint Test")
+    # Never written: a setup is started with /NS, and no block turns the startup on.
     Lists = @("$run\Run", "$run\Explorer\StartupApproved\Run")
-    # The two files the setup creates, and what they start.
     Links = @("$($roots.Programs)\Playprint Test.lnk", "$($roots.Desktop)\Playprint Test.lnk")
-    Target = "$($roots.Local)\Playprint Test\playprint-test.exe"
   }
-}
-# True for a link too, even one that leads nowhere.
-function Test-There([string]$path) {
-  try { [void][IO.File]::GetAttributes($path); $true } catch { $false }
-}
-# Deletes a file or a folder with what it holds. A junction or a symbolic link, at
-# the top or inside, is removed itself: what it points to is never opened.
-# What cannot be deleted stays, and the caller looks at what is left.
-function Remove-Tree([string]$path) {
-  Assert-Root $path
-  # This form has no limit of length: a page's cache goes deep.
-  Remove-Entry "\\?\$path"
-}
-function Remove-Entry([string]$path) {
-  try {
-    $about = [IO.File]::GetAttributes($path)
-    if (-not ($about -band [IO.FileAttributes]::Directory)) {
-      if ($about -band [IO.FileAttributes]::ReadOnly) { [IO.File]::SetAttributes($path, 'Normal') }
-      [IO.File]::Delete($path)
-      return
-    }
-    if (-not ($about -band [IO.FileAttributes]::ReparsePoint)) {
-      foreach ($one in [IO.Directory]::GetFileSystemEntries($path)) { Remove-Entry $one }
-    }
-    # Never recursive: a folder that still holds something refuses.
-    [IO.Directory]::Delete($path, $false)
-  } catch { }
 }
 function Test-Entry([string]$list, [string]$value) {
   $key = Get-Item -LiteralPath $list -ErrorAction SilentlyContinue
   [bool]($key -and $key.GetValueNames() -contains $value)
 }
-# What a shortcut starts, or nothing if Windows cannot read it.
-function Get-LinkTarget([string]$link) {
-  try { (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath } catch { }
+# What it holds, as text. Only to be compared: it names a path.
+function Get-EntryText([string]$list, [string]$value) {
+  $key = Get-Item -LiteralPath $list -ErrorAction SilentlyContinue
+  if ($key) { @($key.GetValue($value, $null, 'DoNotExpandEnvironmentNames')) -join ' ' }
 }
-# What is there of the test identity, as text. A shortcut of that name counts
-# whatever it starts: the setup would write over it.
-function Get-Left($places) {
-  @($places.Folders + $places.Links | Where-Object { Test-There $_ }) +
+# True for a link too, even one that leads nowhere.
+function Test-There([string]$path) { [IO.File]::Exists($path) -or [IO.Directory]::Exists($path) }
+function Test-Key([string]$path) { $path.StartsWith('HKCU:\') }
+# Whatever has a name of the test version, as text.
+function Get-Taken($places) {
+  @(@($places.Folders) + @($places.Links) | Where-Object { Test-There $_ }) +
   @($places.Keys | Where-Object { Test-Path -LiteralPath $_ }) +
   @($places.Lists | Where-Object { Test-Entry $_ 'Playprint Test' } | ForEach-Object { "$_ > Playprint Test" })
 }
-# Each place must be, letter for letter, the one worked out again from its roots.
-# Otherwise nothing at all is deleted.
-function Assert-TestPlaces($places) {
-  $expected = Get-TestPlaces $places.Roots
-  foreach ($kind in 'Folders', 'Keys', 'Lists', 'Links', 'Target') {
-    if (($places[$kind] -join '|') -cne ($expected[$kind] -join '|')) { throw "Not the places of the test identity: $($places[$kind] -join ', ')" }
-  }
-}
-# Works after a stop: it asks nothing of the guard.
-function Clear-Places($places, [int]$tries = 20) {
-  Assert-TestPlaces $places
-  for ($try = 0; $try -lt $tries -and (Get-Left $places); $try++) {
-    if ($try) { Start-Sleep -Milliseconds 250 }
-    foreach ($one in $places.Folders) { if (Test-There $one) { Remove-Tree $one } }
-    foreach ($one in $places.Keys) {
-      if (Test-Path -LiteralPath $one) { Remove-Item -LiteralPath $one -Recurse -Force -ErrorAction SilentlyContinue }
+
+$markName = 'passage-de-test.txt'
+$passName = '^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}\z'
+function Get-MarkText([string]$pass, [string]$place) { "playprint-pass`r`n$pass`r`n$place`r`n" }
+# absent, ours, other, or unreadable, which is not absent. A link is never ours.
+function Get-State([string]$pass, [string]$place) {
+  try {
+    if (Test-Key $place) {
+      $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($place.Substring(6))
+      if (-not $key) { return 'absent' }
+      try { $said = $key.GetValue($markName) } finally { $key.Close() }
+    } else {
+      if ([IO.File]::GetAttributes($place) -band [IO.FileAttributes]::ReparsePoint) { return 'other' }
+      $said = [IO.File]::ReadAllText("$place\$markName")
     }
-    foreach ($list in $places.Lists) {
-      if (Test-Entry $list 'Playprint Test') { Remove-ItemProperty -LiteralPath $list -Name 'Playprint Test' -ErrorAction SilentlyContinue }
-    }
-    foreach ($link in $places.Links) {
-      # One that starts something else is not ours: it stays, and is reported. An
-      # empty one starts nothing: a setup was killed while it wrote it.
-      if ((Test-There $link) -and ((Get-LinkTarget $link) -eq $places.Target -or (Get-Item -LiteralPath $link).Length -eq 0)) { Remove-Tree $link }
-    }
-  }
+  } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+    return $(if (Test-There $place) { 'other' } else { 'absent' })
+  } catch { return 'unreadable' }
+  if ([string]::Equals("$said", (Get-MarkText $pass $place), [StringComparison]::Ordinal)) { 'ours' } else { 'other' }
 }
-# What the pass makes in its own report folder, besides the report and captures.
-# The setup started by the app itself leaves its files in the last one.
-function Clear-Work([string]$out) {
-  foreach ($one in 'invente', 'sans-boutique', 'temporaire') { if (Test-There "$out\$one") { Remove-Tree "$out\$one" } }
+# Makes a place that is not there, with its mark first.
+function Add-Place([string]$pass, [string]$place) {
+  # Refused by Windows when the name is taken, whatever has it.
+  New-Item $place -ErrorAction Stop -ItemType $(if (Test-Key $place) { 'Key' } else { 'Directory' }) | Out-Null
+  $text = Get-MarkText $pass $place
+  if (Test-Key $place) { New-ItemProperty -LiteralPath $place $markName -Value $text | Out-Null } else { [IO.File]::WriteAllText("$place\$markName", $text) }
 }
-# `-Clean`: whatever a killed pass left, at any step. These names belong to the
-# test version only, so nothing else has to say that it was ours.
-function Invoke-Clean($places, [string]$out, [int]$tries = 20) {
-  $found = @(Get-Left $places)
-  Clear-Places $places $tries
-  Clear-Work $out
-  $left = @(Get-Left $places)
-  if ($left) {
-    "Il reste : $($left -join ', ')"
-    if (Get-Process playprint-test -ErrorAction SilentlyContinue) { 'La version de test est ouverte. Ferme-la, puis relance ce nettoyage.' }
-    elseif ($left | Where-Object { $_ -in $places.Links }) { "Un raccourci de ce nom qui n'ouvre pas la version de test est laissé tel quel." }
-  } elseif ($found) { "Nettoyé : $($found -join ', ')" }
-  else { 'Rien ne reste de la version de test.' }
+function New-Pass([string]$base) {
+  [void][IO.Directory]::CreateDirectory($base)
+  $pass = "$base\$((Get-Date).ToString('yyyyMMdd-HHmmss'))-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+  Add-Place $pass $pass
+  $pass
 }
 
-# Why nothing may be installed in the folder of the test version, or nothing.
-# Asked before the pass starts, then again right before the first write.
-function Get-SpotRefusal($places, $player) {
-  try { Assert-TestPlaces $places } catch { return "$_" }
-  $folder = $places.Folders[0]
-  $taken = @($folder; $places.Links | Where-Object { $_ }) | Where-Object { Test-There $_ }
-  $taken = @($taken) + @($places.Keys | Where-Object { Test-Path -LiteralPath $_ }) + @($places.Lists | Where-Object { Test-Entry $_ 'Playprint Test' })
-  if ($taken) { return "La place de la version de test est déjà prise : $($taken -join ', ')" }
-  # Through a link, the setup would write somewhere else.
-  for ($up = Split-Path $folder; $up; $up = Split-Path $up) {
-    if ([IO.File]::GetAttributes($up) -band [IO.FileAttributes]::ReparsePoint) { return "Ce dossier mène ailleurs : $up" }
-  }
-  # Where the player's own Playprint is, and where Windows says that it is.
-  $own = @(Split-Path $player.App)
-  $said = "$((Get-ItemProperty -LiteralPath $player.Entry -ErrorAction SilentlyContinue).UninstallString)".Trim('"')
-  if ($said) { $own += Split-Path $said }
-  foreach ($one in $own) {
-    if ("$one\".StartsWith("$folder\", 'OrdinalIgnoreCase') -or "$folder\".StartsWith("$one\", 'OrdinalIgnoreCase')) { return "Le Playprint installé est à cet endroit : $one" }
-  }
+# A folder and what it holds. Links go without being entered, and what Windows
+# refuses stays: no attribute is changed, a file may have another name elsewhere.
+function Remove-Tree([string]$path) {
+  Assert-Root $path
+  # This form has no limit of length: a page's cache goes deep.
+  Remove-Inside "\\?\$path"
 }
-# After the old version is there, before the new one: a setup follows this entry.
-function Test-Spot($places) {
-  $said = "$((Get-ItemProperty -LiteralPath $places.Keys[0] -ErrorAction SilentlyContinue).UninstallString)"
-  $said -ceq "`"$($places.Folders[0])\uninstall.exe`"" -and (Test-There $places.Target)
+function Remove-Inside([string]$folder) {
+  try {
+    if (-not ([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint)) {
+      foreach ($one in [IO.Directory]::GetDirectories($folder)) { Remove-Inside $one }
+      foreach ($one in [IO.Directory]::GetFiles($folder)) { try { [IO.File]::Delete($one) } catch { } }
+    }
+    [IO.Directory]::Delete($folder)
+  } catch { }
 }
-# Both setups come from the sources that are here, and from nothing else.
-function Get-SourceRefusal([string]$made, [string]$now) {
-  if ($made -cne $now -or $now -notmatch '^[0-9a-f]{40}$') { return "Les installations d'essai ne viennent pas exactement de ce commit. Refais-les : npm run update:build" }
+# Only what this pass made. Its mark goes last, once it is read again.
+function Remove-Place([string]$pass, [string]$place) {
+  if ((Get-State $pass $place) -ne 'ours') { return }
+  try {
+    if (Test-Key $place) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($place.Substring(6)); return }
+    foreach ($one in [IO.Directory]::GetFileSystemEntries($place)) {
+      if ([IO.Directory]::Exists($one)) { Remove-Tree $one } elseif ($one -ne "$place\$markName") { try { [IO.File]::Delete($one) } catch { } }
+    }
+    if ([IO.Directory]::GetFileSystemEntries($place).Count -eq 1 -and (Get-State $pass $place) -eq 'ours') {
+      [IO.File]::Delete("$place\$markName"); [IO.Directory]::Delete($place)
+    }
+  } catch { }
+}
+# The three places outside of the folder of the pass. Works after a stop: it asks
+# nothing of the guard. True once none of them can still be ours.
+function Clear-Made($places, [string]$pass, [int]$tries = 20) {
+  for ($try = 0; $try -lt $tries; $try++) {
+    if ($try) { Start-Sleep -Milliseconds 250 }
+    foreach ($one in $places.Made) { Remove-Place $pass $one }
+    if (-not ($places.Made | Where-Object { (Get-State $pass $_) -in 'ours', 'unreadable' })) { return $true }
+  }
+  $false
+}
+function Get-PassFolders([string]$base) { if (Test-There $base) { [IO.Directory]::GetFileSystemEntries($base) } }
+# A folder of a pass whose journal says something else, or nothing.
+function Get-Damaged([string]$base) {
+  Get-PassFolders $base | Where-Object { (Split-Path $_ -Leaf) -cmatch $passName -and (Get-State $_ $_) -ne 'ours' }
+}
+# `-Clean`: every pass of this workspace, ended or killed, captures included.
+function Invoke-Clean($places, [string]$base, [int]$tries = 20) {
+  foreach ($pass in Get-PassFolders $base) {
+    if ((Split-Path $pass -Leaf) -cnotmatch $passName -or (Get-State $pass $pass) -ne 'ours') { "Laissé tel quel, rien ne prouve que c'est un passage : $pass"; continue }
+    # Its journal stays as long as something outside may need it.
+    if (Clear-Made $places $pass $tries) { Remove-Place $pass $pass }
+    if (Test-There $pass) { "Pas encore enlevé, un fichier est ouvert, protégé ou illisible. Relance ce nettoyage : $pass" } else { "Enlevé : $pass" }
+  }
+  foreach ($one in Get-Taken $places) { "Laissé tel quel, aucun passage d'ici ne l'a fait : $one" }
+}
+
+# The player's own terminal may have given these to the pass, which must not follow
+# them: other stores, downloads, another WebView, a proxy between the app and this PC.
+function Clear-TestEnvironment {
+  Get-ChildItem Env: | Where-Object { $_.Name -match '^(PLAYPRINT_|WEBVIEW2_)|^(HTTP|HTTPS|ALL|NO)_PROXY$|^(NODE_OPTIONS|NODE_USE_ENV_PROXY|REQUEST_METHOD)$' } |
+    ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null) }
+  # The client of the app asks Windows for its proxy too, except for these.
+  $env:NO_PROXY = '127.0.0.1,localhost'
+}
+# The page of the test version only shows what it holds. WebView would ask Microsoft
+# about itself: it is sent to a proxy that does not exist. No value holds a space.
+function Get-WebviewArguments([int]$port) {
+  "--remote-debugging-port=$port --disable-background-networking --disable-component-update --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=localhost;*.localhost;127.0.0.1"
+}
+# Where Tauri's setup looks for WebView, in the same order. Without it, a setup of
+# 0.1.0 or 0.2.0 would download it and install it for the whole PC.
+function Get-WebviewPlaces {
+  $id = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+  "HKLM:\SOFTWARE\WOW6432Node\$id", "HKCU:\SOFTWARE\$id"
+}
+function Get-WebviewRefusal([string[]]$places) {
+  foreach ($one in $places) {
+    $version = "$((Get-ItemProperty -LiteralPath $one -ErrorAction SilentlyContinue).pv)"
+    if ($version -and $version -ne '0.0.0.0') { return }
+  }
+  'WebView2 manque sur ce PC : une installation irait le chercher sur Internet.'
+}
+# What `npm run update:build` puts together, and seals in `essai.json`.
+$tryFiles = 'Playprint Test_9.0.0_x64-setup.exe', 'Playprint Test_9.1.0_x64-setup.exe', 'Playprint Test_9.1.0_x64-setup.exe.sig', '9.0.0.nsi', '9.1.0.nsi'
+# These setups come from the sources that are here, not one byte has changed since,
+# and their generated scripts are kept beside and do not install WebView.
+function Get-SourceRefusal([string]$folder, [string]$now) {
+  $again = 'Refais-les : npm run update:build'
+  try { $made = [IO.File]::ReadAllText("$folder\essai.json") | ConvertFrom-Json } catch { return "Les installations d'essai manquent, ou leur liste est illisible. $again" }
+  if ("$($made.commit)" -cne $now -or $now -notmatch '^[0-9a-f]{40}$') { return "Les installations d'essai ne viennent pas exactement de ce commit. $again" }
+  foreach ($name in $tryFiles) {
+    $said = "$($made.files.$name)"
+    if (-not (Test-Path -LiteralPath "$folder\$name")) { return "Il manque un fichier de l'essai : $name. $again" }
+    if (-not $said -or (Get-FileHash -LiteralPath "$folder\$name" -Algorithm SHA256).Hash -ne $said) { return "Un fichier de l'essai a changé depuis sa construction : $name. $again" }
+    if ($name -like '*.nsi' -and [IO.File]::ReadAllText("$folder\$name") -notmatch '(?m)^!define INSTALLWEBVIEW2MODE ""\r?$') { return "Une installation d'essai pourrait télécharger WebView2 : $name. $again" }
+  }
 }
 # As an administrator, the setup would open the app through Windows' own shell: it
 # would lose its invented stores, and the pass could not close it.
@@ -156,26 +197,6 @@ function Test-Administrator {
   $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
   $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-# From the click until another Playprint is there and the old one is gone. `$look`
-# says what runs now: the numbers of the Playprints, and whether the setup is seen.
-function Watch-Replacement([int]$old, [scriptblock]$look, [int]$seconds = 60) {
-  $seen = [pscustomobject]@{ Most = 0; Setup = $false; Closed = $false; Next = 0; Seconds = 0.0 }
-  $clock = [Diagnostics.Stopwatch]::StartNew()
-  while ($clock.Elapsed.TotalSeconds -lt $seconds) {
-    $now = & $look
-    $apps = @($now.Apps)
-    $seen.Most = [Math]::Max($seen.Most, $apps.Count)
-    if ($now.Setup) { $seen.Setup = $true }
-    # A moment without any: the old one really closed first.
-    if (-not $apps.Count) { $seen.Closed = $true }
-    $next = @($apps | Where-Object { $_ -ne $old })
-    if ($next.Count -and $old -notin $apps) { $seen.Next = $next[0]; break }
-    [Guard]::Rest(50)
-  }
-  $seen.Seconds = $clock.Elapsed.TotalSeconds
-  $seen
-}
-
 # One pass or one cleaning at a time on this PC, wherever it is started from.
 # Windows makes this name only if nobody has it, and frees it with the process.
 # Nothing is returned when somebody else has it.
@@ -205,6 +226,8 @@ function Get-PlayerState($places, [int[]]$running) {
     'version' = "$((Get-ItemProperty -LiteralPath $places.Entry -ErrorAction SilentlyContinue).DisplayVersion)"
     'program' = & $about $places.App
     'startup entry' = ($places.Lists | ForEach-Object { Test-Entry $_ 'Playprint' }) -join ' '
+    # Never written in the report: it holds a path.
+    'startup command' = ($places.Lists | ForEach-Object { Get-EntryText $_ 'Playprint' }) -join ' | '
     # Where its setup remembers its folder.
     'setup memory' = (Get-ChildItem -LiteralPath $places.Memory -ErrorAction SilentlyContinue | ForEach-Object { "$($_.PSChildName)=$($_.GetValue(''))" } | Sort-Object) -join ' '
     # `Playprint.lnk` only: `Playprint Test.lnk` is ours.
@@ -218,7 +241,7 @@ function Get-PlayerState($places, [int[]]$running) {
 # What is not as it was. His own Playprint is closed when the pass starts, so
 # nothing of it may change, and it must still be closed.
 function Compare-PlayerState($before, $after) {
-  foreach ($what in 'version', 'program', 'startup entry', 'setup memory', 'shortcuts', 'data file', 'data written') {
+  foreach ($what in 'version', 'program', 'startup entry', 'startup command', 'setup memory', 'shortcuts', 'data file', 'data written') {
     if ($before[$what] -cne $after[$what]) { $what }
   }
   if ($before.running.Count -or $after.running.Count) { 'running' }
@@ -232,18 +255,18 @@ function Write-PlayerState($state) {
 function Get-PlayerProcesses { @(Get-Process playprint -ErrorAction SilentlyContinue | ForEach-Object Id) }
 
 $quietSeconds = 120
-# Why the pass must not start, or nothing. `Playing` is the word of
+# Every reason why the pass must not start, or nothing. `Playing` is the word of
 # `examples/playing.rs`; anything unexpected is a reason.
-function Get-Refusal([string]$Playing, [bool]$FullScreen, [double]$IdleSeconds, [int[]]$Installed) {
+function Get-Refusals([string]$Playing, [bool]$FullScreen, [double]$IdleSeconds, [int[]]$Installed) {
   # First, since only the player can do something about it. Never closed from here.
-  if ($Installed) { return "Ton Playprint est ouvert. Quitte-le d'abord : clic droit sur son icône près de l'horloge, puis « Quitter ». Le passage ne le ferme jamais lui-même." }
-  if ($FullScreen) { return 'Un programme est en plein écran.' }
+  if ($Installed) { "Ton Playprint est ouvert. Quitte-le d'abord : clic droit sur son icône près de l'horloge, puis « Quitter ». Le passage ne le ferme jamais lui-même." }
+  if ($FullScreen) { 'Un programme est en plein écran.' }
   switch -CaseSensitive ($Playing) {
     'nobody' { }
-    'game' { return 'Un jeu est ouvert.' }
-    'launcher' { return 'Un lanceur de jeux est au premier plan.' }
-    'unknown' { return "Windows refuse de dire quel programme est ouvert : c'est peut-être un jeu." }
-    default { return "Impossible de savoir si quelqu'un joue." }
+    'game' { 'Un jeu est ouvert.' }
+    'launcher' { 'Un lanceur de jeux est au premier plan.' }
+    'unknown' { "Windows refuse de dire quel programme est ouvert : c'est peut-être un jeu." }
+    default { "Impossible de savoir si quelqu'un joue." }
   }
-  if ($IdleSeconds -lt $quietSeconds) { return "La souris ou le clavier a servi il y a $([int][Math]::Floor($IdleSeconds)) s. Il faut $quietSeconds s sans rien toucher." }
+  if ($IdleSeconds -lt $quietSeconds) { "La souris ou le clavier a servi il y a $([int][Math]::Floor($IdleSeconds)) s. Il faut $quietSeconds s sans rien toucher." }
 }

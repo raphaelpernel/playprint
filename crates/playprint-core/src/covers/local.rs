@@ -39,6 +39,14 @@ impl Caches {
         }
     }
 
+    /// No store at all: an incomplete path is never opened.
+    pub fn none() -> Self {
+        Self {
+            steam: None,
+            battle_net: PathBuf::new(),
+        }
+    }
+
     /// Invented stores, for validations: `Steam` and `LocalAppData`.
     pub fn under(root: &Path) -> Self {
         Self {
@@ -430,6 +438,13 @@ pub(super) mod tests {
         }
         let images = Caches::under(root.path()).battle_net_images("diablo4", &Cancel::default());
         assert!(images.is_empty());
+    }
+
+    #[test]
+    fn without_any_store_nothing_is_looked_for() {
+        let none = Caches::none();
+        assert!(none.steam_images(900_001, Kind::Cover).is_empty());
+        assert_ne!(Place::of(&none.battle_net), Place::Local);
     }
 
     #[test]
