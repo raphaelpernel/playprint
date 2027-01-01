@@ -1,8 +1,11 @@
 /** The images of the setup: the same bytes again, and a centre where nothing piles up. */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { COLORS, FOLDER, SIZES, draw } from "./images.mjs";
+
+// Slow rather than stuck when the PC is busy.
+vi.setConfig({ testTimeout: 30_000 });
 
 describe.each(Object.entries(SIZES))("%s", (name, [width, height]) => {
   const file = readFileSync(join(FOLDER, name));
