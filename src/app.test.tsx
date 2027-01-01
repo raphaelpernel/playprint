@@ -780,7 +780,7 @@ test("the first launch asks, and only its last step answers", async () => {
   expect(answers).toEqual([null, false]);
 });
 
-test("the licences give Playprint's first, and the long ones when asked", async () => {
+test("the licences give Playprint's first, and the long ones when asked", { timeout: 30_000 }, async () => {
   await click("#nav-settings");
   await click("#licences");
   const titles = () => [...document.querySelectorAll(".licences h3")].map((h) => h.textContent);
@@ -803,7 +803,9 @@ test("the licences give Playprint's first, and the long ones when asked", async 
   expect(document.activeElement).toBe(texts);
 
   await click("#other-licences");
-  await act(() => vi.waitFor(() => expect(texts.textContent).toContain("Notices of what others made")));
+  // Half a megabyte to read and transform: more than a second on a busy PC.
+  const loaded = () => expect(texts.textContent).toContain("Notices of what others made");
+  await act(() => vi.waitFor(loaded, { timeout: 20_000 }));
   expect(texts.textContent).toContain("Mozilla Public License");
   expect(find("#other-licences")).toBeNull();
   expect(document.activeElement).toBe(texts);
