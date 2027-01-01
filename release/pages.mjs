@@ -9,9 +9,10 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makensis, run } from "./nsis.mjs";
 import { NEW, OLD } from "./try-server.mjs";
+import { unpack } from "./unpack.mjs";
 
 /** What Tauri wrote for the last setup: `npm run update:build`, or any other build. */
-const MADE = "target/release/nsis/x64";
+export const MADE = "target/release/nsis/x64";
 
 /** The same pages, and no instruction that writes, registers or opens anything. The only
  *  thing left is what Modern UI does by itself: the language, in the key given here. */
@@ -43,17 +44,28 @@ export function harmless(script, { version, key, uninstaller, words }) {
   return text;
 }
 
-/** Two programs and their uninstaller, in this folder. */
+/** What any program of NSIS holds, even an empty one: the language and the folders of
+ *  Windows, which it only reads. Nothing in a script can take them away. */
+export const OF_NSIS = ["Control Panel\\International", "Control Panel\\Desktop\\ResourceLocale", "Software\\Microsoft\\Windows\\CurrentVersion"];
+
+/** The keys of the registry that a compiled program names, and that are not ours. */
+export function foreignKeys(content, key) {
+  const named = [content, content.subarray(1)].flatMap(
+    (bytes) => bytes.toString("utf16le", 0, bytes.length & ~1).match(/(?:software|system|hardware|control panel)\\[\x20-\u024f]*/gi) ?? [],
+  );
+  return [...new Set(named)].filter((one) => one !== key && !one.startsWith(`${key}\\`));
+}
+
+/** Two programs and their uninstaller, in this folder. Gives what each one holds. */
 export function buildPages(folder, key) {
   if (!makensis || !existsSync(join(MADE, "installer.nsi"))) throw new Error("Tauri has not made a setup of the tests here yet: npm run update:build");
   mkdirSync(folder);
+  const programs = [];
   for (const version of [OLD, NEW]) {
     const own = join(folder, version);
     cpSync(MADE, own, { recursive: true });
-    // It looks for an old kind of setup among the programs of this PC: it only reads, and
-    // the time it takes is part of what a page is.
-    const reinstall = join(own, "pages/reinstall.nsh");
-    writeFileSync(reinstall, readFileSync(reinstall, "utf8").replaceAll('HKLM "${WINDOWSUNINSTKEY}', 'HKLM "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'));
+    // It asks Windows for WebView, and has no page. Our words name what it declares.
+    writeFileSync(join(own, "webview2.nsh"), "Var Webview2DownloadResult\nVar Webview2InstallExitCode\n");
     const words = join(own, "French.nsh");
     writeFileSync(words, `\ufeff${readFileSync("src-tauri/installer/French.nsh", "utf8")}`);
     const script = join(own, "installer.nsi");
@@ -62,7 +74,14 @@ export function buildPages(folder, key) {
     const made = run(makensis, "/V2", "/INPUTCHARSET", "UTF8", script);
     if (made.status !== 0) throw new Error(made.stdout + made.stderr);
     copyFileSync(join(own, `pages-${version}.exe`), join(folder, `pages-${version}.exe`));
+    for (const name of [`pages-${version}.exe`, `uninstall-${version}.exe`]) programs.push({ name, content: unpack(readFileSync(join(folder, name))) });
   }
+  // Whatever was included: asked of what was compiled, and before anything is run.
+  for (const { name, content } of programs) {
+    const real = foreignKeys(content, key).filter((one) => !OF_NSIS.includes(one));
+    if (real.length > 0) throw new Error(`${name} names keys of this PC: ${real.join(", ")}`);
+  }
+  return programs;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

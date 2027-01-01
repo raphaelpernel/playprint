@@ -16,7 +16,7 @@ Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\..\guard.cs",
 . "$PSScriptRoot\try.ps1"
 . "$PSScriptRoot\pages.ps1"
 $root = [IO.Path]::GetFullPath("$PSScriptRoot\..\..")
-$registry = "HKCU:\Software\playprint-pages-$PID"
+$registry = "HKCU:\Software\playprint-pages-$([guid]::NewGuid().ToString('N'))"
 # As long as those of a pass.
 $Out = New-Pass "$root\.validation\probe"
 $report = "$Out\rapport.txt"
@@ -90,6 +90,8 @@ function Test-BlackEdge([string]$file) {
 
 $made = 0; $tryFailed = ''; $tryDone = $false; $why = ''; $since = @{}; $steps = @(); $part = ''; $bad = @('it did not start')
 try {
+  # Refused if it is there, and marked: only this run removes it.
+  Add-Place $Out $registry
   & node "$root\release\pages.mjs" "$Out\sonde" "$($registry.Substring(6))" | Out-Null
   if ($LASTEXITCODE) { throw 'The pages could not be made.' }
   $install = New-Own 'programme'; $installed = "$install\playprint-test.exe"
@@ -127,7 +129,7 @@ try {
   $scale = [Hidden]::Dpi
   "`r`nScale of these pages: $([int]($scale / 96 * 100)) %. $($pictures.Count) pictures, nothing on the desktop of the player in $([Hidden]::Looks) looks."
 } finally {
-  if (Test-Path $registry) { Remove-Item -Recurse -Force $registry }
+  Remove-Place $Out $registry
   Remove-Tree $Out
 }
 if ($bad) { "FAIL  $($bad -join "`nFAIL  ")" } else { 'OK    The watcher goes through every real page' }

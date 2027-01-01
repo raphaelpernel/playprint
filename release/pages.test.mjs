@@ -1,6 +1,10 @@
 /** The pages that are shown out of sight must not be able to install anything. */
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vitest";
-import { harmless } from "./pages.mjs";
+import { compile, makensis } from "./nsis.mjs";
+import { MADE, OF_NSIS, buildPages, foreignKeys, harmless } from "./pages.mjs";
 import { template } from "./template.mjs";
 
 const how = { version: "9.0.0", key: "Software\\essai", uninstaller: "un.exe", words: "mots.nsh" };
@@ -27,3 +31,34 @@ test("never those of the real Playprint, nor of a script that changed", () => {
   const other = script("Playprint Test").replace("Section Install\n", "Section Setup\n");
   expect(() => harmless(other, how)).toThrow("Section Install");
 });
+
+test("a key of this PC is seen in what was compiled, whoever includes it", () => {
+  const text = (...lines) => Buffer.from(lines.join("\0"), "utf16le");
+  const real = "SOFTWARE\\Microsoft\\EdgeUpdate";
+  expect(foreignKeys(text("Software\\essai\\uninstall\\", "Un titre"), "Software\\essai")).toEqual([]);
+  expect(foreignKeys(text("Software\\essai\\uninstall", real), "Software\\essai")).toEqual([real]);
+  expect(foreignKeys(Buffer.concat([Buffer.from([1]), text(real)]), "Software\\essai")).toEqual([real]);
+  // Its name alone is not its place.
+  expect(foreignKeys(text("Software\\essai2\\a"), "Software\\essai")).toEqual(["Software\\essai2\\a"]);
+});
+
+test.skipIf(!makensis || !existsSync(join(MADE, "installer.nsi")))("the programs and their uninstaller, with all they include, know no key of this PC but those of NSIS", () => {
+  const folder = mkdtempSync(join(tmpdir(), "playprint-real-pages-"));
+  try {
+    // Those of NSIS, in the program itself and not in what it unpacks. The setups hold
+    // one more, which is their uninstaller.
+    const [script, empty] = ["vide.nsi", "vide.exe"].map((name) => join(folder, name));
+    writeFileSync(script, 'Unicode true\nSetCompressor /SOLID lzma\nRequestExecutionLevel user\nOutFile "${OUT}"\nSection\nSectionEnd\n');
+    expect(compile(script, { OUT: empty })).toBeNull();
+    expect(foreignKeys(readFileSync(empty), "Software\\essai").sort()).toEqual([...OF_NSIS].sort());
+
+    const programs = buildPages(join(folder, "sonde"), "Software\\essai");
+    expect(programs.map(({ name }) => name)).toEqual(["pages-9.0.0.exe", "uninstall-9.0.0.exe", "pages-9.1.0.exe", "uninstall-9.1.0.exe"]);
+    for (const { name, content } of programs) {
+      expect(foreignKeys(content, "Software\\essai").sort(), name).toEqual(name.startsWith("pages") ? [...OF_NSIS].sort() : []);
+      expect(content.includes(Buffer.from("Software\\essai\\", "utf16le")), name).toBe(true);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}, 30_000);

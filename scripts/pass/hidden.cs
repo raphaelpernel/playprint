@@ -47,7 +47,7 @@ public static class Hidden {
   // This thread works there from now on. It must not have had a window before.
   public static void Enter() {
     his = GetThreadDesktop(GetCurrentThreadId());
-    name = "playprint-pages-" + Process.GetCurrentProcess().Id;
+    name = "playprint-pages-" + Guid.NewGuid().ToString("N");
     desktop = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x10000000, IntPtr.Zero);
     if (desktop == IntPtr.Zero) throw new Win32Exception();
     if (!SetThreadDesktop(desktop)) throw new Win32Exception();

@@ -103,12 +103,13 @@ function Add-Note([string]$what) {
   Write-Line "NOTE  $what"
 }
 # What the field of the folder holds, when it is not what was asked for. Each field of
-# that number, as it is: the report must be enough to know why.
+# that number, as it is, a second one that is empty or hidden too: the report must be
+# enough to know why. One that is alone and empty is a page that is being made.
 function Add-FolderNote($controls) {
-  $fields = @($controls | Where-Object { $_.Id -eq 1019 -and $_.Text })
-  if (-not $fields -or ($fields.Count -eq 1 -and $fields[0].Text -eq $install)) { return }
-  $seen = @($fields | ForEach-Object { "« $($_.Text) » ($($_.Class)$(if (-not $_.Shown) { ', caché' }))" }) -join ', '
-  Add-Note "Le dossier écrit sur la page n'est pas celui de l'essai. Attendu : « $install ». Lu : $seen. L'installateur refuse de lui-même tout autre dossier."
+  $fields = @($controls | Where-Object Id -eq 1019)
+  if (-not $fields -or ($fields.Count -eq 1 -and $fields[0].Text -in '', $install)) { return }
+  $seen = @($fields | ForEach-Object { "« $($_.Text) » ($($_.Class)$(if (-not $_.Shown) { ', caché' }), $($_.Text.Length) caractères)" }) -join ', '
+  Add-Note "Le dossier écrit sur la page n'est pas celui de l'essai, ou il est écrit deux fois. Attendu : « $install ». Lu : $seen. L'installateur refuse de lui-même tout autre dossier."
 }
 
 # One page, the first time it is there. Without its picture it is not shown yet: it is

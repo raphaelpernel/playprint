@@ -237,7 +237,7 @@ try {
 
   # The setup refuses another folder by itself: a doubt here is written, with what was
   # asked for and what was read, and every page is still shown.
-  $bad = foreach ($case in @('another one', { $_.Text = 'C:\Ailleurs' }, '« C:\Ailleurs » (Edit)'), @('cut', { $_.Text = $install.Substring(3) }, "« $($install.Substring(3)) » (Edit)"), @('with a separator', { $_.Text += '\' }, "« $install\ » (Edit)")) {
+  $bad = foreach ($case in @('another one', { $_.Text = 'C:\Ailleurs' }, '« C:\Ailleurs » (Edit, 11 caractères)'), @('cut', { $_.Text = $install.Substring(3) }, "« $($install.Substring(3)) » (Edit, $($install.Length - 3) caractères)"), @('with a separator', { $_.Text += '\' }, "« $install\ » (Edit, $($install.Length + 1) caractères)")) {
     $said = Invoke-Pages @{ Touch = Edit-Page 'dossier' "$install*" $case[1] }
     $notes = @($fake.Said -like 'NOTE*')
     if ($said -cne 'Réussi' -or $fake.Pictures.Count -ne 11 -or $notes.Count -ne 1 -or -not $notes[0].Contains("Attendu : « $install »") -or -not $notes[0].Contains($case[2])) { "$($case[0]): $said, $($fake.Pictures.Count), $($notes -join ' / ')" }
@@ -245,7 +245,12 @@ try {
   Check 'A doubt about the folder is written with both values, and the pages go on' (-not $bad) ($bad -join ' / ')
   function Get-Notes([object[]]$controls) { $fake.Said = @(); $script:notes = @(); Add-FolderNote $controls; "$($fake.Said)" }
   $field = New-Control 1019 'Edit' $install; $other = New-Control 1019 'Static' 'autre' '' $false 0 0 $false
-  Check 'Two fields of that number are both written, and an empty one is not a doubt' ((Get-Notes $field, $other).Contains("« $install » (Edit), « autre » (Static, caché)") -and -not (Get-Notes $field) -and -not (Get-Notes (New-Control 1019 'Edit' ''))) (Get-Notes $field, $other)
+  $said = Get-Notes $field, $other
+  Check 'Two fields of that number are both written' $said.Contains("Lu : « $install » (Edit, $($install.Length) caractères), « autre » (Static, caché, 5 caractères).") $said
+  # The old script joined them with a space: one more, even empty, was another folder.
+  $said = Get-Notes $field, (New-Control 1019 'Edit' '' '' $false 0 0 $false)
+  Check 'So is a second one that is empty' $said.Contains("Lu : « $install » (Edit, $($install.Length) caractères), «  » (Edit, caché, 0 caractères).") $said
+  Check 'The right one alone, or an empty one alone, is not a doubt' (-not (Get-Notes $field) -and -not (Get-Notes (New-Control 1019 'Edit' '')))
   $said = Invoke-Pages @{ Course = @{ installation = 'bienvenue', 'dossier', 'parcourir', 'dossier', 'progression', 'fin' } }
   Check 'So is the list of folders' ($said -ceq 'Réussi' -and @($fake.Said -like 'NOTE*liste des dossiers*').Count -eq 1 -and $fake.Pictures.Count -eq 11) $said
   $bad = Test-Ends ([ordered]@{
@@ -292,6 +297,18 @@ try {
   [void][Test.Native]::DestroyWindow($top)
   Check 'Nor has one that is gone' (-not [Win]::TryShot($top, $file) -and -not (Test-Path $file))
   Check 'A window that is gone has nothing' ([Win]::Controls($top).Count -eq 0)
+
+  # The real pages out of sight (test-real.ps1): a key of their own, made by that run.
+  $probe = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScriptRoot\test-real.ps1"), [ref]$null, [ref]$null)
+  $name = "$($probe.EndBlock.Statements | Where-Object { "$($_.Left)" -eq '$registry' })"
+  $names = foreach ($turn in 1, 2) { & ([scriptblock]::Create("$name; `$registry")) }
+  Check 'The key of the probe is a new one each time' ($names[0] -cne $names[1] -and $names[0] -cmatch '^HKCU:\\Software\\playprint-pages-[0-9a-f]{32}$') "$names"
+  $commands = $probe.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { "$_" }
+  Check 'It is made by what refuses a name that is taken, and removed by its mark only' ('Add-Place $Out $registry' -in $commands -and 'Remove-Place $Out $registry' -in $commands -and -not ($commands -match '^Remove-Item.*\$registry')) ($commands -match 'registry' -join ' / ')
+  $taken = "$registry\prise"; [void](New-Item $taken); [void](New-Item "$taken\a lui")
+  $refused = try { Add-Place $Out $taken; $false } catch { $true }
+  Remove-Place $Out $taken
+  Check 'A key that was already there is refused, and left' ($refused -and (Test-Path "$taken\a lui"))
 
   # It never clicks. One box loses its tick, by `Untick` and nothing else.
   $text = [IO.File]::ReadAllText("$PSScriptRoot\pages.ps1")
