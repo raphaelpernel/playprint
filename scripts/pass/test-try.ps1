@@ -99,7 +99,7 @@ function Check([string]$what, [bool]$ok, [string]$detail = '') { if (-not $ok) {
 function Invoke-Try([hashtable]$change = @{}) {
   $sessions = 1..75 | ForEach-Object { @{ id = $_; game = $(if ($_ -le 60) { 1 } elseif ($_ -le 70) { 2 } else { 3 }); ms = 60000 + $_ } } | ForEach-Object { [pscustomobject]$_ }
   $script:fake = @{ Turn = 0; At = 0; Happens = { }; Started = 0; Ids = 0; Served = $true; App = $null; Apps = @(); Looks = @(); Setup = $false; Session = $false; Step = 0; Said = @(); Says = ''; Answers = 0; Slip = @('', 0, 0, ''); Do = @{}; Change = { }; Breaks = ''
-    Startup = 'off'; Theme = 'dark'; Early = { }; Late = { }; Version = '9.0.0'; Sessions = $sessions; Update = @{ failure = $null; checking = $false; automatic = $false; phase = @{ kind = 'idle' }; offer = $null } }
+    Startup = 'off'; Theme = 'dark'; Early = { }; Late = { }; Version = '9.0.0'; Sessions = $sessions; Update = @{ failure = $null; cancelled = $false; checking = $false; automatic = $false; phase = @{ kind = 'idle' }; offer = $null } }
   foreach ($one in $change.Keys) { $fake[$one] = $change[$one] }
   Set-ItemProperty $entry DisplayVersion '9.0.0'; Set-ItemProperty $entry UninstallString "`"$install\uninstall.exe`""
   # Forgets the stop of the time before.
@@ -195,6 +195,7 @@ try {
       'another place' = @{ Change = { $fake.Apps = @(Start-Fake 'ailleurs') } }
       'one millisecond' = @{ Change = { $fake.Sessions[74].ms-- } }
       'one millisecond from one to the other' = @{ Change = { $fake.Sessions[0].ms--; $fake.Sessions[1].ms++ } }
+      'a theme lost' = @{ Change = { $fake.Theme = 'light' } }
       'a session lost' = @{ Change = { $fake.Sessions = $fake.Sessions[1..74] } }
       'a startup entry' = @{ Change = { Set-ItemProperty $run $name 'x' } }
     })
@@ -218,13 +219,15 @@ try {
       'quit, then opened by hand' = @{ Do = @{ 3 = { & $goes; $fake.Apps = @(Start-Fake $installed) } }; Steps = 3 }
       'refused before anything was sent' = @{ Do = @{ 3 = { $fake.Update.failure = 'La copie de tes données n''a pas pu être faite.' } }; Steps = 3 }
       'refused for a game or by Windows' = @{ Do = @{ 3 = { Ask-Fake 'setup.exe'; $fake.Update.failure = 'Windows n''a pas lancé l''installation.' } }; Steps = 3 }
+      'cancelled, before the N that follows' = @{ Says = '3'; Do = @{ 3 = { Ask-Fake 'setup.exe'; $fake.Update.cancelled = $true } }; Steps = 3 }
+      'a theme chosen right before the click' = @{ Do = @{ 3 = { $fake.Looks = @({ }, { $fake.Theme = 'light'; Ask-Fake 'setup.exe' }, { }, $goes, $comes) } } }
       'the new one closed by hand' = @{ Change = { $fake.Looks = @({ $fake.Apps = @() }) } }
     })
   Check 'What could not be seen is never one' (-not $bad) ($bad -join ' / ')
   $bad = Test-Ends '^Réussi$' ([ordered]@{
       'the moment between the two' = @{ Do = @{ 3 = { Ask-Fake 'setup.exe'; $fake.Looks = @(, $comes) } } }
       'the setup alone, longer than the patience' = @{ Do = @{ 3 = { $fake.Setup = $true; Ask-Fake 'setup.exe'; $fake.Looks = @($goes) + @({ Start-Sleep -Milliseconds 100 }) * 4 + @({ $fake.Setup = $false; & $comes }) } } }
-      'a theme chosen before the click' = @{ Do = @{ 3 = { $fake.Looks = @({ }, { $fake.Theme = 'light' }, { }, { Ask-Fake 'setup.exe' }, $goes, $comes) } } }
+      'a theme chosen long before the click' = @{ Do = @{ 3 = { $fake.Looks = @({ }, { $fake.Theme = 'light' }, { }, { Ask-Fake 'setup.exe' }, $goes, $comes) } } }
       'a page that goes' = @{ Do = @{ 3 = { Ask-Fake 'setup.exe'; $fake.Breaks = 'update_state'; $fake.Looks = @({ }, { }, $goes, { $fake.Breaks = ''; & $comes }) } } }
     })
   Check 'Nor is a moment that was missed' (-not $bad) ($bad -join ' / ')

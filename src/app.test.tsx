@@ -34,6 +34,10 @@ const settle = () =>
     for (let turn = 0; turn < 5; turn++) await new Promise((done) => setTimeout(done, 0));
   });
 
+/** Real time, for what only waits for it. */
+const pass = (ms: number) =>
+  act(() => new Promise<void>((done) => void setTimeout(done, ms + 20)));
+
 const change = async (part: Partial<Overview>) => {
   overview = { ...overview, ...part };
   await act(() => emit("overview-changed"));
@@ -608,11 +612,13 @@ test("the download is followed, stopped, and keeps the focus close", async () =>
   expect(document.activeElement).toBe(strip());
 
   // The end of the download takes "Annuler" away, without any click.
+  await pass(700);
   need("#update-cancel").focus();
   await updateTo({ phase: { kind: "installing" } });
   expect(document.activeElement).toBe(strip());
   await updateTo({ phase: { kind: "downloading", received: 1, total: 4 } });
 
+  await pass(700);
   await click("#update-cancel");
   await updateTo({ phase: { kind: "available" }, cancelled: true });
   expect(strip()?.textContent).toContain("Téléchargement annulé");
@@ -628,6 +634,40 @@ test("the download is followed, stopped, and keeps the focus close", async () =>
     "cancel_update",
     "postpone_update",
   ]);
+});
+
+test.each([
+  ["the strip", false],
+  ["Réglages", true],
+])("in %s, a double click on Mettre à jour does not cancel it", async (_, settings) => {
+  await updateTo({ phase: { kind: "available" }, offer });
+  if (settings) await click(".update-strip .link");
+  const commands = () => asked.map(([command]) => command);
+  const downloading = (received: number) =>
+    updateTo({ phase: { kind: "downloading", received, total: 4 } });
+  const now = need("#update-now");
+  now.focus();
+  await press(now, 1);
+  await downloading(0);
+  const cancel = need("#update-cancel");
+  // Not there yet, for the mouse, the keyboard and a screen reader.
+  expect(cancel.hasAttribute("inert")).toBe(true);
+  expect(document.activeElement).toBe(settings ? find("#part-updates") : strip());
+  // The second click, then a key.
+  expect(await press(cancel, 2)).toBe(false);
+  await press(cancel, 0);
+  // A download that goes on does not make it wait again.
+  await pass(400);
+  await downloading(1);
+  expect(commands()).toEqual(["download_update"]);
+  await pass(350);
+  expect(need("#update-cancel")).toBe(cancel);
+  expect(cancel.hasAttribute("inert")).toBe(false);
+  expect(cancel.textContent).toBe("Annuler");
+  // The focus stays where it was, and a click now counts.
+  expect(document.activeElement).toBe(settings ? find("#part-updates") : strip());
+  await press(cancel, 1);
+  expect(commands()).toEqual(["download_update", "cancel_update"]);
 });
 
 test("the player is told once, before anything is asked of GitHub", async () => {

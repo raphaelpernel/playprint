@@ -117,11 +117,11 @@ function Get-Sessions($overview) {
   }
   $found
 }
-# What an update must not change, one line for each thing.
-function Get-Everything {
+# What an update must not change, one line for each thing. Quick: without the sessions.
+function Get-Everything([switch]$Quick) {
   $overview = Read-Settled
   $settings = Invoke-App 'settings'
-  $all = Get-Sessions $overview
+  $all = if ($Quick) { [ordered]@{} } else { Get-Sessions $overview }
   foreach ($game in $overview.games) { $all["jeu $($game.id)"] = "$($game.name)|$($game.path)|$($game.totalMs)|$($game.sessions)|$($game.ignored)" }
   $all['total'] = "$($overview.totalMs)"
   $all['pseudo'] = "$($overview.nickname)"
@@ -217,6 +217,9 @@ function Test-TrySteps {
   $listed = (Get-ItemProperty $entry).DisplayVersion
   Assert-Fact 'C''est la 9.1.0, pour elle et pour Windows' ($version -eq '9.1.0' -and $listed -eq '9.1.0') "$version, $listed"
   Assert-Fact 'Une seule installation, sans reste de l''ancienne' ((Get-EntryCount) -eq 1 -and -not (Test-Path "$installed.old") -and -not (Test-Path "$installed.old.part"))
+  # Already so in the old program: the player did it, not the update.
+  $early = @($last.Keys | Where-Object { $last[$_] -cne $before[$_] })
+  if ($early) { throw "quelque chose a changé dans Playprint Test juste avant la mise à jour : $($early -join ', ')." }
   $after = Get-Everything
   $changed = @(Compare-Everything $before $after)
   Assert-Fact "Rien n'a changé : $(@($before.Keys -like 'session *').Count) sessions et $(@($before.Keys -like 'jeu *').Count) jeux, un par un, et les réglages" (-not $changed) ($changed -join ', ')
@@ -230,6 +233,7 @@ function Test-TrySteps {
 # The other Playprint Test, once the old one is gone. What is between is not judged.
 function Wait-Restart($old, [string]$already) {
   $script:nobody = $null
+  $script:last = @{}
   Wait-Try -Closes {
     $next = @(Get-TestApps | Where-Object Id -ne $old.Id)
     $gone = $old.HasExited
@@ -244,17 +248,16 @@ function Wait-Restart($old, [string]$already) {
     }
     # Its page may go at any moment: no answer says nothing.
     $now = try { Get-Update } catch { [Guard]::Check() }
+    if ($now.cancelled) { throw 'le téléchargement a été annulé.' }
     if ($now.failure -and $now.failure -cne $already) {
       # Windows, a real game or a full disk: not the update.
       if (-not (Test-Sent) -or $now.failure -match '^Windows |était ouvert|assez de place') { throw $now.failure }
       Test-Server; Assert-Fact 'La mise à jour s''installe' $false $now.failure
     }
-    # What the player changes before the click is not the update: read until then, and
-    # only kept if nothing began meanwhile.
-    if (-not $sent) {
-      $again = try { Get-Everything } catch { [Guard]::Check() }
-      if ($again -and -not (Test-Sent) -and -not $old.HasExited) { $script:before = $again }
-    }
+    # What the player changes before the click is not the update: read until then. Read
+    # again until the old program closes, to know what it already showed.
+    $seen = try { Get-Everything -Quick:$sent } catch { [Guard]::Check() }
+    if ($seen -and -not $old.HasExited) { if (Test-Sent) { $script:last = $seen } else { $script:before = $seen } }
   } { Test-Sent }
 }
 function Assert-Alone($old) {
