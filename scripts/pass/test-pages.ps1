@@ -57,7 +57,6 @@ function Complete-Fake([string]$part) {
     if ($fake.Erases) { Remove-Tree $data }
   } else {
     [IO.File]::WriteAllText($installed, 'x')
-    New-Item -Force $entry | Out-Null
     Set-ItemProperty $entry DisplayVersion $(if ($part -eq 'installation') { '9.0.0' } else { '9.1.0' })
     Set-ItemProperty $entry UninstallString "`"$install\uninstall.exe`""
   }
@@ -120,6 +119,7 @@ function Invoke-Pages([hashtable]$change = @{}) {
   if (Test-There $data) { Remove-Tree $data }
   Add-Place $Out $data
   [IO.File]::Delete($installed); if (Test-Path $entry) { Remove-Item -LiteralPath $entry }
+  Add-Place $Out $entry
   # Forgets the stop of the time before.
   [Guard].GetField('reason', 'NonPublic, Static').SetValue($null, $null)
   $script:desk = New-Object FakeTry
@@ -202,8 +202,30 @@ try {
       'the progress only' = '^Réussi$', @{ Blind = 'progression' }
     })
   Check 'A picture that could not be taken is never said to be there' (-not $bad) ($bad -join ' / ')
+  # A sure failure is worth more than its picture, and than what comes after.
+  $wrong = Edit-Page 'bienvenue' 'Encore*' { $_.Text = 'Veuillez fermer Playprint.' }
+  $bad = Test-Ends ([ordered]@{
+      'vous on a page without a picture' = '^Raté : Bienvenue : Aucun « vous »', @{ Blind = 'installation-bienvenue'; Touch = $wrong }
+      'par-dessus that is not there, without a picture' = '^Raté : Déjà installé : « Installer par-dessus »', @{ Blind = 'deja-installe'; Touch = Edit-Page 'deja-installe' 'Installer par-dessus*' { $_.Text = 'Autre' } }
+      'data lost, and a page without a picture' = '^Raté : Installer par-dessus n''efface pas', @{ Blind = 'par-dessus-fin'; Change = { if ($args[0] -eq 'par-dessus') { Remove-Tree $data } } }
+      'data lost by a part that was left' = '^Raté : Installer par-dessus n''efface pas', @{ Cancels = 'par-dessus'; Course = @{ 'par-dessus' = 'bienvenue', 'fin' }; Touch = { param($kind) if ($fake.Part -eq 'par-dessus' -and (Test-There $data)) { Remove-Tree $data } } }
+    })
+  Check 'A failure is never lost with a picture' (-not $bad) ($bad -join ' / ')
+  $said = Invoke-Pages @{ Blind = 'installation-bienvenue'; Touch = $wrong }
+  Check 'And is said once, however many times the picture is tried' (@($fake.Said -match '^RATÉ').Count -eq 1) "$($fake.Said -match '^RATÉ')"
   $said = Invoke-Pages @{ Blind = 'progression' }
   Check 'The report says which ones are missing' (-not ($fake.Said -match 'La progression : image gardée') -and @($fake.Said -match 'La progression.*image manque').Count -eq 3 -and $fake.Pictures.Count -eq 8) "$($fake.Pictures.Count)"
+
+  # "Désinstaller avant", confirmed between two looks. The uninstaller refuses by itself
+  # (release/installer.test.mjs): the key of the pass stays, whenever it stops.
+  $nested = @{ 'par-dessus' = 'bienvenue', 'deja-installe', 'message', 'deja-installe', 'dossier', 'progression', 'fin' }
+  $said = Invoke-Pages @{ Course = $nested }
+  Check 'The other choice goes back to its page, and the pages go on' ($said -ceq 'Réussi') $said
+  $nested['par-dessus'] = $nested['par-dessus'] -ne 'message'
+  $invented = @{ Made = @($data, $entry); Folders = @(); Links = @(); Keys = @($entry); Lists = @() }
+  $said = Invoke-Pages @{ Course = $nested; Stay = 6; Touch = { param($kind) if ($kind -eq 'fin' -and $fake.Part -eq 'par-dessus') { $desk.Press([char]3, 'C', $true) } } }
+  $was = Get-State $Out $entry
+  Check 'Stopped on the last page after that, nothing is left' ($said -match '^Pas concluant.*demandé' -and $fake.Part -eq 'par-dessus' -and $was -eq 'ours' -and (Clear-Made $invented $Out 2) -and -not (Get-Taken $invented)) "$said, $was"
 
   # What the player does otherwise says nothing of the pages.
   $bad = Test-Ends ([ordered]@{

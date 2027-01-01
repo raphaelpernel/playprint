@@ -100,14 +100,18 @@ function Show-Page([IntPtr]$window, [string]$kind, $first) {
     [Guard]::Rest($pagesRest)
     if ((Get-PageKind (Read-Controls $window)) -ne $kind) { return }
   }
-  $controls = Read-Controls $window
+  # Once, and before the picture: what was read stays true without it.
+  if ($kind -notin $judged) {
+    $script:judged += $kind
+    Write-Line ''
+    foreach ($fact in Get-PageFacts $kind $first (Read-Controls $window)) {
+      $what = "$($pageNames[$kind]) : $($fact[0])"
+      if ($null -eq $fact[1]) { Add-Unseen "$what. Toi ou l'installateur ?" } else { Add-Fact $what $fact[1] }
+    }
+  }
   if (-not (Save-Page $window ('{0:00}-{1}-{2}' -f ($picture + 1), $part, $kind))) { $script:blind += $kind; return }
   $script:picture++
-  Write-Line "`r`n      $($pageNames[$kind]) : image gardée."
-  foreach ($fact in Get-PageFacts $kind $first $controls) {
-    $what = "$($pageNames[$kind]) : $($fact[0])"
-    if ($null -eq $fact[1]) { Add-Unseen "$what. Toi ou l'installateur ? L'image le montre tel qu'il était ensuite." } else { Add-Fact $what $fact[1] }
-  }
+  Write-Line "      $($pageNames[$kind]) : image gardée."
   $script:shown += $kind
   if ($kind -eq 'fin') { Write-Line '      Je décoche « Ouvrir », rien ne doit s''ouvrir ici. L''autre case n''a pas d''effet pendant ces essais. Clique sur « Terminer ».' }
 }
@@ -116,6 +120,7 @@ function Show-Wizard([string]$called, [string]$file, [string[]]$options, [string
   $script:part = $called
   $script:shown = @()
   $script:blind = @()
+  $script:judged = @()
   $script:erases = $false
   $firsts = @{}
   # It has a window: a stop closes it at once.
@@ -186,8 +191,11 @@ function Test-Pages {
   Write-Line "`r`n2. Installer la 9.1.0 par-dessus : garde le choix déjà coché."
   $wanted = 'bienvenue', 'deja-installe', 'dossier', 'progression', 'fin'
   Show-Wizard 'par-dessus' $tryNew $options $wanted
-  Assert-Shown (Test-Installed '9.1.0') $wanted
-  Add-Fact 'Installer par-dessus n''efface pas les données' ((Get-State $Out $data) -eq 'ours')
+  # Gone is a failure, even if this part was left or a page was missed.
+  $isOver = Test-Installed '9.1.0'
+  $state = Get-State $Out $data
+  if ($isOver -or $state -in 'absent', 'other') { Add-Fact 'Installer par-dessus n''efface pas les données' ($state -eq 'ours') }
+  Assert-Shown $isOver $wanted
 
   Write-Line "`r`n3. Désinstaller : « Désinstaller », puis la fenêtre se ferme toute seule."
   $wanted = 'confirmation', 'progression'

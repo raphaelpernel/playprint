@@ -13,6 +13,7 @@ Tout se fait avec « Playprint Test », dans un dossier à part. Ton Playprint e
    **Attendu :** soit une phrase dit ce qui empêche de commencer, soit la première fenêtre s'ouvre. C'est toi qui cliques, jamais lui. Laisse le dossier et les choix tels quels. Si tu écris un autre dossier, l'installateur d'essai refuse lui-même et n'y met rien.
    - **Installer :** bienvenue, le dossier, la progression qui avance toute seule, « C'est prêt ».
    - **Installer par-dessus :** la même chose, avec une page qui dit qu'une ancienne version est là. « Installer par-dessus (conseillé) » est déjà coché.
+     Si tu choisis « Désinstaller l'ancienne version », un message te demande de revenir à « Installer par-dessus » : rien n'est désinstallé, et l'essai continue.
    - **Désinstaller :** une confirmation, où « Effacer aussi tes heures et tes réglages » n'est pas coché, puis la fenêtre se ferme toute seule.
 5. Pour arrêter à tout moment : Ctrl+C dans le terminal. Tout est rangé comme à la fin. Un jeu, un plein écran ou ton Playprint qui s'ouvre l'arrêtent aussi.
 6. La fin tient en une ligne, « PAGES » :
