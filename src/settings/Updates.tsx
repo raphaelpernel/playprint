@@ -8,6 +8,7 @@ import {
 import { Setting, SwitchSetting } from "../ui/Setting";
 import { useChoice } from "../ui/useChoice";
 import { useKeptFocus } from "../ui/useKeptFocus";
+import { CancelUpdate } from "../update/CancelUpdate";
 import { Notes, Progress } from "../update/Progress";
 import { rereadUpdate, useUpdate } from "../update/updates";
 import { checkedText, phaseText } from "../update/updateText";
@@ -74,9 +75,7 @@ export function Updates({ version }: { version: string }) {
           error={failure}
           control={
             phase.kind === "downloading" ? (
-              <button type="button" id="update-cancel" className="button" onClick={() => void cancelUpdate()}>
-                Annuler
-              </button>
+              <CancelUpdate onCancel={() => void cancelUpdate()} />
             ) : (
               phase.kind !== "installing" && (
                 <button

@@ -4,10 +4,11 @@ $ErrorActionPreference = 'Stop'
 # Node answers in UTF-8: accents would be lost with the console's own encoding.
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\guard.cs", "$PSScriptRoot\windows.cs"
+# The tests have them already, with their invented PC.
+if (-not ('Guard' -as [type])) { Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\guard.cs", "$PSScriptRoot\windows.cs", "$PSScriptRoot\pass\desk.cs" }
 [void][Win]::SetProcessDPIAware()
 
-$release = (Resolve-Path "$PSScriptRoot\..\target\release").Path
+$release = [IO.Path]::GetFullPath("$PSScriptRoot\..\target\release")
 $app = "$release\playprint-test.exe"
 $game = "$release\playprint-test-window.exe"
 . "$PSScriptRoot\pass\place.ps1"
@@ -21,6 +22,18 @@ $failures = 0
 $automation = [System.Windows.Automation.AutomationElement]
 $everything = [System.Windows.Automation.Condition]::TrueCondition
 
+# The test builds that run: during a pass its own only, and any other one stops it.
+function Get-TestApps {
+  if (-not [Own]::Active) { return @(Get-Process playprint-test -ErrorAction SilentlyContinue) }
+  @([Own]::Named('playprint-test') | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+}
+# Every program and setup starts here: nothing does once someone is there.
+function Start-Own([string]$file, [string[]]$options, [hashtable]$more = @{}) {
+  if ($options) { $more.ArgumentList = $options }
+  $one = [Guard]::Run({ Start-Process $file -PassThru @more })
+  $null = $one.Handle
+  $one
+}
 function Check([string]$what, [bool]$ok, [string]$detail = '') {
   if (-not $ok) { $script:failures++ }
   '{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'FAIL' }), $what, $(if ($detail) { " [$detail]" })
@@ -56,7 +69,7 @@ function Invoke-Page([string]$expression) {
   $answer = & node "$PSScriptRoot\page.mjs" $Port eval ($expression -replace '"', '\"')
   if ($LASTEXITCODE -eq 3) {
     # Whether Windows still gets an answer from the window tells a stuck app from a stuck page.
-    $alive = @(Get-Process playprint-test -ErrorAction SilentlyContinue | ForEach-Object { "window answers: $($_.Responding), threads: $($_.Threads.Count), processor: $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" })
+    $alive = @(Get-TestApps | ForEach-Object { "window answers: $($_.Responding), threads: $($_.Threads.Count), processor: $([int]$_.TotalProcessorTime.TotalMilliseconds) ms" })
     if ($Out) { try { Save-Evidence "$Out\blocage-$((Get-Date).ToString('HHmmss'))" $data "$expression [$answer]" } catch { } }
     throw "Page: $expression [$answer] [$($alive -join ' / ')]"
   }
@@ -66,11 +79,10 @@ function Invoke-Page([string]$expression) {
 function Get-Overview { Invoke-Page "window.__TAURI_INTERNALS__.invoke('overview')" }
 # Starts the test build, whose page then answers on $Port.
 function Start-Build([string]$file, [string[]]$options) {
-  [Guard]::Check()
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = Get-WebviewArguments $Port
   $env:PLAYPRINT_TEST_STORES = $script:stores
   try {
-    if ($options) { Start-Process $file $options -PassThru } else { Start-Process $file -PassThru }
+    Start-Own $file $options
   } finally { $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $null }
 }
 function Start-App {
@@ -109,71 +121,6 @@ function Use-GameMenu([int]$id, [string]$item) {
   [void](Invoke-Page "document.querySelector('.menu-button').click()")
   [void](Wait-For { Invoke-Page "document.querySelector('$item') !== null" })
   [void](Invoke-Page "document.querySelector('$item').click()")
-}
-function Find-Child([string]$class, [string]$name) {
-  $root = $automation::RootElement.FindFirst('Children',
-    (New-Object System.Windows.Automation.PropertyCondition($automation::ClassNameProperty, $class)))
-  if ($root) { $root.FindAll('Descendants', $everything) | Where-Object { $_.Current.Name -match $name } | Select-Object -First 1 }
-}
-function Find-TrayIcon {
-  $icon = Find-Child 'Shell_TrayWnd' 'Playprint Test ·'
-  if (-not $icon) { $icon = Find-Child 'TopLevelWindowForOverflowXamlIsland' 'Playprint Test ·' }
-  if (-not $icon) {
-    $arrow = Find-Child 'Shell_TrayWnd' '(cachées|hidden icons)'
-    if (-not $arrow) { return }
-    $arrow.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    [Guard]::Rest(900)
-    $icon = Find-Child 'TopLevelWindowForOverflowXamlIsland' 'Playprint Test ·'
-  }
-  $icon
-}
-# Real right click on the notification icon, then real click on the entry.
-function Invoke-TrayMenu([int]$processId, [string]$entry, [string]$shot) {
-  $mouse = [System.Windows.Forms.Cursor]::Position
-  # A process that was killed leaves its icon until the mouse goes over it. The
-  # others then move: only click on the one still there under the mouse.
-  $box = $null
-  for ($try = 0; $try -lt 8; $try++) {
-    $icon = Find-TrayIcon
-    if (-not $icon) { throw 'No notification icon' }
-    $now = $icon.Current.BoundingRectangle
-    if ($box -and $now -eq $box) { break }
-    $box = $now
-    [Win]::PutCursor($box.X + $box.Width / 2, $box.Y + $box.Height / 2)
-    [Guard]::Rest(500)
-  }
-  $script:trayText = $icon.Current.Name.Trim()
-  [Win]::Click($box.X + $box.Width / 2, $box.Y + $box.Height / 2, $true)
-  $popup = Wait-For { [Win]::Find($processId, '#32768', $true) } 4
-  if (-not $popup) { throw 'No notification menu' }
-  $menu = [Win]::SendMessage($popup, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero)
-  $script:menuTexts = @()
-  for ($i = 0; $i -lt [Win]::GetMenuItemCount($menu); $i++) {
-    $text = New-Object Text.StringBuilder 200
-    [void][Win]::GetMenuString($menu, $i, $text, 200, 0x400)
-    $script:menuTexts += "$text"
-    if ("$text" -eq $entry) {
-      $rect = New-Object 'Win+Rect'
-      [void][Win]::GetMenuItemRect([IntPtr]::Zero, $menu, $i, [ref]$rect)
-    }
-  }
-  if ($shot) { [Win]::Shot($popup, $shot) }
-  [Win]::Click(($rect.L + $rect.R) / 2, ($rect.T + $rect.B) / 2, $false)
-  [Win]::PutCursor($mouse.X, $mouse.Y)
-  Wait-Settled
-}
-# An icon behind the arrow opens a panel of Windows' own. When Quitter ends the
-# process that owns the menu, Windows gives the foreground back to that panel a
-# moment later: a window focused before that would lose it again.
-function Wait-Settled {
-  $limit = (Get-Date).AddSeconds(4)
-  $since = Get-Date
-  $front = [Win]::GetForegroundWindow()
-  while ((Get-Date) -lt $limit -and ((Get-Date) - $since).TotalMilliseconds -lt 600) {
-    [Guard]::Rest(30)
-    $now = [Win]::GetForegroundWindow()
-    if ($now -ne $front) { $front = $now; $since = Get-Date }
-  }
 }
 # Answers the Windows file picker that Playprint has just opened.
 function Submit-FilePicker([string]$file) {

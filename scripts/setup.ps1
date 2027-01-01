@@ -20,13 +20,13 @@ function Get-EntryCount { @(Get-ItemProperty "HKCU:\$uninstall\*" | Where-Object
 # Without a window. A stop in the middle lets it finish: see guard.cs.
 function Invoke-Quietly([string]$file, [string[]]$options) {
   [Own]::Installing = $true
-  $run = Start-Process $file $options -PassThru
-  $null = $run.Handle
+  $run = Start-Own $file $options
   while (-not $run.WaitForExit(50)) { [Guard]::Check() }
   $run.ExitCode
 }
 function Install-Setup([string]$setup) {
-  $code = Invoke-Quietly $setup '/S'
+  # No shortcut: nothing could say later that one is ours. The folder goes last.
+  $code = Invoke-Quietly $setup @('/S', '/NS', "/D=$install")
   if ($code) { throw "Setup: exit code $code" }
 }
 # The pages a player sees, answered through messages to their own buttons.
@@ -42,7 +42,7 @@ function Push-Control([IntPtr]$dialog, [string]$text) {
 }
 function Install-WithPages([string]$setup) {
   [Own]::Installing = $false
-  $run = Start-Process $setup -PassThru
+  $run = Start-Own $setup '/NS'
   $dialog = Wait-For { [Win]::Find($run.Id, '#32770', $true) } 15
   Push-Control $dialog 'Suivant*'
   $default = Wait-For { Find-Control $dialog 'Désinstaller avant*' }

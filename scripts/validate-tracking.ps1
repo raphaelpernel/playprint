@@ -19,6 +19,7 @@ param(
 # Windows PowerShell leaves $PSScriptRoot empty in the defaults above.
 if (-not $Out) { $Out = "$PSScriptRoot\..\.validation" }
 . "$PSScriptRoot\harness.ps1"
+. "$PSScriptRoot\tray.ps1"
 
 function Add-TestGame([string]$name, [string]$file) {
   [void](Invoke-Page "window.__TAURI_INTERNALS__.invoke('add_game', { name: '$name', path: '$($file -replace '\\', '\\')' })")

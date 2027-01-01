@@ -9,13 +9,12 @@ import {
   type Update,
 } from "../api";
 import { Icon, type IconName } from "../icons";
+import { SECOND_CLICK_MS } from "../ui/restOfClick";
 import { useKeptFocus } from "../ui/useKeptFocus";
+import { CancelUpdate } from "./CancelUpdate";
 import { Notes, Progress } from "./Progress";
 import { rereadUpdate, useUpdate } from "./updates";
 import { FIRST_NOTES, hasMoreNotes, phaseText, stripOf, type Strip } from "./updateText";
-
-/** Longer than a double click. */
-const SECOND_CLICK_MS = 700;
 
 /** Quiet, under the screens: it covers nothing and moves nothing already read. */
 export function UpdateStrip(props: {
@@ -155,16 +154,7 @@ function Content(props: {
           title={phaseText(update)}
           failure={failure}
           actions={
-            phase.kind === "downloading" && (
-              <button
-                type="button"
-                id="update-cancel"
-                className="button"
-                onClick={act(cancelUpdate)}
-              >
-                Annuler
-              </button>
-            )
+            phase.kind === "downloading" && <CancelUpdate onCancel={act(cancelUpdate)} />
           }
         >
           {phase.kind === "downloading" ? (

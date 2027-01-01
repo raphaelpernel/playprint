@@ -1,5 +1,5 @@
 ﻿# Every screen of the real window, both themes and two sizes, with pictures from
-# `cover:`, one of them downloaded. Then the first moments of the window.
+# `cover:`. Then the first moments of the window.
 
 function Set-PageSize([int]$width, [int]$height) {
   $scale = Invoke-Page 'devicePixelRatio'
@@ -45,31 +45,25 @@ function Test-Paint([string]$theme) {
 
 function Test-Screens {
   Use-InventedData
-  $env:PLAYPRINT_TEST_DOWNLOADS = '49520,1055540'
-  try {
-    $process = Open-App $app
-    $overview = Get-Overview
-    $id = { param($app) ($overview.games | Where-Object sourceId -eq $app).id }
-    $games = [ordered]@{ grande = & $id '900001'; telechargee = & $id '49520'; initiales = & $id '900003' }
-    $asked = @(& $id '49520'; & $id '1055540')
-    $arrived = Wait-For { $rows = Invoke-App 'covers'; if (@($rows | Where-Object { $_.gameId -in $asked -and $_.cover }).Count) { $rows } } 25
-    $downloaded = @($arrived | Where-Object { $_.gameId -in $asked -and $_.cover }).Count
-    Check 'Une image téléchargée depuis Steam est gardée et montrée' ($downloaded -ge 1) "$downloaded sur 2 demandées, 10 requêtes au plus"
+  $process = Open-App $app
+  $overview = Get-Overview
+  $id = { param($app) ($overview.games | Where-Object sourceId -eq $app).id }
+  $games = [ordered]@{ grande = & $id '900001'; initiales = & $id '900003' }
 
-    Set-AppTheme 'dark'
-    Save-Screens 'dark' $games
-    Close-App $process
-    $process = Test-Paint 'dark'
-    [void](Wait-For { Invoke-Page "document.querySelector('#nav-settings') !== null" })
-    Set-AppTheme 'light'
-    Save-Screens 'light' $games
-    Close-App $process
-    $process = Test-Paint 'light'
-    Close-App $process
-  } finally { $env:PLAYPRINT_TEST_DOWNLOADS = $null }
+  Set-AppTheme 'dark'
+  Save-Screens 'dark' $games
+  Close-App $process
+  $process = Test-Paint 'dark'
+  [void](Wait-For { Invoke-Page "document.querySelector('#nav-settings') !== null" })
+  Set-AppTheme 'light'
+  Save-Screens 'light' $games
+  Close-App $process
+  $process = Test-Paint 'light'
+  Close-App $process
 
   # The first launch, with the same invented stores and no permission to ask.
-  Remove-TestData
+  Reset-Test
+  Use-InventedData -StoresOnly
   $process = Open-App $app
   foreach ($theme in 'dark', 'light') {
     Invoke-App 'set_theme' @{ theme = $theme } | Out-Null

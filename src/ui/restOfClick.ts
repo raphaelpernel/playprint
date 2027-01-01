@@ -1,3 +1,6 @@
+/** Longer than a double click. */
+export const SECOND_CLICK_MS = 700;
+
 /** A window that closes on a click leaves the second click of a double click to
  *  what was under it. That one is taken: `detail` counts the clicks of a series,
  *  by Windows' own delay, and the next new click, or any key, is untouched. */
