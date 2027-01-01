@@ -201,7 +201,7 @@
 /* One block per text: those out of sight are not laid out. */
 .licences .licence-block {
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 400px;
+  contain-intrinsic-block-size: auto 1300px;
 }
 
 .licences .licence-block + .licence-block {

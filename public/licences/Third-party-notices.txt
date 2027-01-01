@@ -1,8 +1,6 @@
 Notices of what others made in Playprint
 
-Playprint is under the MIT licence (see LICENSE in its repository). The parts below
-keep their own licences. The fonts, the icons and Tauri's updater have their files
-beside this one.
+Playprint is under the MIT licence (see LICENSE in its repository). The parts below keep their own licences. The fonts, the icons and Tauri's updater have their files beside this one.
 
 Where two licences are offered ("MIT OR Apache-2.0"), either one applies.
 
@@ -14,10 +12,7 @@ Source of the parts under the Mozilla Public License 2.0, used without any chang
 
 SQLite, compiled in through libsqlite3-sys, is in the public domain.
 
-The setup also holds NSIS (zlib/libpng licence, with its LZMA compression under the
-Common Public License 1.0 and its exception for installers) and the plugin
-nsis-tauri-utils (MIT OR Apache-2.0, Copyright Tauri Programme within The Commons
-Conservancy).
+The setup also holds NSIS (zlib/libpng licence, with its LZMA compression under the Common Public License 1.0 and its exception for installers) and the plugin nsis-tauri-utils (MIT OR Apache-2.0, Copyright Tauri Programme within The Commons Conservancy).
 
 What is compiled into Playprint for Windows, by name, version and licence:
 - @appica/icons-react 1.1.1: MIT
