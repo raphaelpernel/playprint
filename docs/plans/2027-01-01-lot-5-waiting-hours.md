@@ -64,7 +64,7 @@
 **Files:** create `crates/playprint-core/src/waiting.rs`; change `engine.rs` (serde on `Change`), `store.rs`, `lib.rs`; tests in `store.rs` and `tracker.rs`.
 
 **Produces:**
-- `waiting::{Mark, Waiting, file_of(&Path) -> PathBuf}`; `Waiting { mark, changes: Vec<Change>, paused: Option<bool> }` with `write(&self, &Path) -> io::Result<()>` and `read(&Path) -> io::Result<Option<Waiting>>`.
+- `waiting::{Mark, Waiting}`; `Waiting { mark, changes: Vec<Change>, paused: Option<bool> }` with `write(&self, &Path) -> io::Result<()>` and `read(&Path) -> io::Result<Option<Waiting>>`.
 - `Store::keep_waiting(&self, Vec<Change>, Option<bool>) -> io::Result<()>`, `Store::forget_waiting(&self) -> bool`, `Store::saved_ms(&self) -> u64` (the last segment as written).
 
 - [ ] In `tracker.rs`, `what_waits_is_there_after_a_restart`: play 60 s, hold the database, play 600 s, `stop`, release, restart. Expect 660 s. Run it: 0.4.0 gives about 60 s. Keep the output for the report.
@@ -99,7 +99,7 @@
 
 **Produces:** commands `closing() -> Option<{ lostMs }>`, `keep_open()`, `quit_anyway()`; event `closing-changed`.
 
-- [ ] `closing::leave_patiently(tracking, patience, wait) -> Way { Leave, Ask }` and `closing::end(tracking, patience)`, without Tauri, tested with a real lock on an invented database: free, released on the way, never released with the file accepted, then refused.
+- [ ] `closing::leave` ("Quitter") and `closing::end_within` (end of the Windows session), without Tauri, tested with a real lock on an invented database: free, released on the way, never released with the file accepted, then refused.
 - [ ] "Quitter" runs on a thread of its own, one at a time. `RunEvent::Exit` ends with the file, unless the player already decided.
 - [ ] The update: refused before the copy with `HOURS`, and the same words when `hold` refuses. Test: refused, nothing authorized, no copy left, then accepted once the lock is gone, with every hour there.
 - [ ] Commit.
@@ -111,7 +111,7 @@
 - [ ] Beside `App`, so over every screen, the first launch and the Rewind included.
 - [ ] "Garder Playprint ouvert" has the focus: Enter and Escape give it. "Quitter quand même" is the other one.
 - [ ] Once nothing waits any more, the same box says so, and quitting loses nothing.
-- [ ] States `closingLost`, `closingLostShort`, `closingSaved`, `closingOverDialog`. Both themes, 1280 x 800 and 1024 x 680.
+- [ ] States `closingLost`, `closingLostShort`, `closingFreed`, `closingSaved`, `closingOverDialog`, `closingFirst`. Both themes, 1280 x 800 and 1024 x 680.
 - [ ] Commit.
 
 ### Task 6: documents and the whole check
