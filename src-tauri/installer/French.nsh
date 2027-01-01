@@ -1,4 +1,4 @@
-﻿; Every sentence of the setup and of its uninstaller, in French, to a friend: "tu",
+; Every sentence of the setup and of its uninstaller, in French, to a friend: "tu",
 ; never "vous". Included after NSIS's own French and instead of Tauri's. What is set
 ; here again replaces NSIS's sentence, and makensis says so with a warning (6030).
 ;

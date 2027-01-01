@@ -83,11 +83,14 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
     folder = mkdtempSync(join(tmpdir(), "playprint-words-"));
     const list = join(folder, "list.nsh");
     writeFileSync(list, names.map((name) => `FileWriteUTF16LE $1 "${name}$\\t$(${name})$\\n"`).join("\n"));
+    // Tauri includes a copy of its own, which it starts with this mark.
+    const copy = join(folder, "French.nsh");
+    writeFileSync(copy, `\ufeff${words}`);
     const refused = compile(resolve("release/words.nsi"), {
       OUT: program(),
       PLUGINS: plugins,
       HOOKS: resolve("src-tauri/installer/hooks.nsh"),
-      WORDS: resolve("src-tauri/installer/French.nsh"),
+      WORDS: copy,
       LIST: list,
       PRODUCTNAME: PRODUCT,
       COPYRIGHT: "Playprint",
@@ -104,6 +107,10 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
   afterAll(() => {
     run("reg", "delete", `HKCU\\${KEY}`, "/f");
     rmSync(folder, { recursive: true, force: true });
+  });
+
+  test("our file has no mark of its own: with two of them, the setup is not built", () => {
+    expect(words.charCodeAt(0)).not.toBe(0xfeff);
   });
 
   test("every sentence is the one of our file, and none says vous", () => {
