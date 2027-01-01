@@ -50,6 +50,16 @@
 4. An installed version without a number, or newer: "par-dessus" is not checked.
 5. A Windows at 125 % or 200 %: the images are stretched, nothing overlaps.
 
+## After the first review
+
+| Subject | Decision |
+| --- | --- |
+| A folder typed between two looks | The script that watches can always be late, so the test setup itself refuses, in its first section and before the first page: any folder but the one of the pass, or no pass. The real setup holds nothing of it. The silent update gets the folder from the app, which got it from the pass. |
+| By hand | A test setup started by hand refuses. The long try by hand of lot 4B is gone: the guided one shows the main part, tests the rest. |
+| Lines of the template | The expected lines are told page by page, with what is lost without them. The rest is a print of each part, so that no line can go without a word. |
+| Order of the words and the images | Free: one reads the registry and sets variables, the other reads the scale and writes two temporary files. Neither reads what the other made, and both end before the first page. |
+| What was not seen | "PAS VU", and the end is "Pas concluant". A page without its picture is not a page shown. |
+
 ## Not verified here
 
 No real page is seen: the pictures come from the owner's run.

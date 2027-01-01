@@ -112,6 +112,22 @@ public static class Win {
   public static void Shot(IntPtr w, string file) {
     using (var image = Picture(w)) image.Save(file, ImageFormat.Png);
   }
+  // The same, when a window may go at any moment: false, and no file, without a picture.
+  public static bool TryShot(IntPtr w, string file) {
+    if (!Own.Holds(w)) return false;
+    Rect r;
+    if (!GetWindowRect(w, out r) || r.R - r.L < 2 || r.B - r.T < 2) return false;
+    using (var image = new Bitmap(r.R - r.L, r.B - r.T)) {
+      bool drawn;
+      using (var g = Graphics.FromImage(image)) {
+        IntPtr dc = g.GetHdc(); drawn = PrintWindow(w, dc, 2); g.ReleaseHdc(dc);
+      }
+      // Gone while it was drawn: what is there may be half of it.
+      if (!drawn || !GetWindowRect(w, out r)) return false;
+      image.Save(file, ImageFormat.Png);
+    }
+    return true;
+  }
   // From 0, black, to 1, white: the middle of the picture, without its borders.
   public static double Brightness(Bitmap image) {
     double sum = 0; int count = 0;

@@ -33,7 +33,7 @@ function Get-Wizards {
 function Get-Dialog([int]$id) { [Win]::Find($id, '#32770', $true) }
 function Read-Controls([IntPtr]$window) { [Win]::Controls($window) }
 function Clear-Box([IntPtr]$window, $box) { [Win]::Untick($window, $box.Window) }
-function Save-Page([IntPtr]$window, [string]$called) { [Win]::Shot($window, "$Out\$($folders[$current])\$called.png") }
+function Save-Page([IntPtr]$window, [string]$called) { [Win]::TryShot($window, "$Out\$($folders[$current])\$called.png") }
 
 # The numbers are those of NSIS: 1037 is the title over each page, out of sight on the
 # first and the last. Nothing while a page is taking the place of another one.
@@ -53,19 +53,27 @@ function Get-PageKind($controls) {
   if (@($shown | Where-Object { $_.Class -eq 'Static' -and $_.Text }).Count -ge 2 -and -not ($shown | Where-Object Kind -eq 'box')) { 'bienvenue' }
 }
 $formal = '(?i)(?<!\p{L})(vous|votre|vos|veuillez)(?!\p{L})|(?<!\p{L})(?!chez|assez|nez)\p{L}{2,}ez(?!\p{L})'
-# What can be read on a page, and is wrong if it is not so: a sentence and an answer.
-function Get-PageFacts([string]$kind, $controls) {
+# What can be read on a page: a sentence, and $true or $false. For a choice, $null when
+# nobody can tell: it is read at the first look and with the picture, and the player may
+# have changed it before either.
+function Get-Chosen($looks, [bool]$wanted) {
+  $seen = @($looks | Where-Object { $_ })
+  if (-not $seen) { return $false }
+  if (-not ($seen | Where-Object Checked -ne $wanted)) { return $true }
+}
+function Get-PageFacts([string]$kind, $first, $controls) {
   $shown = @($controls | Where-Object Shown)
   $said = @($shown | Where-Object { $_.Id -ne 1019 -and $_.Class -ne 'Edit' } | ForEach-Object Text) -join "`n"
   , @('Aucun « vous »', ($said -notmatch $formal))
   if ($kind -eq 'deja-installe') {
-    $over = $shown | Where-Object { $_.Kind -eq 'choice' -and $_.Text -like 'Installer par-dessus*' }
-    , @('« Installer par-dessus » est coché au départ', ($over -and $over.Checked))
+    $over = foreach ($look in $first, $controls) { $look | Where-Object { $_.Shown -and $_.Kind -eq 'choice' -and $_.Text -like 'Installer par-dessus*' } }
+    , @('« Installer par-dessus » est coché au départ', (Get-Chosen $over $true))
   }
   if ($kind -eq 'confirmation') {
     $box = $shown | Where-Object Kind -eq 'box'
     $field = $shown | Where-Object Id -eq 1000
-    , @('« Effacer » n''est pas coché au départ', ($box -and -not $box.Checked))
+    $boxes = foreach ($look in $first, $controls) { $look | Where-Object { $_.Shown -and $_.Kind -eq 'box' } }
+    , @('« Effacer » n''est pas coché au départ', (Get-Chosen $boxes $false))
     , @('« Effacer » ne touche pas le dossier', ($box -and $box.Place.T -gt $field.Place.B))
   }
 }
@@ -77,18 +85,29 @@ function Add-Fact([string]$what, [bool]$ok) {
   if (-not $ok -and -not $tryFailed) { $script:tryFailed = $what }
 }
 
-# One page, the first time it is there.
-function Show-Page([IntPtr]$window, [string]$kind) {
+# Neither a failure nor a success: the end is then "Pas concluant".
+function Add-Unseen([string]$what) {
+  [Guard]::Check()
+  Write-Line "PAS VU  $what"
+  $script:unseen += $what
+}
+
+# One page, the first time it is there. Without its picture it is not shown yet: it is
+# tried again as long as the page is there. `$first` is how it was at the first look.
+function Show-Page([IntPtr]$window, [string]$kind, $first) {
   # The progress may be over in a second: it does not wait.
   if ($kind -ne 'progression') {
     [Guard]::Rest($pagesRest)
     if ((Get-PageKind (Read-Controls $window)) -ne $kind) { return }
   }
   $controls = Read-Controls $window
+  if (-not (Save-Page $window ('{0:00}-{1}-{2}' -f ($picture + 1), $part, $kind))) { $script:blind += $kind; return }
   $script:picture++
-  Save-Page $window ('{0:00}-{1}-{2}' -f $picture, $part, $kind)
   Write-Line "`r`n      $($pageNames[$kind]) : image gardée."
-  foreach ($fact in Get-PageFacts $kind $controls) { Add-Fact "$($pageNames[$kind]) : $($fact[0])" $fact[1] }
+  foreach ($fact in Get-PageFacts $kind $first $controls) {
+    $what = "$($pageNames[$kind]) : $($fact[0])"
+    if ($null -eq $fact[1]) { Add-Unseen "$what. Toi ou l'installateur ? L'image le montre tel qu'il était ensuite." } else { Add-Fact $what $fact[1] }
+  }
   $script:shown += $kind
   if ($kind -eq 'fin') { Write-Line '      Je décoche « Ouvrir », rien ne doit s''ouvrir ici. L''autre case n''a pas d''effet pendant ces essais. Clique sur « Terminer ».' }
 }
@@ -96,7 +115,9 @@ function Show-Page([IntPtr]$window, [string]$kind) {
 function Show-Wizard([string]$called, [string]$file, [string[]]$options, [string[]]$expected) {
   $script:part = $called
   $script:shown = @()
+  $script:blind = @()
   $script:erases = $false
+  $firsts = @{}
   # It has a window: a stop closes it at once.
   [Own]::Installing = $false
   [void](Start-Own $file $options)
@@ -115,7 +136,8 @@ function Show-Wizard([string]$called, [string]$file, [string[]]$options, [string
       $folder = "$(($controls | Where-Object Id -eq 1019).Text)"
       if ($kind -eq 'dossier' -and $folder -and $folder -ne $install) { throw 'le dossier a changé. Laisse celui qui est écrit, il est fait pour ça.' }
       if ($kind -ne 'message' -and $kind -notin $expected) { throw "la page « $($pageNames[$kind]) » n'était pas prévue ici : suis les choix déjà cochés." }
-      if ($kind -notin $shown) { Show-Page $window $kind }
+      if (-not $firsts[$kind]) { $firsts[$kind] = $controls }
+      if ($kind -notin $shown) { Show-Page $window $kind $firsts[$kind] }
       $controls = Read-Controls $window
       $boxes = @($controls | Where-Object { $_.Shown -and $_.Kind -eq 'box' })
       if ($kind -eq 'confirmation' -and $boxes) { $script:erases = $boxes[0].Checked }
@@ -131,6 +153,11 @@ function Assert-Shown([bool]$isOver, [string[]]$expected) {
   [Guard]::Check()
   if (-not $isOver) { throw 'cette partie n''est pas allée au bout : elle a été annulée ou fermée.' }
   foreach ($kind in $expected | Where-Object { $_ -notin $shown }) {
+    if ($kind -in $blind) {
+      if ($kind -ne 'progression') { throw "l'image de la page « $($pageNames[$kind]) » manque : sa fenêtre est partie avant." }
+      Write-Line '      La progression est passée trop vite : son image manque.'
+      continue
+    }
     if ($kind -ne 'progression') { throw "la page « $($pageNames[$kind]) » est passée trop vite." }
     Write-Line '      La progression est passée trop vite pour une image.'
   }
@@ -143,6 +170,7 @@ function Test-Pages {
   $script:picture = 0
   $script:tryFailed = ''
   $script:tryDone = $false
+  $script:unseen = @()
   # Again, right before the first setup runs.
   $why = Get-SourceRefusal $tryFolder "$(& git --no-optional-locks -C "$PSScriptRoot\..\.." rev-parse HEAD)"
   if ($why) { throw $why }
@@ -165,9 +193,14 @@ function Test-Pages {
   $wanted = 'confirmation', 'progression'
   Show-Wizard 'desinstallation' "$install\uninstall.exe" $null $wanted
   Assert-Shown (-not (Test-There $installed) -and -not (Test-Path -LiteralPath $entry)) $wanted
-  # Ticked by the player: what it erases is invented, and theirs to try.
-  if ($erases) { Add-Fact '« Effacer » coché efface les données' (-not (Test-There $data)) }
-  else { Add-Fact 'Sans « Effacer », les données restent' ((Get-State $Out $data) -eq 'ours') }
+  # Ticked by the player: what it erases is invented, and theirs to try. The last look
+  # is not the click: what does not agree with it may have been ticked in between.
+  $stays = (Get-State $Out $data) -eq 'ours'
+  if ($erases -and -not (Test-There $data)) { Add-Fact '« Effacer » vu coché, les données sont parties' $true }
+  elseif (-not $erases -and $stays) { Add-Fact '« Effacer » vu non coché, les données restent' $true }
+  elseif ($stays) { Add-Unseen 'pourquoi les données restent : « Effacer » était coché au dernier regard' }
+  else { Add-Unseen 'ce qui a effacé les données : « Effacer » n''était pas coché au dernier regard' }
+  if ($unseen) { throw "pas vu : $($unseen[0])" }
   $script:tryDone = $true
   Write-Line "`r`nC'est fini, merci. Les images sont dans $Out\$($folders[$current])"
 }

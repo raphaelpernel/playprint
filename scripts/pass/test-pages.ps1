@@ -108,14 +108,14 @@ function Read-Controls {
   $page
 }
 function Clear-Box($window, $box) { Step-Fake; if ($box.Text -like 'Ouvrir*' -and -not $fake.Stubborn) { $fake.Ticked = $false } }
-function Save-Page($window, [string]$called) { Step-Fake; $fake.Pictures += $called }
+function Save-Page($window, [string]$called) { Step-Fake; if ($called -match $fake.Blind) { return $false }; $fake.Pictures += $called; $true }
 function Get-TestApps { Step-Fake; if ($fake.Opened) { 'app' } }
 function Close-App { Step-Fake; $fake.Opened = 0; $fake.Closed++ }
 function Write-Line([string]$text) { Step-Fake; $fake.Said += $text }
 function Check([string]$what, [bool]$ok, [string]$detail = '') { if (-not $ok) { $script:failures++ }; '{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'FAIL' }), $what, $(if ($detail) { " [$detail]" }) | Out-Default }
 # Gives the verdict, as `pass.ps1` would write it.
 function Invoke-Pages([hashtable]$change = @{}) {
-  $script:fake = @{ Turn = 0; At = 0; Happens = { }; Started = 0; Files = @(); Part = ''; Course = @{}; Pages = @(); Looks = 0; Stay = 3; Ticked = $false; Opened = 0; Closed = 0; Stubborn = $false; Erases = $false; Cancels = ''; Touch = $null; Change = { }; Said = @(); Pictures = @() }
+  $script:fake = @{ Turn = 0; At = 0; Happens = { }; Started = 0; Files = @(); Part = ''; Course = @{}; Pages = @(); Looks = 0; Stay = 3; Ticked = $false; Opened = 0; Closed = 0; Stubborn = $false; Erases = $false; Cancels = ''; Blind = '^$'; Touch = $null; Change = { }; Said = @(); Pictures = @() }
   foreach ($one in $change.Keys) { $fake[$one] = $change[$one] }
   if (Test-There $data) { Remove-Tree $data }
   Add-Place $Out $data
@@ -166,18 +166,44 @@ try {
 
   # What is wrong on a page is named, and the others are still shown.
   $bad = Test-Ends ([ordered]@{
-      'par-dessus not checked' = '^Raté : Déjà installé : « Installer par-dessus »', @{ Touch = Edit-Page 'deja-installe' 'Installer par-dessus*' { $_.Checked = $false } }
       'par-dessus is not there' = '^Raté : Déjà installé : « Installer par-dessus »', @{ Touch = Edit-Page 'deja-installe' 'Installer par-dessus*' { $_.Text = 'Autre' } }
-      'erase checked' = '^Raté : La confirmation : « Effacer » n''est pas coché', @{ Touch = Edit-Page 'confirmation' 'Effacer*' { $_.Checked = $true } }
+      'erase is not there' = '^Raté : La confirmation : « Effacer » n''est pas coché', @{ Touch = Edit-Page 'confirmation' 'Effacer*' { $_.Kind = 'button' } }
       'erase over the folder' = '^Raté : La confirmation : « Effacer » ne touche pas', @{ Touch = Edit-Page 'confirmation' 'Effacer*' { $place = $_.Place; $place.T = 162; $_.Place = $place } }
       'vous' = '^Raté : Bienvenue : Aucun « vous »', @{ Touch = Edit-Page 'bienvenue' 'Encore*' { $_.Text = 'Veuillez fermer Playprint.' } }
       'a verb said to vous' = '^Raté : La fin : Aucun « vous »', @{ Touch = Edit-Page 'fin' 'C''est*' { $_.Text = 'Cliquez ici' } }
       'data lost by installing over' = '^Raté : Installer par-dessus n''efface pas', @{ Change = { if ($args[0] -eq 'par-dessus') { Remove-Tree $data } } }
-      'data lost by uninstalling' = '^Raté : Sans « Effacer »', @{ Change = { if ($args[0] -eq 'desinstallation') { Remove-Tree $data } } }
     })
   Check 'What is wrong on a page is a failure, which is named' (-not $bad) ($bad -join ' / ')
   $said = Invoke-Pages @{ Touch = Edit-Page 'bienvenue' 'Encore*' { $_.Text = 'Veuillez fermer Playprint.' } }
   Check 'And the next pages are still shown' ($said -match '^Raté' -and $fake.Pictures.Count -eq 11) "$($fake.Pictures.Count)"
+
+  # Between two looks, the player may tick, untick and confirm: nobody saw it.
+  $bad = Test-Ends ([ordered]@{
+      'par-dessus not checked' = '^Pas concluant.*pas vu : Déjà installé : « Installer par-dessus »', @{ Touch = Edit-Page 'deja-installe' 'Installer par-dessus*' { $_.Checked = $false } }
+      'erase checked at the first look' = '^Pas concluant.*pas vu : La confirmation : « Effacer »', @{ Touch = Edit-Page 'confirmation' 'Effacer*' { $_.Checked = $true }; Change = { if ($args[0] -eq 'desinstallation') { Remove-Tree $data } } }
+      'erase checked between two looks at the same page' = '^Pas concluant.*pas vu : La confirmation : « Effacer »', @{ Touch = { param($kind, $page) if ($kind -eq 'confirmation' -and $fake.Looks -gt 1) { $page | Where-Object Kind -eq 'box' | ForEach-Object { $_.Checked = $true } } }; Change = { if ($args[0] -eq 'desinstallation') { Remove-Tree $data } } }
+      'ticked and confirmed after the last look' = '^Pas concluant.*pas vu : ce qui a effacé les données', @{ Change = { if ($args[0] -eq 'desinstallation') { Remove-Tree $data } } }
+      'unticked and confirmed after the last look' = '^Pas concluant.*pas vu : pourquoi les données restent', @{ Stay = 8; Touch = { param($kind, $page) if ($kind -eq 'confirmation' -and $fake.Looks -gt 4) { $page | Where-Object Kind -eq 'box' | ForEach-Object { $_.Checked = $true } } } }
+    })
+  Check 'A box that nobody saw change is neither a failure nor a success' (-not $bad) ($bad -join ' / ')
+  $said = Invoke-Pages @{ Change = { if ($args[0] -eq 'desinstallation') { Remove-Tree $data } } }
+  Check 'It is said as such, and never as OK nor RATÉ' (@($fake.Said -match '^PAS VU').Count -eq 1 -and -not ($fake.Said -match '^(OK|RATÉ).*données restent') -and -not ($fake.Said -match '^RATÉ')) "$($fake.Said -match '^PAS VU')"
+
+  # Another folder, typed and confirmed between two looks: the setup refuses by itself
+  # (release/installer.test.mjs), and here the page had looked right until the end.
+  $typed = New-Item -ItemType Directory "$work\tape"; [IO.File]::WriteAllText("$typed\a moi", 'x')
+  $said = Invoke-Pages @{ Cancels = 'installation'; Course = @{ installation = 'bienvenue', 'dossier', 'message' } }
+  Check 'A folder typed between two looks ends the part, and is not touched' ($said -match '^Pas concluant' -and $fake.Started -eq 1 -and -not (Test-There $installed) -and [IO.File]::Exists("$typed\a moi")) $said
+
+  # A window that goes before its picture.
+  $bad = Test-Ends ([ordered]@{
+      'the first page' = '^Pas concluant.*image de la page « Bienvenue » manque', @{ Blind = 'installation-bienvenue' }
+      'a page in the middle' = '^Pas concluant.*image de la page « Déjà installé » manque', @{ Blind = 'deja-installe' }
+      'the progress only' = '^Réussi$', @{ Blind = 'progression' }
+    })
+  Check 'A picture that could not be taken is never said to be there' (-not $bad) ($bad -join ' / ')
+  $said = Invoke-Pages @{ Blind = 'progression' }
+  Check 'The report says which ones are missing' (-not ($fake.Said -match 'La progression : image gardée') -and @($fake.Said -match 'La progression.*image manque').Count -eq 3 -and $fake.Pictures.Count -eq 8) "$($fake.Pictures.Count)"
 
   # What the player does otherwise says nothing of the pages.
   $bad = Test-Ends ([ordered]@{
@@ -197,7 +223,7 @@ try {
     })
   Check 'Nor is a moment that was missed' (-not $bad) ($bad -join ' / ')
   $said = Invoke-Pages @{ Erases = $true; Stay = 8 }
-  Check 'The box to erase may be tried' ($said -ceq 'Réussi' -and ($fake.Said -match '« Effacer » coché efface') -and -not (Test-There $data)) $said
+  Check 'The box to erase may be tried' ($said -ceq 'Réussi' -and ($fake.Said -match '« Effacer » vu coché') -and -not (Test-There $data)) $said
   $said = Invoke-Pages @{ Stubborn = $true }
   Check 'An app opened by a click that came first is closed' ($said -ceq 'Réussi' -and $fake.Closed -eq 2 -and $fake.Opened -eq 0) "$said, $($fake.Closed)"
 
@@ -222,12 +248,22 @@ try {
   Check 'It reads the boxes, the choices and the words of a window' (($read.Kind -join ' ') -eq 'box choice button' -and $box.Text -ceq 'Écrit à côté' -and $box.Id -eq 1203 -and $box.Checked -and -not $read[1].Checked -and -not $box.Shown -and $box.Place.B - $box.Place.T -eq 15) ($read.Text -join ' ')
   [Win]::Untick($top, $box.Window)
   Check 'It takes a tick away' (-not ([Win]::Controls($top))[0].Checked)
+  $file = "$work\image.png"
+  $flat = [Test.Native]::CreateWindowExW(0, 'Static', '', 0, 0, 0, 0, 0, $zero, $zero, $zero, $zero)
+  Check 'A window without a size has no picture' (-not [Win]::TryShot($flat, $file) -and -not (Test-Path $file))
+  [void][Test.Native]::DestroyWindow($flat)
   [void][Test.Native]::DestroyWindow($top)
+  Check 'Nor has one that is gone' (-not [Win]::TryShot($top, $file) -and -not (Test-Path $file))
   Check 'A window that is gone has nothing' ([Win]::Controls($top).Count -eq 0)
 
   # It never clicks. One box loses its tick, by `Untick` and nothing else.
   $text = [IO.File]::ReadAllText("$PSScriptRoot\pages.ps1")
   Check 'It never clicks, nor takes the foreground' ($text -notmatch 'PostMessage|SendMessage|SetText|Focus|Bring|Push-Control|Invoke-App|Invoke-Page' -and [regex]::Matches($text, 'Untick').Count -eq 1)
+  # Each installation of a pass tells its setups which folder is theirs.
+  $reset = "$([Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScriptRoot\..\pass.ps1"), [ref]$null, [ref]$null).FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Reset-Test' }, $true))"
+  & { function Clear-Test { }; function Use-EmptyStores { }; function Add-Place { }; function New-Own([string]$name) { "$Out\$name-7" }; . ([scriptblock]::Create($reset)); Reset-Test }
+  Check 'The pass tells its setups the only folder they may use' ($env:PLAYPRINT_TEST_FOLDER -ceq "$Out\programme-7") $env:PLAYPRINT_TEST_FOLDER
+  $env:PLAYPRINT_TEST_FOLDER = $null; $install = "$Out\programme-1"; $installed = "$install\playprint-test.exe"
   # What is against a start, asked of the real command with an invented PC.
   $tree = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScriptRoot\..\pass.ps1"), [ref]$null, [ref]$null)
   . ([scriptblock]::Create("$($tree.EndBlock.Statements | Where-Object { $_.Name -eq 'Get-Obstacles' })"))
