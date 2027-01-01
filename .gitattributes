@@ -6,3 +6,5 @@
 *.woff2 binary
 src-tauri/src/update/fixtures/* -text
 *.bmp binary
+*.db-wal binary
+*.jpg binary
