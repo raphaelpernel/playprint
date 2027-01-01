@@ -187,31 +187,66 @@ Var IsNewer
 
 ; A setup of the tests only writes in the folder of the pass that started it, whatever
 ; is typed on the page of the folder: nothing would clean another one. The pass says
-; which (scripts/pass.ps1), and its own mark stands beside. Without both, it refuses:
-; started by hand, it does nothing. The real setup holds none of this, which
-; release/look.mjs checks.
+; which (scripts/pass.ps1) and has made it, an ordinary folder inside its own, whose
+; mark names it (`Get-MarkText` in scripts/pass/place.ps1). Anything else is refused:
+; started by hand, it does nothing. This is for mistakes, not for someone who forges a
+; mark. The real setup holds none of this, which release/look.mjs checks.
 !macro REFUSE_OUTSIDE_PASS
   !if "${PRODUCTNAME}" != "Playprint"
     StrCpy $IsOfPass 0
     ReadEnvStr $PassFolder "PLAYPRINT_TEST_FOLDER"
     ${If} $PassFolder != ""
-      ${If} $PassFolder == $INSTDIR
-        ClearErrors
-        FileOpen $PassMark "$INSTDIR\..\passage-de-test.txt" r
-        ${IfNot} ${Errors}
-          FileRead $PassMark $PassFolder
-          FileClose $PassMark
-          ${If} $PassFolder == "playprint-pass$\r$\n"
-            StrCpy $IsOfPass 1
-          ${EndIf}
-        ${EndIf}
+    ${AndIf} $PassFolder == $INSTDIR
+      ${GetParent} $INSTDIR $PassFolder
+      StrCpy $IsOfPass 1
+      !insertmacro ORDINARY_FOLDER $INSTDIR
+      !insertmacro ORDINARY_FOLDER $PassFolder
+      ClearErrors
+      FileOpen $PassMark "$PassFolder\passage-de-test.txt" r
+      !insertmacro LINE_OF_MARK "playprint-pass$\r$\n"
+      !insertmacro LINE_OF_MARK "$PassFolder$\r$\n"
+      !insertmacro LINE_OF_MARK "$PassFolder$\r$\n"
+      ${If} ${Errors}
+        StrCpy $IsOfPass 0
       ${EndIf}
+      !insertmacro LINE_OF_MARK ""
+      FileClose $PassMark
     ${EndIf}
     ${If} $IsOfPass = 0
       ${If} $WaitedBy == ""
         MessageBox MB_OK|MB_ICONSTOP "Cette version d'essai ne s'installe que dans le dossier de son essai. Rien n'a ${U+00E9}t${U+00E9} ${U+00E9}crit." /SD IDOK
       ${EndIf}
       SetErrorLevel ${NOT_OURS}
+      Quit
+    ${EndIf}
+  !endif
+!macroend
+; There, a folder (16), and not a link to another one (1024).
+!macro ORDINARY_FOLDER PATH
+  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .s'
+  Pop $PassLine
+  IntOp $PassLine $PassLine & 1040
+  ${If} $PassLine <> 16
+    StrCpy $IsOfPass 0
+  ${EndIf}
+!macroend
+!macro LINE_OF_MARK EXPECTED
+  FileReadUTF16LE $PassMark $PassLine
+  ${If} $PassLine != "${EXPECTED}"
+    StrCpy $IsOfPass 0
+  ${EndIf}
+!macroend
+
+; "Désinstaller avant" on the page "already installed" starts the uninstaller that is
+; there, from its own folder. It would take the key that holds the mark of the pass, and
+; nothing could clean the next one. During a pass it does nothing: with the code 1, as
+; after "Annuler", Tauri's template goes back to that page. Opened by the player, an
+; uninstaller works from a copy, and goes on. The real one holds none of this.
+!macro REFUSE_INSIDE_SETUP
+  !if "${PRODUCTNAME}" != "Playprint"
+    ${If} $EXEDIR == $INSTDIR
+      MessageBox MB_OK|MB_ICONINFORMATION "Pas pendant cet essai : choisis ${U+00AB} Installer par-dessus ${U+00BB}." /SD IDOK
+      SetErrorLevel 1
       Quit
     ${EndIf}
   !endif
@@ -227,6 +262,7 @@ Var IsNewer
     !define OTHER_PROGRAM "playprint.exe"
     Var PassFolder
     Var PassMark
+    Var PassLine
     Var IsOfPass
   !endif
 
@@ -237,7 +273,9 @@ Var IsNewer
     !insertmacro CHOOSE_WORDS
     !insertmacro SHARPER_IMAGES
   FunctionEnd
+  ; Before the first page of the uninstaller.
   Function un.SharperImages
+    !insertmacro REFUSE_INSIDE_SETUP
     !insertmacro SHARPER_IMAGES
   FunctionEnd
 

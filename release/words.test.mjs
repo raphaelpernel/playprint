@@ -1,11 +1,11 @@
 /** What the setup says, as the compiled program says it: in French, to a friend, in
  *  boxes where it fits. Nothing is installed and no window opens. Skipped where Tauri
  *  has not brought NSIS yet. */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { compile, dialogs, makensis, plugins, run } from "./nsis.mjs";
+import { compile, dialogs, makensis, ownTemporary, plugins, run } from "./nsis.mjs";
 import { formalIn, lookProblems, productOf } from "./look.mjs";
 import { unpack } from "./unpack.mjs";
 import { SIZES } from "./images.mjs";
@@ -101,9 +101,11 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
 
   beforeAll(() => {
     folder = mkdtempSync(join(tmpdir(), "playprint-words-"));
+    ownTemporary(folder);
     build(program(), PRODUCT);
-    writeFileSync(join(folder, "passage-de-test.txt"), "playprint-pass\r\n");
+    writeFileSync(join(folder, "passage-de-test.txt"), `\ufeffplayprint-pass\r\n${folder}\r\n${folder}\r\n`, "utf16le");
     process.env.PLAYPRINT_TEST_FOLDER = join(folder, "programme");
+    mkdirSync(process.env.PLAYPRINT_TEST_FOLDER);
     const [ui, right] = ["modern.exe", "modern_headerbmpr.exe"].map((name) => join(dialogs, name));
     const asked = { dialogs: [[ui, FOLDER], [right, WINDOW], [ui, PROGRESS], [ui, CONFIRM]], texts: [] };
     const [folderPage, window, progress, confirm] = measure(asked).dialogs.map(partsOf);
@@ -112,7 +114,7 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
   afterAll(() => {
     delete process.env.PLAYPRINT_TEST_FOLDER;
     run("reg", "delete", `HKCU\\${KEY}`, "/f");
-    rmSync(folder, { recursive: true, force: true });
+    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   test("our file has no mark of its own: with two of them, the setup is not built", () => {
@@ -161,9 +163,18 @@ describe.skipIf(!makensis || !plugins)("the words of the setup", () => {
       expect(held.includes(Buffer.from(word, "utf16le")), word).toBe(false);
       expect(unpack(tests).includes(Buffer.from(word, "utf16le")), word).toBe(true);
     }
+    // The refusal of its uninstaller, packed once more inside.
+    const refusal = Buffer.from("Pas pendant cet essai : choisis « Installer par-dessus ».", "utf16le");
+    const last = (content) => unpack(content.subarray(content.indexOf("NullsoftInst") - 4));
+    expect([held, last(held), last(unpack(tests))].map((one) => one.includes(refusal))).toEqual([false, false, true]);
     // And the look that a release goes through would say so, both ways.
     expect(lookProblems(ours, unpack(tests)).join()).toContain("it holds the limit of the tests");
     expect(lookProblems(tests, held).join()).toContain("may write outside of the folder of a pass");
+    const renamed = Buffer.from(tests);
+    const key = renamed.indexOf(Buffer.from("ProductName\0", "utf16le"));
+    renamed.write("Playprint Tesr", renamed.indexOf(Buffer.from("Playprint Test", "utf16le"), key), "utf16le");
+    expect(productOf(renamed)).toBe("Playprint Tesr");
+    expect(lookProblems(renamed).join()).toContain("neither the real Playprint nor the one of the tests: Playprint Tesr");
   }, 30_000);
 
   test("only an older version has par-dessus checked", () => {

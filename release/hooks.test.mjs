@@ -359,7 +359,7 @@ test("before the first page, the refusal comes before the look", () => {
   expect([sharp.disk, sharp.looks]).toEqual([disk, ["File", "SetBrandingImage", "File"]]);
   expect(sharp.variables.$Doing).toBe("$(ownInstalling)");
   expect(setup(disk, [], {}, { only: first, dpi: 96 }).looks).toEqual([]);
-  expect(steps("un.SharperImages")).toEqual(["!insertmacro SHARPER_IMAGES"]);
+  expect(steps("un.SharperImages")).toEqual(["!insertmacro REFUSE_INSIDE_SETUP", "!insertmacro SHARPER_IMAGES"]);
   expect(source).toContain("!define MUI_CUSTOMFUNCTION_GUIINIT RefuseFolderOfOthers");
   expect(source).toContain("!define MUI_CUSTOMFUNCTION_UNGUIINIT un.SharperImages");
 });

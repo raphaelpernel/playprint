@@ -1,7 +1,7 @@
 /** The NSIS that Tauri brought with its first setup, to compile our own steps and read
  *  what they become. What is compiled here never installs anything. */
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const tools = join(process.env.LOCALAPPDATA ?? "", "tauri");
@@ -17,6 +17,14 @@ export const plugins = found(join(tools, "NSIS-plugins"), "", join("Plugins", "x
 export const dialogs = makensis && join(makensis, "..", "Contrib", "UIs");
 
 export const run = (file, ...options) => spawnSync(file, options, { encoding: "utf8", windowsHide: true });
+
+/** For the programs of this test alone. Two of them that start at the same time in the same
+ *  folder may choose the same name for their plugins, and one is then without. */
+export function ownTemporary(folder) {
+  const own = join(folder, "temporaire");
+  mkdirSync(own);
+  process.env.TEMP = process.env.TMP = own;
+}
 
 /** Null, or what the compiler refused. */
 export function compile(script, defines) {

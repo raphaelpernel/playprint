@@ -26,6 +26,7 @@ export function productOf(setup) {
   const said = at < 0 ? "" : setup.toString("utf16le", at + name.length, at + name.length + 128);
   return said.replace(/^\0+/, "").split("\0")[0].trim();
 }
+const [REAL, TEST] = ["Playprint", "Playprint Test"];
 /** What ties a setup of the tests to the folder of its pass: see REFUSE_OUTSIDE_PASS. */
 const OF_PASS = Buffer.from("PLAYPRINT_TEST_FOLDER", "utf16le");
 
@@ -37,10 +38,11 @@ export function lookProblems(setup, content = unpack(setup)) {
   const problems = tracesProblems(setup, content);
   const product = productOf(setup);
   const isTied = content.includes(OF_PASS);
-  if (!product) problems.push("The setup does not say which product it installs.");
-  else if (product === "Playprint" && isTied) {
+  if (product !== REAL && product !== TEST) {
+    problems.push(`The setup is neither the real Playprint nor the one of the tests: ${product || "it does not say"}.`);
+  } else if (product === REAL && isTied) {
     problems.push("The real setup refuses the folders that the player chooses: it holds the limit of the tests.");
-  } else if (product !== "Playprint" && !isTied) {
+  } else if (product === TEST && !isTied) {
     problems.push(`The setup of ${product} may write outside of the folder of a pass.`);
   }
   // The uninstaller is a setup of its own, packed once more inside.

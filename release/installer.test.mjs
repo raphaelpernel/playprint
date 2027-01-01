@@ -3,16 +3,16 @@
  *  program holds these steps only, and shows no window. Skipped where Tauri has not
  *  brought NSIS yet, which it does with the first setup. */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { compile as compiled, makensis, plugins, run } from "./nsis.mjs";
+import { compile as compiled, makensis, ownTemporary, plugins, run } from "./nsis.mjs";
 
 const KEY = `Software\\playprint-probe-${process.pid}`;
 /** As `Get-MarkText` writes it, in scripts/pass/place.ps1. */
 const MARK = "passage-de-test.txt";
-const marked = "playprint-pass\r\nC:\\essai\r\nC:\\essai\r\n";
+const marked = (pass, place = pass, more = "") => Buffer.from(`\ufeffplayprint-pass\r\n${pass}\r\n${place}\r\n${more}`, "utf16le");
 const TEST = { product: "Playprint Test", program: "playprint-test.exe" };
 const REAL = { product: "Playprint", program: "playprint.exe" };
 
@@ -53,13 +53,15 @@ describe.skipIf(!makensis || !plugins)("on this Windows", () => {
 
   beforeAll(() => {
     folder = mkdtempSync(join(tmpdir(), "playprint-probe-"));
-    writeFileSync(join(folder, MARK), marked);
+    ownTemporary(folder);
+    writeFileSync(join(folder, MARK), marked(folder));
     compile(TEST);
     compile(REAL);
   }, 60_000);
   afterAll(() => {
     run("reg", "delete", `HKCU\\${KEY}`, "/f");
-    rmSync(folder, { recursive: true, force: true });
+    // The last one may still be closing.
+    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   test("neither identity writes in the folder of the other", () => {
@@ -147,11 +149,40 @@ describe.skipIf(!makensis || !plugins)("on this Windows", () => {
         const place = elsewhere(why, mark);
         refused(why, place, [], place);
       }
+      const line = Buffer.from("\ufeffplayprint-pass\r\n", "utf16le");
+      const wrong = { "its first line only": line, "another pass": marked("C:\\autre") };
+      wrong["another place"] = marked(join(folder, "another place"), "C:\\autre");
+      wrong["one line more"] = marked(join(folder, "one line more"), undefined, "autre\r\n");
+      for (const [why, mark] of Object.entries(wrong)) {
+        const place = elsewhere(why, mark);
+        for (const mode of [[], ["/UPDATE"], ["/WINDOW"]]) refused(why, place, mode, place);
+      }
       // A mark that is not a file.
       const place = elsewhere("dossier", undefined);
       mkdirSync(join(folder, "dossier", MARK));
       refused("a mark that is a folder", place, [], place);
     }, 30_000);
+
+    test("a folder that is not there, or that leads somewhere else", () => {
+      const missing = join(folder, "pas encore");
+      const real = holding();
+      const link = join(folder, "lien");
+      symlinkSync(real, link, "junction");
+      // The folder of the pass itself, with a mark that is right.
+      const pass = join(folder, "lien de l'essai");
+      const behind = elsewhere("derriere", marked(pass));
+      symlinkSync(join(folder, "derriere"), pass, "junction");
+      const file = join(folder, "fichier");
+      writeFileSync(file, "avant");
+      for (const mode of [[], ["/UPDATE"], ["/WINDOW"]]) {
+        refused("missing", missing, mode, missing);
+        expect(existsSync(missing), "it made the folder").toBe(false);
+        refused("a junction", link, mode, link);
+        refused("a pass behind a junction", join(pass, "programme"), mode, join(pass, "programme"));
+        expect(readdirSync(behind)).toEqual([]);
+        expect(begin(TEST, file, mode), "a file").toBe(4);
+      }
+    }, 60_000);
 
     test("before the first page too, and for an update that Playprint starts", () => {
       const waits = "/WAITED=1 /DECISION=2 /ENDING=3";
@@ -163,9 +194,15 @@ describe.skipIf(!makensis || !plugins)("on this Windows", () => {
     test("the folder of the pass is accepted", () => {
       for (const mode of [[], ["/UPDATE"]]) {
         const place = holding();
+        // Windows may say more of a folder: this one is left out of the search.
+        run("attrib", "+I", place);
         expect(begin(TEST, place, mode)).toBe(0);
         expect(readdirSync(place)).toContain("written.txt");
       }
+      // The name of the account may have an accent.
+      const pass = join(folder, "élève");
+      const place = elsewhere("élève", marked(pass));
+      expect(begin(TEST, place, []), "a folder with an accent").toBe(0);
     });
 
     test("the real one goes where the player wants, whatever a pass says", () => {
@@ -179,10 +216,50 @@ describe.skipIf(!makensis || !plugins)("on this Windows", () => {
     }, 30_000);
   });
 
+  // "Désinstaller avant" runs the uninstaller that is there, then the sections: it would
+  // take the key with the mark of the pass, and nothing would clean the next one.
+  describe("the uninstaller that the setup starts", () => {
+    const keyOf = ({ product }) => `HKCU\\${KEY}\\${product}`;
+    const isMarked = (own) => run("reg", "query", keyOf(own), "/v", MARK).status === 0;
+    const installed = (own) => {
+      const place = holding();
+      run("reg", "delete", keyOf(own), "/f");
+      run("reg", "add", keyOf(own), "/f", "/v", MARK, "/d", "essai");
+      expect(begin(own, place, ["/WHOLE"])).toBe(0);
+      expect(readdirSync(place)).toEqual(["uninstall.exe", "written.txt"]);
+      return place;
+    };
+
+    test("does nothing during a pass: its key stays, and the next choice goes on", () => {
+      const place = installed(TEST);
+      // 43: back on the page, as after "Annuler" in the uninstaller.
+      expect(begin(TEST, place, ["/WHOLE", "/NESTED"]), "the old version was uninstalled").toBe(43);
+      expect(readdirSync(place)).toEqual(["uninstall.exe", "written.txt"]);
+      expect(isMarked(TEST), "the mark of the pass is lost").toBe(true);
+      expect(begin(TEST, place, ["/WHOLE"])).toBe(0);
+      expect(isMarked(TEST), "the mark of the pass is lost").toBe(true);
+    }, 30_000);
+
+    test("still works when the player opens it", async () => {
+      const place = installed(TEST);
+      run(join(place, "uninstall.exe"), "/S");
+      // It goes on from a copy of itself.
+      await expect.poll(() => isMarked(TEST) || existsSync(place), { timeout: 10_000 }).toBe(false);
+    }, 30_000);
+
+    test("is free in the real setup", () => {
+      const place = installed(REAL);
+      expect(begin(REAL, place, ["/WHOLE", "/NESTED"])).toBe(0);
+      expect(isMarked(REAL)).toBe(false);
+    }, 30_000);
+  });
+
   test("a refused update does not even create the folder", () => {
     const place = join(folder, "nulle part");
-    expect(start(TEST, place, "/UPDATE", "/WAITED=1 /DECISION=2 /ENDING=3")).toBe(6);
-    expect(existsSync(place)).toBe(false);
+    for (const [own, code] of [[TEST, 4], [REAL, 6]]) {
+      expect(start(own, place, "/UPDATE", "/WAITED=1 /DECISION=2 /ENDING=3")).toBe(code);
+      expect(existsSync(place)).toBe(false);
+    }
   });
 
   // With a Playprint that waits: src-tauri/src/update/held/tests.rs.

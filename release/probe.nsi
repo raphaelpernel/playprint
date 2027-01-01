@@ -23,7 +23,9 @@ Var ReinstallPageCheck
 ; "/CHILD=": what the setup starts first, with all the handles that pass on. The
 ; window of the real setup calls this function before anything else.
 ; "/WINDOW" stops there, as if the first page opened. "/TYPED=" is another folder, typed
-; and confirmed in that window.
+; and confirmed in that window. "/WHOLE" also writes the uninstaller and its key, and
+; "/NESTED" runs the one that is there first, as PageLeaveReinstall of Tauri's template
+; does: 43 when it goes back to its page.
 Var Child
 Var Typed
 Section "-Child"
@@ -37,6 +39,18 @@ Section "-Child"
   ${GetOptions} $InstallerArgs "/TYPED=" $Typed
   ${If} $Typed != ""
     StrCpy $INSTDIR $Typed
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $InstallerArgs "/NESTED" $Typed
+  ${IfNot} ${Errors}
+    ExecWait '"$INSTDIR\uninstall.exe" /S _?=$INSTDIR' $Typed
+    ${If} $Typed = 1
+      SetErrorLevel 43
+      Quit
+    ${EndIf}
+    ; Run in place, it cannot remove itself.
+    Delete "$INSTDIR\uninstall.exe"
+    RMDir "$INSTDIR"
   ${EndIf}
   ${GetOptions} $InstallerArgs "/CHILD=" $Child
   ${If} $Child != ""
@@ -62,5 +76,20 @@ Section Install
   !insertmacro NSIS_HOOK_PREINSTALL
   FileOpen $0 "$INSTDIR\written.txt" w
   FileClose $0
+  ClearErrors
+  ${GetOptions} $InstallerArgs "/WHOLE" $Typed
+  ${IfNot} ${Errors}
+    WriteUninstaller "$INSTDIR\uninstall.exe"
+    WriteRegStr HKCU "${WINDOWSUNINSTKEY}\${PRODUCTNAME}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  ${EndIf}
   !insertmacro NSIS_HOOK_POSTINSTALL
+SectionEnd
+
+Section Uninstall
+  ; What the window of the uninstaller calls before its first page.
+  Call un.SharperImages
+  Delete "$INSTDIR\written.txt"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKCU "${WINDOWSUNINSTKEY}\${PRODUCTNAME}"
 SectionEnd
