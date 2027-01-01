@@ -208,7 +208,7 @@ try {
   Check 'The pass and its cleaning are alone before anything else' (Test-Order '$lock = Enter-Pass', 'if ($Clean) {', '. "$PSScriptRoot\harness.ps1"')
   Check 'It watches, then looks, then writes' (Test-Order '[Guard]::Start($desk,', 'function Get-Obstacles', '$obstacles = @(Get-Obstacles)', 'if ($obstacles) {', 'if ($onlyCheck) {', '[Own]::Begin()', 'New-Pass $base', 'Clear-TestEnvironment', '$env:TEMP = $env:TMP =', 'Reset-Test; & "Test-$current"')
   Check 'The watch ends once everything is closed' ((Test-Order '  } finally {', '    Close-Own', '[Guard]::Stop()', '$settled = Clear-Made') -and $source.IndexOf('[Guard]::Stop()') -eq $source.LastIndexOf('[Guard]::Stop()'))
-  Check 'The try is watched before its folder is made' (Test-Order 'if ($onlyCheck) {', '[Console]::TreatControlCAsInput = $true', '$desk.Open(); [Guard]::Start($desk', 'New-Pass $base')
+  Check 'The try and the pages are watched before their folder is made' (Test-Order 'if ($onlyCheck) {', '[Console]::TreatControlCAsInput = $true', '$desk.Open(); [Guard]::Start($desk', 'New-Pass $base')
   $outer = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null).EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }
   Check 'The terminal is given back whatever happens' (@($outer).Count -eq 1 -and "$($outer.Finally)" -match 'TreatControlCAsInput = \$console' -and "$($outer.Body)" -match 'TreatControlCAsInput = \$true' -and [regex]::Matches($source, 'TreatControlCAsInput = ').Count -eq 2 -and $source.IndexOf('$console = ') -lt $source.IndexOf('TreatControlCAsInput = $true'))
   $screens = [IO.File]::ReadAllText("$PSScriptRoot\screens.ps1")
@@ -232,7 +232,7 @@ try {
   $functions = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) } | ForEach-Object Name
   $commands = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) } | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique
   $unknown = $commands | Where-Object { $_ -notin $functions -and -not (Get-Command $_ -ErrorAction SilentlyContinue) }
-  Check 'Every command of the pass exists' (-not $unknown -and -not ('try', 'covers', 'update', 'screens', 'counting', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
+  Check 'Every command of the pass exists' (-not $unknown -and -not ('try', 'pages', 'covers', 'update', 'screens', 'counting', 'idle' | Where-Object { "Test-$_" -notin $functions })) ($unknown -join ', ')
   $asked = $trees | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.MemberExpressionAst] -and $args[0].Static }, $true) } |
     Where-Object { "$($_.Expression)" -in '[Win]', '[Own]', '[Guard]' } | ForEach-Object { "$($_.Expression)$($_.Member)" } | Sort-Object -Unique
   $unknown = $asked | Where-Object { $type, $member = $_ -split '(?<=\])'; -not ($type.Trim('[]') -as [type]).GetMember($member, 'Public,Static') }
@@ -272,7 +272,7 @@ try {
     }
     foreach ($one in $tree.FindAll({ $args[0] -is [Management.Automation.Language.FileRedirectionAst] }, $true)) { $writes += "$one" }
   }
-  Check '-Check cannot reach anything that writes, starts or stops' ($reached.Contains('Get-Taken') -and $reached.Contains('Get-Damaged') -and $reached.Contains('Get-TryObstacles') -and $reached.Contains('Get-Refusals') -and -not $writes) ($writes -join ' / ')
+  Check '-Check cannot reach anything that writes, starts or stops' ($reached.Contains('Get-Taken') -and $reached.Contains('Get-Damaged') -and $reached.Contains('Get-TryObstacles') -and $reached.Contains('Get-PagesPlan') -and $reached.Contains('Get-Refusals') -and -not $writes) ($writes -join ' / ')
   $both = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match '^if \(\$Check -and \$Clean\)' }
   $alone = 0..($statements.Count - 1) | Where-Object { "$($statements[$_])" -match 'Enter-Pass$|^\. ' } | Select-Object -First 1
   $refused = try { & { $Check = $Clean = $true; & ([scriptblock]::Create("$($statements[$both])")) }; $false } catch { "$_" -match 'one of them' }

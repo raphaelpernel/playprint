@@ -10,7 +10,7 @@ function Read-Settled {
 }
 function Get-Ignored($overview) { ($overview.games | Where-Object ignored | ForEach-Object name) -join ', ' }
 
-# As the player does: "Ne pas désinstaller", then the next pages. Leaves the new
+# As the player does: "Installer par-dessus", already checked, then the next pages. Leaves the new
 # version open and returns it.
 function Update-From([string]$setup, [string]$version, [string]$fixture, [int]$schema, [int]$games, [long]$ms) {
   Install-Setup $setup

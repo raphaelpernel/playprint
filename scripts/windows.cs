@@ -32,6 +32,39 @@ public static class Win {
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr w, int kind, out int value, int size);
   [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
 
+  // One part of a window of ours: a button, a field, a sentence.
+  public sealed class Control {
+    public IntPtr Window; public int Id; public string Class, Text, Kind; public bool Shown, Checked; public Rect Place;
+  }
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr w, Each each, IntPtr state);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr w);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr w, uint m, IntPtr a, StringBuilder text, uint how, uint ms, out IntPtr answer);
+  // It only reads. A window that is busy or gone gives empty answers.
+  static int Ask(IntPtr w, uint message, int size, StringBuilder text) {
+    IntPtr answer;
+    return SendMessageTimeout(w, message, (IntPtr)size, text, 2, 300, out answer) == IntPtr.Zero ? 0 : (int)answer;
+  }
+  public static Control[] Controls(IntPtr window) {
+    var found = new List<Control>();
+    if (!Own.Holds(window)) return found.ToArray();
+    EnumChildWindows(window, (w, _) => {
+      var one = new Control { Window = w, Id = GetDlgCtrlID(w), Class = ClassOf(w), Kind = "", Shown = IsWindowVisible(w) };
+      var text = new StringBuilder(2048); Ask(w, 0x000D, text.Capacity, text); one.Text = text.ToString();
+      if (one.Class == "Button") {
+        int kind = GetWindowLong(w, -16) & 15;
+        one.Kind = kind == 2 || kind == 3 ? "box" : kind == 4 || kind == 9 ? "choice" : kind == 7 ? "frame" : "button";
+        one.Checked = (one.Kind == "box" || one.Kind == "choice") && Ask(w, 0x00F0, 0, null) == 1;
+      }
+      GetWindowRect(w, out one.Place);
+      found.Add(one); return true;
+    }, IntPtr.Zero);
+    return found.ToArray();
+  }
+  // Takes the tick of a box away, without a click: only on a window of ours.
+  public static void Untick(IntPtr window, IntPtr box) {
+    if (Own.Holds(window)) { IntPtr answer; SendMessageTimeout(box, 0x00F1, IntPtr.Zero, null, 2, 300, out answer); }
+  }
+
   static string ClassOf(IntPtr w) {
     var s = new StringBuilder(128); GetClassName(w, s, 128); return s.ToString();
   }

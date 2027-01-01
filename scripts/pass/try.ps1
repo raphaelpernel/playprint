@@ -17,11 +17,11 @@ $tryPause = 300
 $tryPatience = 60
 
 # Everything against this try. It only looks.
-function Get-TryObstacles {
+function Get-TryObstacles([switch]$Alone) {
   if ([Console]::IsInputRedirected) { "Cet essai te pose des questions : lance-le toi-même, dans un terminal." }
   if (Test-Administrator) { "Ce terminal est ouvert en tant qu'administrateur. Relance depuis un terminal normal." }
   $busy = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object Port -eq $serverPort
-  if ($busy) { "Le port $serverPort est déjà pris : arrête le serveur d'essai." }
+  if ($busy -and -not $Alone) { "Le port $serverPort est déjà pris : arrête le serveur d'essai." }
   # Asked without its lock: git would otherwise write its index again.
   $root = "$PSScriptRoot\..\.."
   $now = "$(& git --no-optional-locks -C $root rev-parse HEAD)$(if (& git --no-optional-locks -C $root status --porcelain) { ' modified' })"
@@ -48,8 +48,8 @@ function Read-Keys { while ($key = $desk.Take()) { "$($key.Key)" } }
 # What the whole try says of the update, and nothing else does. "Raté" needs the proof
 # that the update was tried and did wrong: without it, a plain `throw`. "Réussi" needs
 # that N was never pressed.
-function Get-Verdict([string]$failed, [bool]$done, [string]$why) {
-  if ($failed) { "Raté : $failed" } elseif ($done) { 'Réussi' } else { "Pas concluant, rien n'est dit de la mise à jour : $why" }
+function Get-Verdict([string]$failed, [bool]$done, [string]$why, [string]$of = 'de la mise à jour') {
+  if ($failed) { "Raté : $failed" } elseif ($done) { 'Réussi' } else { "Pas concluant, rien n'est dit $of : $why" }
 }
 # The first thing that is not as expected ends the try: what follows would not make sense.
 function Assert-Seen([string]$what, [bool]$ok, [string]$from, [string]$detail) {
