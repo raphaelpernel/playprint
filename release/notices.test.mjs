@@ -7,7 +7,7 @@ import { expect, test } from "vitest";
 const notices = readFileSync("public/licences/Third-party-notices.txt", "utf8");
 /** The list alone: a line elsewhere, as the address of a source, does not count. */
 function inventory(text) {
-  const from = text.indexOf("\nWhat is compiled into Playprint");
+  const from = text.indexOf("\nComponents used in Playprint");
   const to = text.indexOf("\nThe texts follow", from);
   if (from < 0 || to < 0) throw new Error("The notices have lost the lines around their list");
   return new Set(text.slice(from, to).match(/^- \S+ \S+(?=: )/gm));
