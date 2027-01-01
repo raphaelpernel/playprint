@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 # Node answers in UTF-8: accents would be lost with the console's own encoding.
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\guard.cs", "$PSScriptRoot\windows.cs"
+# The tests have them already, with their invented PC.
+if (-not ('Guard' -as [type])) { Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\guard.cs", "$PSScriptRoot\windows.cs", "$PSScriptRoot\pass\desk.cs" }
 [void][Win]::SetProcessDPIAware()
 
 $release = [IO.Path]::GetFullPath("$PSScriptRoot\..\target\release")

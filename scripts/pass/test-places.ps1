@@ -302,13 +302,19 @@ try {
   Set-Content $player.Data 'xxx'
   $moved = @(Compare-PlayerState $open (Get-PlayerState $player @(7)))
   Check 'Running from the start excuses nothing' ($moved -contains 'data written' -and $moved -contains 'running')
+  $command = '"C:\Essai secret\playprint.exe" --hidden'
+  Set-ItemProperty $invented.Lists[0] 'Playprint' $command
+  $before = Get-PlayerState $player @()
+  Set-ItemProperty $invented.Lists[0] 'Playprint' "$command "
+  $moved = @(Compare-PlayerState $before (Get-PlayerState $player @()))
+  Check 'Another startup command under the same name is reported, and never written' (($moved -join ', ') -eq 'startup command' -and (Write-PlayerState $before) -notmatch 'secret|hidden') ($moved -join ', ')
   $before = Get-PlayerState $player @()
   Set-Content $player.App 'xx'
   Remove-ItemProperty $invented.Lists[0] 'Playprint'
   Remove-Item "$work\un\menu\Playprint.lnk"
   New-Item -Force "$($player.Memory)\Playprint Test" | Out-Null
   $moved = @(Compare-PlayerState $before (Get-PlayerState $player @()))
-  Check 'Program, startup entry, setup memory and shortcut are reported' (-not (Compare-Object $moved 'program', 'startup entry', 'setup memory', 'shortcuts')) ($moved -join ', ')
+  Check 'Program, startup entry, setup memory and shortcut are reported' (-not (Compare-Object $moved 'program', 'startup entry', 'startup command', 'setup memory', 'shortcuts')) ($moved -join ', ')
 } finally {
   if ($runs) { $runs.Process | Where-Object { -not $_.HasExited } | Stop-Process -Force }
   Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue

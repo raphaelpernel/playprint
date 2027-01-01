@@ -8,16 +8,13 @@ export const PRODUCT = "Playprint Test";
 export const [OLD, NEW] = ["9.0.0", "9.1.0"];
 /** The address that `tauri.test.conf.json` knows. */
 export const PORT = 1431;
-/** Signed as the new version is, it ends before it does anything. */
-export const EARLY = `${PRODUCT}_${NEW}_early.exe`;
-export const WAYS = ["ok", "cut", "slow", "forged", "early", "none", "broken"];
+export const WAYS = ["ok", "cut", "slow", "none", "broken"];
 const NOTES = "- Une version inventée pour cet essai\n- Rien d'autre ne change";
 
 export function serve(folder, how, { port = PORT, said = () => undefined } = {}) {
-  const name = how === "early" ? EARLY : setupName(PRODUCT, NEW);
+  const name = setupName(PRODUCT, NEW);
   const setup = readFileSync(join(folder, name));
   const signature = readFileSync(join(folder, `${name}.sig`), "utf8");
-  if (how === "forged") setup[setup.length >> 1] ^= 1;
 
   const server = createServer((request, response) => {
     said(`${request.method} ${request.url}`);

@@ -50,8 +50,8 @@ public static class Win {
 
   public static bool Focus(IntPtr w) {
     Guard.Check();
-    if (!Own.Holds(w)) return false;
-    Own.Bring(w); Guard.Rest(150);
+    if (!Own.Bring(w)) return false;
+    Guard.Rest(150);
     return GetForegroundWindow() == w;
   }
 

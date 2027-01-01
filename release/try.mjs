@@ -4,15 +4,14 @@
  *  node release/try.mjs build           two test setups, 9.0.0 then 9.1.0
  *  node release/try.mjs serve [how]     what GitHub would answer, until Ctrl+C
  *
- *  `how`: ok (by default), cut, slow, forged, early (a setup that dies at once),
- *  none, broken.
+ *  `how`: ok (by default), cut, slow, none, broken.
  *  The key is made for this try only: ours never signs a test setup. */
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { setupName } from "./latest.mjs";
 import { scriptProblems, sealTry } from "./try-setups.mjs";
-import { EARLY, NEW, OLD, PORT, PRODUCT, WAYS, serve } from "./try-server.mjs";
+import { NEW, OLD, PORT, PRODUCT, WAYS, serve } from "./try-server.mjs";
 
 const FOLDER = ".validation/update-try";
 /** Where Tauri writes the script of the setup it makes, over the one before. */
@@ -78,18 +77,6 @@ function build() {
     if (problems.length > 0) stop(problems.join("\n"));
     copyFileSync(SCRIPT, at(`${version}.nsi`));
   }
-  const early = spawnSync("cargo", ["build", "--release", "-p", "playprint-test-window"], {
-    stdio: "inherit",
-  });
-  if (early.status !== 0) stop("The setup that dies could not be built.");
-  copyFileSync("target/release/playprint-test-early.exe", at(EARLY));
-  // The key goes by the environment, and nothing of it is shown.
-  const { TAURI_SIGNING_PRIVATE_KEY: path, ...others } = signed;
-  const sealed = spawnSync(process.execPath, [TAURI, "signer", "sign", "--app-version", NEW, at(EARLY)], {
-    stdio: "ignore",
-    env: { ...others, TAURI_SIGNING_PRIVATE_KEY_PATH: path },
-  });
-  if (sealed.status !== 0) stop("The setup that dies could not be signed.");
   if (source() !== made) stop("The sources changed during the build: start again.");
   sealTry(FOLDER, made);
   console.log("The setups are ready. Then: npm run update:try");

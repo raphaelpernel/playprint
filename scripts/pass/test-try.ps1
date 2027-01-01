@@ -1,110 +1,196 @@
 ﻿# The try with the player, from its first line to its last, with an invented app, player
 # and server: no window, no setup, no click, and nothing of an installed Playprint is
-# written. Part of `npm test`.
+# read or written. Part of `npm test`, about half a minute.
+Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\..\guard.cs", "$PSScriptRoot\..\windows.cs", "$PSScriptRoot\desk.cs", "$PSScriptRoot\fake.cs"
 . "$PSScriptRoot\..\harness.ps1"
 . "$PSScriptRoot\..\setup.ps1"
 . "$PSScriptRoot\update.ps1"
 . "$PSScriptRoot\try.ps1"
 $work = New-Item -ItemType Directory "$env:TEMP\playprint-try-$PID"
-$entry = "HKCU:\Software\playprint-try-$PID"
-$installed = "$work\app.exe"
-$testPlaces = Get-TestPlaces
-Copy-Item "$env:SystemRoot\System32\PING.EXE" $installed
+$registry = "HKCU:\Software\playprint-try-$PID"
+# Startup lists and places of its own, none of Windows.
+$testPlaces = Get-TestPlaces @{ Local = "$work\local"; Roaming = "$work\roaming"; Programs = "$work\menu"; Desktop = "$work\bureau"; Registry = $registry }
+$entry = $testPlaces.Keys[0]
+$run = $testPlaces.Lists[0]
+$install = "$work\programme"
+$installed = "$install\playprint-test.exe"
+New-Item -ItemType Directory $install, "$work\essai" | Out-Null
+New-Item -Force (@($entry) + $testPlaces.Lists) | Out-Null
+[IO.File]::WriteAllText($installed, 'x')
+$Out = "$work"; $current = 'try'; $folders = @{ 'try' = 'essai' }
+$tryPause = 1; $tryPatience = 0.2
 
-# What the script would ask of Windows, of the app and of the player.
-function Get-SourceRefusal { }
-function Use-InventedData { }
-function Invoke-Quietly { 0 }
-function Open-App { New-App }
-function New-App { $one = Start-Process $installed '-n 60 127.0.0.1' -NoNewWindow -PassThru -RedirectStandardOutput "$work\$([guid]::NewGuid()).txt"; $null = $one.Handle; $one }
-function Start-Server([string]$how) { $fake.Server = $how; $fake.Starts++; $fake.Asked = @('latest.json') }
-function Stop-Server { $fake.Server = 'stopped' }
-function Get-Asked { $fake.Asked }
-function Start-Game { $fake.Game = $true }
-function Close-Game { $fake.Game = $false }
-function Get-Playing { $fake.Playing }
-function Get-PlayerProcesses { $fake.Installed }
-function Get-Setups { if ($fake.Apps -gt 1) { 1 } }
-function Test-Shown { $true }
-function Get-EntryCount { 1 }
-function Get-Overview { [pscustomobject]@{ active = $true; paused = $false; detecting = $false; nickname = 'Essai'; firstLaunch = $null; status = @{ kind = 'waiting' }; games = @(); recent = @(); totalMs = $fake.Hours } }
-function Invoke-App([string]$command) {
-  if ($command -eq 'settings') { return [pscustomobject]@{ theme = 'dark'; coverDownload = $false; version = (Get-ItemProperty $entry).DisplayVersion } }
-  if ($command -ne 'update_state') { return 'off' }
-  $why = if ($fake.Game) { 'Jeu de test est ouvert.' } else { @{ forged = "Le fichier reçu n'est pas une version authentique de Playprint."; early = "L'installation s'est arrêtée avant de commencer." }[$fake.Server] }
-  [pscustomobject]@{ failure = $why; checking = $false; automatic = $false; phase = @{ kind = 'available' }; outcome = @{ kind = 'updated'; version = '9.1.0' } }
+# Everything the course does goes by here, one turn each. At its turn, something
+# happens, as long as the watch needs to see it.
+function Step-Fake {
+  if (++$fake.Turn -eq $fake.At) { & $fake.Happens; $limit = [Diagnostics.Stopwatch]::StartNew(); while (-not [Guard]::Reason -and $limit.ElapsedMilliseconds -lt 2000) { Start-Sleep -Milliseconds 5 } }
+  if ($fake.Turn -gt 2000) { throw 'It waits for something that never comes.' }
 }
-# From the fourth server on, the player has clicked: the app goes, then another comes.
-function Get-TestApps {
-  if ($fake.Starts -lt 4) { return $process }
-  switch (++$fake.Apps) {
-    1 { $process }
-    2 { $process | Stop-Process -Force; [void]$process.WaitForExit(3000) }
-    3 { Set-ItemProperty $entry DisplayVersion '9.1.0'; $fake.Hours += $fake.Lost; $fake.Next = New-App }
+# Nothing starts once it is stopped: the real guard answers.
+function Start-Fake([string]$path) { [void][Guard]::Run({ $fake.Started++ }); [pscustomobject]@{ Id = ++$fake.Ids; HasExited = $false; Path = $path; Handle = 1 } }
+function Get-SourceRefusal { Step-Fake }
+function Use-InventedData { Step-Fake }
+function Invoke-Quietly { Step-Fake; [void](Start-Fake 'setup'); 0 }
+function Open-App { Step-Fake; $fake.App = Start-Fake $installed; $fake.Apps = @($fake.App); $fake.App }
+function Start-Own([string]$file, $options, $more) { Step-Fake; $one = Start-Fake $file; [IO.File]::WriteAllText($more.RedirectStandardOutput, "latest.json: ok`r`n"); $one }
+function Stop-Server { $fake.Served = $false }
+function Ask-Fake([string]$what) { [IO.File]::AppendAllText($asked, "12:00:00 GET /$what`r`n") }
+function Start-Game { Step-Fake; $script:gameProcess = Start-Fake 'jeu'; $fake.Session = $true }
+function Close-Game { Step-Fake; $fake.Session = $false }
+function Get-Setups { Step-Fake; if ($fake.Setup) { 1 } }
+function Get-EntryCount { Step-Fake; 1 }
+function Get-Overview {
+  Step-Fake
+  $games = 1, 2, 3 | ForEach-Object { $id = $_; [pscustomobject]@{ id = $id; name = "Jeu $id"; path = ''; totalMs = ($fake.Sessions | Where-Object game -eq $id | Measure-Object ms -Sum).Sum; sessions = 1; ignored = $id -eq 3 } }
+  [pscustomobject]@{ active = $true; paused = $false; detecting = $false; nickname = 'Essai'; firstLaunch = $null; status = @{ kind = 'waiting' }; games = $games; recent = @(@{ open = $false }); totalMs = ($fake.Sessions | Measure-Object ms -Sum).Sum }
+}
+function Invoke-Page { Step-Fake; $true }
+function Invoke-App([string]$command, $options) {
+  Step-Fake
+  if ($command -eq $fake.Breaks) { throw 'Page: no answer' }
+  switch ($command) {
+    'startup' { $fake.Startup }
+    'settings' { [pscustomobject]@{ theme = 'dark'; coverDownload = $false; version = $fake.Version } }
+    'update_state' { [pscustomobject]$fake.Update }
+    'history' {
+      $all = @($fake.Sessions | Where-Object game -eq $options.game)
+      [pscustomobject]@{ total = $all.Count; rows = @($all | Select-Object -Skip $options.offset -First ([Math]::Min($options.limit, 50)) | ForEach-Object { [pscustomobject]@{ id = $_.id; durationMs = $_.ms } }) }
+    }
   }
-  if ($fake.Next) { $fake.Next }
 }
-# Enter, now and then, as someone who reads. `Press` are pressed at their turn.
-function Read-Key {
-  $turn = ++$fake.Turn
-  if ($turn -gt 50) { throw 'It waits for something that never comes.' }
-  if ($fake.Press[$turn]) { return $fake.Press[$turn] }
-  if ($turn % 3 -eq 0) { New-Object ConsoleKeyInfo ([char]13), 'Enter', $false, $false, $false }
+function Get-TestApps {
+  Step-Fake
+  # Clicked: what is seen of it, one look after the other.
+  if ($fake.Looks.Count) { $look, $fake.Looks = $fake.Looks; & $look }
+  $fake.Apps
 }
-$stopKey = New-Object ConsoleKeyInfo ([char]3), 'C', $false, $false, $true
-$noKey = New-Object ConsoleKeyInfo 'n', 'N', $false, $false, $false
-function Write-Line([string]$text) { $fake.Said += $text }
-function Write-Host { }
-function Note([string]$what, [bool]$ok, [string]$detail = '') { if (-not $ok) { $script:failures++ }; '{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'FAIL' }), $what, $(if ($detail) { " [$detail]" }) | Out-Default }
-function Check([string]$what, [bool]$ok) { $fake[$(if ($ok) { 'Good' } else { 'Bad' })] += $what }
-function Invoke-Try([hashtable]$change) {
-  $script:fake = @{ Server = ''; Starts = 0; Asked = @(); Game = $false; Playing = 'nobody'; Installed = @(); Apps = 0; Next = $null; Hours = 5; Lost = 0; Turn = 0; Press = @{}; Said = @(); Good = @(); Bad = @(); Error = '' }
+# The old one goes, then another comes. Nothing says that both moments are seen.
+$goes = { $fake.App.HasExited = $true; $fake.Apps = @() }
+$comes = { $fake.App.HasExited = $true; $fake.Apps = @(Start-Fake $installed); $fake.Version = '9.1.0'; $fake.Update.failure = $null; Set-ItemProperty $entry DisplayVersion '9.1.0'; & $fake.Change }
+# What the player does, once told.
+$clicks = @{
+  1 = { Ask-Fake 'latest.json'; $fake.Update.phase = @{ kind = 'available' }; $fake.Update.offer = @{ version = '9.1.0'; notes = $tryNotes } }
+  2 = { $fake.Update.failure = 'Jeu de test était ouvert, la mise à jour n''a pas été lancée.' }
+  3 = { Ask-Fake 'setup.exe'; $fake.Looks = @({ }, $goes, { }, $comes) }
+}
+function Write-Line([string]$text) {
+  Step-Fake
+  $fake.Said += $text
+  if ($text -match '^\s*(\d)\. ') { $fake.Step = [int]$Matches[1]; & $(if ($fake.Do[$fake.Step]) { $fake.Do[$fake.Step] } else { $clicks[$fake.Step] }) }
+}
+# `Says` is where the player answers N: a step, or `vu` and the step for what is seen.
+function Write-Host([string]$text) {
+  Step-Fake
+  if ($text -match 'Entrée pour oui') { if ($fake.Says -eq "vu $($fake.Step)") { $desk.Press('n', 'N', $false) } else { $desk.Press("`r", 'Enter', $false) } }
+  elseif ($fake.Says -eq "$($fake.Step)") { $desk.Press('n', 'N', $false) }
+  try { [void]$desk.LastInput() } catch { }
+}
+function Check([string]$what, [bool]$ok, [string]$detail = '') { if (-not $ok) { $script:failures++ }; '{0}  {1}{2}' -f $(if ($ok) { 'OK  ' } else { 'FAIL' }), $what, $(if ($detail) { " [$detail]" }) | Out-Default }
+# Gives the verdict, as `pass.ps1` would write it.
+function Invoke-Try([hashtable]$change = @{}) {
+  $sessions = 1..75 | ForEach-Object { @{ id = $_; game = $(if ($_ -le 60) { 1 } elseif ($_ -le 70) { 2 } else { 3 }); ms = 60000 + $_ } } | ForEach-Object { [pscustomobject]$_ }
+  $script:fake = @{ Turn = 0; At = 0; Happens = { }; Started = 0; Ids = 0; Served = $true; App = $null; Apps = @(); Looks = @(); Setup = $false; Session = $false; Step = 0; Said = @(); Says = ''; Do = @{}; Change = { }; Breaks = ''
+    Startup = 'off'; Version = '9.0.0'; Sessions = $sessions; Update = @{ failure = $null; checking = $false; automatic = $false; phase = @{ kind = 'idle' }; offer = $null } }
   foreach ($one in $change.Keys) { $fake[$one] = $change[$one] }
-  $script:looked = $null
-  New-Item -Force $entry | Out-Null
   Set-ItemProperty $entry DisplayVersion '9.0.0'; Set-ItemProperty $entry UninstallString "`"$install\uninstall.exe`""
   # Forgets the stop of the time before.
   [Guard].GetField('reason', 'NonPublic, Static').SetValue($null, $null)
-  try { Test-Try } catch { $fake.Error = "$_" }
-  foreach ($one in $process, $fake.Next) { if ($one -and -not $one.HasExited) { $one | Stop-Process -Force; [void]$one.WaitForExit(3000) } }
+  $script:desk = New-Object FakeTry
+  $desk.Open()
+  [Guard]::Start($desk, 60)
+  $why = ''
+  try { Test-Try } catch { $why = "$_" } finally { [Guard]::Stop(); $desk.Close() }
+  if ([Guard]::Reason) { $why = [Guard]::Reason }
+  Get-Verdict $tryFailed $tryDone $why
+}
+# Those whose end is another one than written here.
+function Test-Ends([string]$expected, $cases) {
+  foreach ($name in $cases.Keys) { $said = Invoke-Try $cases[$name]; if ($said -notmatch $expected -or $fake.Served -or ($cases[$name].Steps -and $fake.Step -ne $cases[$name].Steps)) { "${name}: $said, step $($fake.Step)" } }
 }
 $failures = 0
 try {
-  Invoke-Try @{}
+  $said = Invoke-Try
   $turns = $fake.Turn
-  Note 'The try goes from the offer to the new version' (-not $fake.Error -and -not $fake.Bad -and $fake.Good.Count -ge 20 -and $fake.Starts -eq 4 -and $fake.Server -eq 'stopped' -and -not $fake.Game) "$($fake.Error) $($fake.Bad -join ', ') $($fake.Good.Count) checks"
+  $facts = @($fake.Said -match '^OK')
+  Check 'The try goes from the offer to the new version' ($said -ceq 'Réussi' -and -not $fake.Served -and -not $fake.Session) $said
   $order = $fake.Said -match '^\s*\d\. ' | ForEach-Object { $_.Trim().Substring(0, 2) }
-  Note 'One step at a time, each with what must be seen' (($order -join ' ') -eq '1. 2. 3. 4. 5. 6. 7. 8.' -and @($fake.Said -match 'Tu dois voir : \S').Count -eq 8) ($order -join ' ')
+  Check 'Three things, each with what must be seen' (($order -join ' ') -eq '1. 2. 3.' -and @($fake.Said -match 'Tu dois voir : \S').Count -eq 3) ($order -join ' ')
+  Check 'Each line says who saw it' (@($facts -match '\[lu par le script\]').Count -ge 8 -and @($facts -match '\[dit par toi\]').Count -eq 3 -and @($facts -notmatch '\[(lu par le script|dit par toi)\]').Count -eq 0) "$($facts.Count) lines"
+  Check 'Every session is compared' ([bool]($facts -match '75 sessions et 3 jeux')) 
 
-  # Ctrl+C, at any moment.
-  $bad = foreach ($turn in 1, 4, [int]($turns / 2), ($turns - 1)) {
-    Invoke-Try @{ Press = @{ $turn = $stopKey } }
-    if ([Guard]::Reason -notmatch 'demandé' -or $fake.Server -ne 'stopped' -or -not $(try { [void][Guard]::Run({ 1 }); $false } catch { $true })) { "$turn of $turns" }
+  # A stop at every point of the course, whatever it is doing. The last two are the
+  # lines written once everything was seen: only there, the end is already known.
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $bad = foreach ($turn in 1..$turns) {
+    $said = Invoke-Try @{ At = $turn; Happens = { $desk.Press([char]3, 'C', $true); $fake.Was = $fake.Started } }
+    if ($said -notmatch $(if ($turn -gt $turns - 2) { '^(Réussi$|Pas concluant.*demandé)' } else { '^Pas concluant.*demandé' }) -or $fake.Served -or $fake.Started -ne $fake.Was -or $desk.Left -ne 1 -or $fake.Turn - $turn -gt 12) { "$turn of ${turns}: $said, $($fake.Turn - $turn) turns later" }
   }
-  Note 'Ctrl+C stops it at any moment, and nothing starts afterwards' (-not $bad) ($bad -join ', ')
-  $bad = foreach ($one in @{ Playing = 'game' }, @{ Playing = 'unknown' }, @{ Playing = '' }, @{ Installed = @(7) }) {
-    Invoke-Try $one
-    if (-not [Guard]::Reason -or $fake.Starts -gt 1) { "$($one.Values)" }
+  Check "Ctrl+C stops it at each of its $turns points, and nothing starts afterwards" ($turns -gt 60 -and -not $bad) "$(@($bad)[0..3] -join ' / ') $([int]$clock.Elapsed.TotalSeconds) s"
+  $bad = foreach ($case in @({ $desk.Said = 'game' }, 'jeu est ouvert'), @({ $desk.Said = 'unknown' }, 'ne dit pas'), @({ $desk.Said = 'quoi' }, 'ne dit pas'), @({ $desk.Own = $true }, 'ton Playprint'), @({ $desk.Wide = $true }, 'plein écran')) {
+    foreach ($turn in 1, [int]($turns / 4), [int]($turns / 2), ($turns - 2)) {
+      $said = Invoke-Try @{ At = $turn; Happens = $case[0] }
+      if ($said -notmatch "^Pas concluant.*$($case[1])") { "$($case[1]), ${turn}: $said" }
+    }
   }
-  Note 'A game that is open, or the installed Playprint, stops it' (-not $bad) ($bad -join ', ')
-  Invoke-Try @{ Playing = 'launcher' }
-  Note 'A launcher alone does not' (-not [Guard]::Reason -and -not $fake.Bad)
-  Invoke-Try @{ Press = @{ 1 = $noKey } }
-  Note 'N says that it did not go as written, and the try goes on' ($fake.Bad.Count -eq 1 -and -not $fake.Error -and $fake.Starts -eq 4) ($fake.Bad -join ', ')
-  Invoke-Try @{ Lost = -1 }
-  Note 'One millisecond that is lost is seen' ("$($fake.Bad)" -match '^Pareil qu.avant : heures') ($fake.Bad -join ', ')
+  Check 'So do a game, a full screen and the installed Playprint' (-not $bad) ($bad -join ' / ')
+  $said = Invoke-Try @{ At = 5; Happens = { $desk.Said = 'launcher'; Start-Sleep -Milliseconds 50; [Guard].GetField('reason', 'NonPublic, Static').SetValue($null, $null); $fake.At = 0 } }
+  Check 'A launcher alone does not' ($said -ceq 'Réussi') $said
+
+  # The player's word.
+  $bad = Test-Ends '^Raté : .*\[dit par toi\]$' ([ordered]@{ a = @{ Says = '1'; Do = @{ 1 = { } }; Steps = 1 }; b = @{ Says = 'vu 1'; Steps = 1 }; c = @{ Says = '2'; Do = @{ 2 = { } }; Steps = 2 }; d = @{ Says = 'vu 2'; Steps = 2 }; e = @{ Says = '3'; Do = @{ 3 = { } }; Steps = 3 }; f = @{ Says = 'vu 3'; Steps = 3 } })
+  Check 'N is a failure, and no other step is asked' (-not $bad) ($bad -join ' / ')
+
+  # What the script reads for certain.
+  $offer = { param($version, $notes, $failure) & $clicks[1]; $fake.Update.offer = @{ version = $version; notes = $notes }; $fake.Update.failure = $failure }
+  $bad = Test-Ends '^Raté : .*\[lu par le script\]' ([ordered]@{
+      'a failed check over an old offer' = @{ Do = @{ 1 = { & $offer '9.0.5' $tryNotes 'GitHub ne répond pas.' } }; Steps = 1 }
+      'a failed check over the right offer' = @{ Do = @{ 1 = { & $offer '9.1.0' $tryNotes 'GitHub ne répond pas.' } }; Steps = 1 }
+      'another version' = @{ Do = @{ 1 = { & $offer '9.0.5' $tryNotes } }; Steps = 1 }
+      'other notes' = @{ Do = @{ 1 = { & $offer '9.1.0' @('Autre chose') } }; Steps = 1 }
+      'nothing new' = @{ Do = @{ 1 = { & $clicks[1]; $fake.Update.phase = @{ kind = 'upToDate' } } }; Steps = 1 }
+      'another refusal' = @{ Do = @{ 2 = { $fake.Update.failure = 'GitHub ne répond pas.' } }; Steps = 2 }
+      'a download during the game' = @{ Do = @{ 2 = { Ask-Fake 'setup.exe' } }; Steps = 2 }
+      'a download with the refusal' = @{ Do = @{ 2 = { & $clicks[2]; Ask-Fake 'setup.exe' } }; Steps = 2 }
+      'already downloaded' = @{ Do = @{ 2 = { & $clicks[2]; $fake.Update.phase = @{ kind = 'ready' } } }; Steps = 2 }
+      'refused for real' = @{ Do = @{ 3 = { $fake.Update.failure = 'L''installation s''est arrêtée avant de commencer.' } }; Steps = 3 }
+      'never open again' = @{ Do = @{ 3 = { $fake.Looks = @(, $goes) } }; Steps = 3 }
+      'the old version again' = @{ Change = { $fake.Version = '9.0.0' } }
+      'another version for Windows' = @{ Change = { Set-ItemProperty $entry DisplayVersion '9.0.0' } }
+      'two of them' = @{ Change = { $fake.Apps += Start-Fake $installed } }
+      'another place' = @{ Change = { $fake.Apps = @(Start-Fake 'ailleurs') } }
+      'one millisecond' = @{ Change = { $fake.Sessions[74].ms-- } }
+      'one millisecond from one to the other' = @{ Change = { $fake.Sessions[0].ms--; $fake.Sessions[1].ms++ } }
+      'a session lost' = @{ Change = { $fake.Sessions = $fake.Sessions[1..74] } }
+      'a startup entry' = @{ Change = { Set-ItemProperty $run $name 'x' } }
+    })
+  Check 'What contradicts the update is a failure, which is named' (-not $bad) ($bad -join ' / ')
+  Remove-ItemProperty $run $name -ErrorAction SilentlyContinue
+
+  # What says nothing of the update.
+  $bad = Test-Ends '^Pas concluant' ([ordered]@{
+      'a page that does not answer' = @{ Breaks = 'history' }
+      'the server' = @{ Do = @{ 1 = { & $offer '9.0.5' $tryNotes 'GitHub ne répond pas.'; $server.HasExited = $true } } }
+      'the game closed by hand' = @{ Do = @{ 2 = { $gameProcess.HasExited = $true; Ask-Fake 'setup.exe' } } }
+      'closed by the player' = @{ Do = @{ 1 = { $fake.App.HasExited = $true } } }
+      'startup on before' = @{ Startup = 'on' }
+    })
+  Check 'What could not be seen is never one' (-not $bad) ($bad -join ' / ')
+  $bad = Test-Ends '^Réussi$' ([ordered]@{
+      'the moment between the two' = @{ Do = @{ 3 = { Ask-Fake 'setup.exe'; $fake.Looks = @(, $comes) } } }
+      'the setup alone, longer than the patience' = @{ Do = @{ 3 = { $fake.Setup = $true; $fake.Looks = @($goes) + @({ Start-Sleep -Milliseconds 100 }) * 4 + @({ $fake.Setup = $false; & $comes }) } } }
+      'a page that goes' = @{ Do = @{ 3 = { $fake.Breaks = 'update_state'; $fake.Looks = @({ }, { }, $goes, { $fake.Breaks = ''; & $comes }) } } }
+    })
+  Check 'Nor is a moment that was missed' (-not $bad) ($bad -join ' / ')
 
   # It never clicks: what it asks of the app only reads, once it is prepared.
   $tree = [Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot\try.ps1", [ref]$null, [ref]$null)
   $bodies = $tree.EndBlock.Statements | Where-Object { $_.Name -ne 'Open-Try' }
-  $asked = $bodies | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) }
-  $wrong = $asked | Where-Object { $_.GetCommandName() -in 'Click', 'Invoke-Page', 'Set-AppTheme', 'Open-Screen', 'Open-Game' -or ($_.GetCommandName() -eq 'Invoke-App' -and "$($_.CommandElements[1])" -notin "'update_state'", "'settings'", "'startup'") }
-  Note 'It never clicks, nor asks the app to do anything' ($asked.Count -gt 50 -and -not $wrong -and $tree.Extent.Text -notmatch 'PostMessage|SendMessage|Focus|\.click') ($wrong -join ' / ')
+  $calls = $bodies | ForEach-Object { $_.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) }
+  $wrong = $calls | Where-Object { $_.GetCommandName() -in 'Click', 'Set-AppTheme', 'Open-Screen', 'Open-Game' -or ($_.GetCommandName() -eq 'Invoke-Page' -and "$_" -notmatch "querySelector\('h1'\) !== null") -or ($_.GetCommandName() -eq 'Invoke-App' -and "$($_.CommandElements[1])" -notin "'update_state'", "'settings'", "'startup'", "'history'") }
+  Check 'It never clicks, nor asks the app to do anything' (@($calls).Count -gt 50 -and -not $wrong -and $tree.Extent.Text -notmatch 'PostMessage|SendMessage|Focus|\.click') ($wrong -join ' / ')
 } finally {
-  Get-Process app -ErrorAction SilentlyContinue | Where-Object Path -eq $installed | Stop-Process -Force
-  Start-Sleep -Milliseconds 300
   Remove-Item -Recurse -Force $work
-  Remove-Item -Recurse -Force $entry
+  Remove-Item -Recurse -Force $registry
 }
 "`n$failures failure(s)" | Out-Default
 exit $failures

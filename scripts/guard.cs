@@ -25,7 +25,7 @@ public sealed class StoppedException : Exception {
 }
 
 public static class Guard {
-  const string Someone = "someone uses the mouse or the keyboard.";
+  const string Someone = "la souris ou le clavier a servi.";
   const int EveryMs = 50;
   static readonly object gate = new object();
   static IDesk desk;
@@ -75,7 +75,7 @@ public static class Guard {
     if (reason != null || desk == null) return;
     try {
       if (desk.LastInput() != Since) reason = Someone;
-      else if ((int)(desk.Now() - limit) > 0) reason = "it takes longer than allowed.";
+      else if ((int)(desk.Now() - limit) > 0) reason = "c'est plus long que pr\u00e9vu.";
     } catch (InvalidOperationException error) { reason = error.Message; }
   }
 
@@ -121,8 +121,7 @@ public static class Guard {
   }
 }
 
-// The processes a validation started, and the window that was in front before.
-// They belong to a Windows job: Windows closes them all if this script dies.
+// The processes a validation started. They belong to a Windows job: Windows closes them all if this script dies.
 public static class Own {
   [StructLayout(LayoutKind.Sequential)] struct Basic {
     public long PerProcess, PerJob; public uint Flags; public UIntPtr Min, Max; public uint Active;
@@ -145,7 +144,6 @@ public static class Own {
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr state);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint pid);
-  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr w);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
   [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr w, int how);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -153,13 +151,11 @@ public static class Own {
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
 
   static IntPtr job;
-  static IntPtr front;
   // A setup without a window is left to finish: cut in the middle, it would
   // leave more behind than what it installs.
   public static volatile bool Installing;
 
   public static void Begin() {
-    front = GetForegroundWindow();
     if (job != IntPtr.Zero) return;
     job = CreateJobObject(IntPtr.Zero, null);
     Extended limits = new Extended();
@@ -219,7 +215,7 @@ public static class Own {
         Whose whose = Is(one.Id, out path);
         if (whose == Whose.Nobody) continue;
         if (whose != Whose.Ours || !IsPlaced(path))
-          Guard.Halt("a program named " + name + " was not started by this pass, or not from its place. It was left alone.");
+          Guard.Halt("un programme nomm\u00e9 " + name + " n'est pas de ce passage, ou pas \u00e0 sa place. Il reste ouvert.");
         found.Add(one.Id);
       }
     }
@@ -234,7 +230,7 @@ public static class Own {
     if (GetWindowThreadProcessId(window, out pid) == 0) return false;
     Whose whose = Is((int)pid, out path);
     if (whose == Whose.Nobody) return false;
-    if (whose == Whose.Other || !IsPlaced(path)) Guard.Halt("a window does not belong to a program of this pass. It was left alone.");
+    if (whose == Whose.Other || !IsPlaced(path)) Guard.Halt("une fen\u00eatre n'est pas de ce passage. Elle reste telle quelle.");
     return true;
   }
 
@@ -272,10 +268,16 @@ public static class Own {
     return spared;
   }
 
-  // Windows usually gives it back by itself once our windows are gone.
-  public static bool GiveBack() { return !IsWindow(front) || Bring(front); }
-  // Without a key press, which would go to whatever is in front.
+  // For a stop. Windows gives the foreground back by itself: no window of somebody
+  // else is ever brought forward.
+  public static void Leave() {
+    Close();
+    // What the script was just starting.
+    Thread.Sleep(300); Close();
+  }
+  // A window of ours only. Without a key press, which would go to whatever is in front.
   public static bool Bring(IntPtr window) {
+    if (!Holds(window)) return false;
     for (int i = 0; i < 10; i++) {
       IntPtr now = GetForegroundWindow();
       if (now == window) return true;
@@ -297,12 +299,8 @@ public sealed class RealDesk : IDesk {
   public uint LastInput() {
     Info info = new Info(); info.Size = 8;
     // Without an answer, nobody could be seen coming: that is a stop too.
-    if (!GetLastInputInfo(ref info)) throw new InvalidOperationException("Windows does not say when the last input was.");
+    if (!GetLastInputInfo(ref info)) throw new InvalidOperationException("Windows ne dit pas quand la souris ou le clavier a servi.");
     return info.Time;
   }
-  public void Leave() {
-    Own.Close(); Own.GiveBack();
-    // What the script was just starting.
-    Thread.Sleep(300); Own.Close();
-  }
+  public void Leave() { Own.Leave(); }
 }

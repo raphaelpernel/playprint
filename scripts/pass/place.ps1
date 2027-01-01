@@ -47,6 +47,11 @@ function Test-Entry([string]$list, [string]$value) {
   $key = Get-Item -LiteralPath $list -ErrorAction SilentlyContinue
   [bool]($key -and $key.GetValueNames() -contains $value)
 }
+# What it holds, as text. Only to be compared: it names a path.
+function Get-EntryText([string]$list, [string]$value) {
+  $key = Get-Item -LiteralPath $list -ErrorAction SilentlyContinue
+  if ($key) { @($key.GetValue($value, $null, 'DoNotExpandEnvironmentNames')) -join ' ' }
+}
 # True for a link too, even one that leads nowhere.
 function Test-There([string]$path) { [IO.File]::Exists($path) -or [IO.Directory]::Exists($path) }
 function Test-Key([string]$path) { $path.StartsWith('HKCU:\') }
@@ -172,7 +177,7 @@ function Get-WebviewRefusal([string[]]$places) {
   'WebView2 manque sur ce PC : une installation irait le chercher sur Internet.'
 }
 # What `npm run update:build` puts together, and seals in `essai.json`.
-$tryFiles = 'Playprint Test_9.0.0_x64-setup.exe', 'Playprint Test_9.1.0_x64-setup.exe', 'Playprint Test_9.1.0_x64-setup.exe.sig', 'Playprint Test_9.1.0_early.exe', 'Playprint Test_9.1.0_early.exe.sig', '9.0.0.nsi', '9.1.0.nsi'
+$tryFiles = 'Playprint Test_9.0.0_x64-setup.exe', 'Playprint Test_9.1.0_x64-setup.exe', 'Playprint Test_9.1.0_x64-setup.exe.sig', '9.0.0.nsi', '9.1.0.nsi'
 # These setups come from the sources that are here, not one byte has changed since,
 # and their generated scripts are kept beside and do not install WebView.
 function Get-SourceRefusal([string]$folder, [string]$now) {
@@ -192,26 +197,6 @@ function Test-Administrator {
   $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
   $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
-# From the click until another Playprint is there and the old one is gone. `$look`
-# says what runs now: the numbers of the Playprints, and whether the setup is seen.
-function Watch-Replacement([int]$old, [scriptblock]$look, [int]$seconds = 60) {
-  $seen = [pscustomobject]@{ Most = 0; Setup = $false; Closed = $false; Next = 0; Seconds = 0.0 }
-  $clock = [Diagnostics.Stopwatch]::StartNew()
-  while ($clock.Elapsed.TotalSeconds -lt $seconds) {
-    $now = & $look
-    $apps = @($now.Apps)
-    $seen.Most = [Math]::Max($seen.Most, $apps.Count)
-    if ($now.Setup) { $seen.Setup = $true }
-    # A moment without any: the old one really closed first.
-    if (-not $apps.Count) { $seen.Closed = $true }
-    $next = @($apps | Where-Object { $_ -ne $old })
-    if ($next.Count -and $old -notin $apps) { $seen.Next = $next[0]; break }
-    [Guard]::Rest(50)
-  }
-  $seen.Seconds = $clock.Elapsed.TotalSeconds
-  $seen
-}
-
 # One pass or one cleaning at a time on this PC, wherever it is started from.
 # Windows makes this name only if nobody has it, and frees it with the process.
 # Nothing is returned when somebody else has it.
@@ -241,6 +226,8 @@ function Get-PlayerState($places, [int[]]$running) {
     'version' = "$((Get-ItemProperty -LiteralPath $places.Entry -ErrorAction SilentlyContinue).DisplayVersion)"
     'program' = & $about $places.App
     'startup entry' = ($places.Lists | ForEach-Object { Test-Entry $_ 'Playprint' }) -join ' '
+    # Never written in the report: it holds a path.
+    'startup command' = ($places.Lists | ForEach-Object { Get-EntryText $_ 'Playprint' }) -join ' | '
     # Where its setup remembers its folder.
     'setup memory' = (Get-ChildItem -LiteralPath $places.Memory -ErrorAction SilentlyContinue | ForEach-Object { "$($_.PSChildName)=$($_.GetValue(''))" } | Sort-Object) -join ' '
     # `Playprint.lnk` only: `Playprint Test.lnk` is ours.
@@ -254,7 +241,7 @@ function Get-PlayerState($places, [int[]]$running) {
 # What is not as it was. His own Playprint is closed when the pass starts, so
 # nothing of it may change, and it must still be closed.
 function Compare-PlayerState($before, $after) {
-  foreach ($what in 'version', 'program', 'startup entry', 'setup memory', 'shortcuts', 'data file', 'data written') {
+  foreach ($what in 'version', 'program', 'startup entry', 'startup command', 'setup memory', 'shortcuts', 'data file', 'data written') {
     if ($before[$what] -cne $after[$what]) { $what }
   }
   if ($before.running.Count -or $after.running.Count) { 'running' }

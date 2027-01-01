@@ -2,7 +2,7 @@
 # click, no key, and none of the places of an installed Playprint is written.
 # Part of `npm test`, about ten seconds.
 $ErrorActionPreference = 'Stop'
-Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\..\guard.cs", "$PSScriptRoot\..\windows.cs", "$PSScriptRoot\fake.cs"
+Add-Type -ReferencedAssemblies System.Drawing -Path "$PSScriptRoot\..\guard.cs", "$PSScriptRoot\..\windows.cs", "$PSScriptRoot\desk.cs", "$PSScriptRoot\fake.cs"
 . "$PSScriptRoot\place.ps1"
 $failures = 0
 function Check([string]$what, [bool]$ok, [string]$detail = '') {
@@ -43,13 +43,39 @@ try {
 
   $desk = New-Object FakeDesk
   [Guard]::Start($desk, 1)
-  Check 'It stops when it takes too long' ((Test-Stopped { [Guard]::Rest(5000) }) -and [Guard]::Reason -match 'longer')
+  Check 'It stops when it takes too long' ((Test-Stopped { [Guard]::Rest(5000) }) -and [Guard]::Reason -match 'plus long')
   [Guard]::Stop()
   $desk = New-Object FakeDesk
   [Guard]::Start($desk, 60)
   $desk.Silent = $true
   Check 'It stops when Windows no longer answers' (Test-Stopped { [Guard]::Rest(5000) })
   [Guard]::Stop()
+
+  # The player is there, and uses the mouse: the other desk, over its real watch.
+  $bad = foreach ($case in @({ $desk.Press([char]3, 'C', $true) }, 'demandé'), @({ $desk.Said = 'game' }, 'jeu est ouvert'), @({ $desk.Own = $true }, 'ton Playprint'), @({ $desk.Silent = $true }, 'impossible de savoir')) {
+    $desk = New-Object FakeTry
+    $desk.Open(); [Guard]::Start($desk, 60)
+    $desk.Press('a', 'A', $false)
+    [Guard]::Rest(200)
+    & $case[0]
+    $clock.Restart()
+    # Busy elsewhere, as during a request to the page.
+    while ($desk.Left -eq 0 -and $clock.ElapsedMilliseconds -lt 4000) { Start-Sleep -Milliseconds 10 }
+    $ms = $clock.ElapsedMilliseconds
+    if ($desk.Left -ne 1 -or [Guard]::Reason -notmatch $case[1] -or $ms -gt 2500 -or "$($desk.Take().Key)" -ne 'A' -or -not (Test-Stopped { [Guard]::Run({ 1 }) })) { "$($case[1]): $ms ms, $([Guard]::Reason)" }
+    [Guard]::Stop(); $desk.Close()
+  }
+  Check 'During the try, Ctrl+C, a game, the installed Playprint or no answer stop it' (-not $bad) ($bad -join ' / ')
+
+  # What is really asked: a word, and only from a program that ends well.
+  [Guard]::Start((New-Object FakeDesk), 60); [Guard]::Stop()
+  $words = foreach ($line in '@echo nobody', '@echo game', '@echo game& exit /b 3') {
+    [IO.File]::WriteAllText("$work\dit.cmd", $line)
+    $desk = New-Object FakeTry "$work\dit.cmd"
+    $desk.Open()
+    try { [void]$desk.LastInput(); 'rien' } catch { $_.Exception.InnerException.Message } finally { $desk.Close() }
+  }
+  Check 'A game is known by the answer of a program, never by its end' (($words -join ', ') -ceq 'rien, un jeu est ouvert., rien') ($words -join ', ')
 
   # Between the last look and the start of a program.
   $desk = New-Object FakeDesk
@@ -104,8 +130,11 @@ try {
     [Guard]::Stop()
   }
   Check 'The window of another program is never captured' (-not $bad -and -not (Test-Path "$work\autre.png")) ($bad -join ', ')
-  $focus = [IO.File]::ReadAllText("$PSScriptRoot\..\windows.cs") -split 'public static bool Focus' | Select-Object -Last 1
-  Check 'Nor brought to the front: that is asked first' ($focus.IndexOf('if (!Own.Holds(w)) return false;') -gt 0 -and $focus.IndexOf('if (!Own.Holds(w)) return false;') -lt $focus.IndexOf('Own.Bring(w)'))
+  $native = (Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.cs' | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
+  $bring = ($native -split 'public static bool Bring' | Select-Object -Last 1) -split '\n  }' | Select-Object -First 1
+  # Once declared, and once there.
+  $fronts = [regex]::Matches($native, 'SetForegroundWindow\(').Count
+  Check 'Nor brought to the front: one place does it, and asks first' ($bring -match '^\(IntPtr window\) \{\s+if \(!Holds\(window\)\) return false;' -and $bring -match 'SetForegroundWindow\(window\)' -and $fronts -eq 2 -and $native -notmatch 'SwitchToThisWindow|BringWindowToTop|SetActiveWindow') "$fronts"
   # A window of the job that is never shown: this script's own.
   Add-Type -AssemblyName System.Windows.Forms
   $hidden = New-Object Windows.Forms.NativeWindow
@@ -178,22 +207,12 @@ try {
   function Test-Order([string[]]$steps) { $at = $steps | ForEach-Object { $source.IndexOf($_) }; $at[0] -gt 0 -and ($at -join ' ') -ceq (($at | Sort-Object) -join ' ') }
   Check 'The pass and its cleaning are alone before anything else' (Test-Order '$lock = Enter-Pass', 'if ($Clean) {', '. "$PSScriptRoot\harness.ps1"')
   Check 'It watches, then looks, then writes' (Test-Order '[Guard]::Start($desk,', 'function Get-Obstacles', '$obstacles = @(Get-Obstacles)', 'if ($obstacles) {', 'if ($onlyCheck) {', '[Own]::Begin()', 'New-Pass $base', 'Clear-TestEnvironment', '$env:TEMP = $env:TMP =', 'Reset-Test; & "Test-$current"')
-  Check 'The watch ends once the foreground is given back' ((Test-Order '} finally {', '[Own]::GiveBack()', '[Guard]::Stop()', '$settled = Clear-Made') -and $source.IndexOf('[Guard]::Stop()') -eq $source.LastIndexOf('[Guard]::Stop()'))
-
-  # The app closes and opens again, as it would be seen.
-  $desk = New-Object FakeDesk
-  [Guard]::Start($desk, 60)
-  function Watch-Invented($moments) { $script:moment = 0; Watch-Replacement 1 { $moments[[Math]::Min($script:moment++, $moments.Count - 1)] } 1 }
-  $look = { param($apps, [bool]$setup) @{ Apps = @($apps); Setup = $setup } }
-  $seen = Watch-Invented @((& $look 1), (& $look 1 $true), (& $look @() $true), (& $look 2 $true))
-  Check 'A replacement is followed to its end' ($seen.Next -eq 2 -and $seen.Closed -and $seen.Setup -and $seen.Most -eq 1)
-  $seen = Watch-Invented @((& $look 1), (& $look @(1, 2) $true), (& $look 2))
-  Check 'Two Playprints at once are seen' ($seen.Most -eq 2 -and $seen.Next -eq 2 -and -not $seen.Closed)
-  $seen = Watch-Invented @((& $look 1), (& $look @()))
-  Check 'One that never comes back is given up' ($seen.Next -eq 0 -and $seen.Closed -and $seen.Seconds -lt 3)
-  $desk.PersonIn(200)
-  Check 'Someone who comes meanwhile stops it' (Test-Stopped { Watch-Replacement 1 { @{ Apps = @(1); Setup = $false } } 20 })
-  [Guard]::Stop()
+  Check 'The watch ends once everything is closed' ((Test-Order '  } finally {', '    Close-Own', '[Guard]::Stop()', '$settled = Clear-Made') -and $source.IndexOf('[Guard]::Stop()') -eq $source.LastIndexOf('[Guard]::Stop()'))
+  Check 'The try is watched before its folder is made' (Test-Order 'if ($onlyCheck) {', '[Console]::TreatControlCAsInput = $true', '$desk.Open(); [Guard]::Start($desk', 'New-Pass $base')
+  $outer = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null).EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }
+  Check 'The terminal is given back whatever happens' (@($outer).Count -eq 1 -and "$($outer.Finally)" -match 'TreatControlCAsInput = \$console' -and "$($outer.Body)" -match 'TreatControlCAsInput = \$true' -and [regex]::Matches($source, 'TreatControlCAsInput = ').Count -eq 2 -and $source.IndexOf('$console = ') -lt $source.IndexOf('TreatControlCAsInput = $true'))
+  $screens = [IO.File]::ReadAllText("$PSScriptRoot\screens.ps1")
+  Check 'The first launch is seen with its invented stores' ($screens -match "Reset-Test\s+Use-InventedData -StoresOnly\s+\`$process = Open-App" -and $source -match 'if \(-not \$StoresOnly\) \{ Copy-Item')
 
   # Every script can be read, and none asks for what is forbidden.
   $scripts = Get-ChildItem "$PSScriptRoot\.." -Recurse -Filter '*.ps1'

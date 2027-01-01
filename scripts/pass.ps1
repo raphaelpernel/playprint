@@ -1,7 +1,7 @@
 ﻿# The pass in the real window of lot 3: the real app, under the test identity
 # and with invented data, in about nine minutes. It takes the foreground, never the
 # mouse nor the keyboard. As soon as someone uses the mouse or the keyboard, it closes what it
-# opened, gives the foreground back and tidies up.
+# opened and tidies up. Windows then gives the foreground back by itself.
 #
 #   npm run app:setup:test
 #   npm run pass:tools
@@ -66,11 +66,11 @@ if ($Clean) {
 }
 . "$PSScriptRoot\harness.ps1"
 $seconds = ($blocks | ForEach-Object { $known[$_] } | Measure-Object -Sum).Sum
-# Watched before the first look at the PC, until the foreground is given back. A minute
-# to look, then twice what is announced: more is not a slow PC any more. Not with the
-# player, who uses the mouse: `Watch-Try` looks instead.
-$desk = New-Object RealDesk
-if (-not $Try) { [Guard]::Start($desk, 60 + [Math]::Min(2 * $seconds, 720)) }
+# Watched before the first look at the PC, until our windows are closed. A minute to
+# look, then twice what is announced: more is not a slow PC any more. The player uses
+# the mouse during the try: another desk watches it, from its first line.
+if ($Try) { $desk = New-Object TryDesk "$release\examples\playing.exe" }
+else { $desk = New-Object RealDesk; [Guard]::Start($desk, 60 + [Math]::Min(2 * $seconds, 720)) }
 . "$PSScriptRoot\setup.ps1"
 . "$PSScriptRoot\pass\page.ps1"
 foreach ($one in @($known.Keys) + 'try') { . "$PSScriptRoot\pass\$one.ps1" }
@@ -94,12 +94,12 @@ function New-Own([string]$name) {
   $folder
 }
 function Use-EmptyStores { $env:PLAYPRINT_TEST_STORES = $script:stores = New-Own 'sans-boutique' }
-function Use-InventedData {
+function Use-InventedData([switch]$StoresOnly) {
   $folder = New-Own 'invente'
   [Guard]::Check()
   & "$tools\invented.exe" $folder | Out-Null
   if ($LASTEXITCODE) { throw 'No invented data' }
-  Copy-Item "$folder\playprint.db" "$data\playprint.db"
+  if (-not $StoresOnly) { Copy-Item "$folder\playprint.db" "$data\playprint.db" }
   $env:PLAYPRINT_TEST_STORES = $script:stores = "$folder\magasins"
 }
 function Start-Game {
@@ -162,66 +162,76 @@ function Get-Obstacles {
   if ([Guard]::Reason) { "Arrêté pendant ces vérifications : $([Guard]::Reason)" }
 }
 
-if ($Try) { 'Essai de la mise à jour, avec toi : moins de cinq minutes. Ctrl+C arrête et range tout.' }
+if ($Try) { 'Essai de la mise à jour, avec toi : trois choses, environ trois minutes. Ctrl+C arrête et range tout.' }
 else { "Passage : $($blocks -join ', '). Durée prévue : environ $([Math]::Ceiling($seconds / 60)) minutes." }
 $obstacles = @(Get-Obstacles)
 if ($obstacles) { 'Ne démarre pas.'; $obstacles | ForEach-Object { "- $_" }; Exit-Pass 2 }
 if ($onlyCheck) { "Rien ne s'y oppose. Rien n'a été ouvert ni écrit."; Exit-Pass 0 }
 
-# Read as a key: a stop then tidies up like the end.
-if ($Try) { [Console]::TreatControlCAsInput = $true }
 [Own]::Begin()
 $total = [Diagnostics.Stopwatch]::StartNew()
 $stopped = $player = $null
 $made = 0
-$Out = New-Pass $base
-$report = "$Out\rapport.txt"
-[Own]::Places = @("$Out\") + @($app, $game, $Older, $Old, $New, $tryOld | ForEach-Object { [IO.Path]::GetFullPath($_) })
+$tryFailed = ''
+$tryDone = $false
+$console = if ($Try) { [Console]::TreatControlCAsInput }
 try {
-  $player = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
-  Write-Line "Le Playprint installé, avant : $(Write-PlayerState $player)"
-  Clear-TestEnvironment
-  # What the setups, the app and Windows' own tools put aside goes there.
-  $env:TEMP = $env:TMP = New-Own 'temporaire'
-  foreach ($current in $blocks) {
-    Write-Line "`r`n--- $($folders[$current])"
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    New-Item -ItemType Directory "$Out\$($folders[$current])" | Out-Null
-    try { Reset-Test; & "Test-$current" }
-    catch {
-      if ([Guard]::Reason) { throw }
-      Check "La partie « $($folders[$current]) » va à son terme" $false "$_"
-      # Another program came in front: the next blocks would fight with it.
-      if ("$_" -match '^INCONCLUSIVE') { throw }
+  try {
+    # Ctrl+C is a key from here on: a stop tidies up like the end.
+    if ($Try) { [Console]::TreatControlCAsInput = $true; $desk.Open(); [Guard]::Start($desk, 1200) }
+    $Out = New-Pass $base
+    $report = "$Out\rapport.txt"
+    [Own]::Places = @("$Out\") + @($app, $game, $Older, $Old, $New, $tryOld | ForEach-Object { [IO.Path]::GetFullPath($_) })
+    $player = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
+    Write-Line "Le Playprint installé, avant : $(Write-PlayerState $player)"
+    Clear-TestEnvironment
+    # What the setups, the app and Windows' own tools put aside goes there.
+    $env:TEMP = $env:TMP = New-Own 'temporaire'
+    foreach ($current in $blocks) {
+      Write-Line "`r`n--- $($folders[$current])"
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      New-Item -ItemType Directory "$Out\$($folders[$current])" | Out-Null
+      try { Reset-Test; & "Test-$current" }
+      catch {
+        if ($Try -or [Guard]::Reason) { throw }
+        Check "La partie « $($folders[$current]) » va à son terme" $false "$_"
+        # Another program came in front: the next blocks would fight with it.
+        if ("$_" -match '^INCONCLUSIVE') { throw }
+      }
+      Clear-Test
+      if (Get-PlayerProcesses) { Check "Le Playprint installé n'a pas été lancé pendant ce bloc" $false }
+      Write-Line ('      {0:n0} s' -f $clock.Elapsed.TotalSeconds)
     }
-    Clear-Test
-    if (Get-PlayerProcesses) { Check "Le Playprint installé n'a pas été lancé pendant ce bloc" $false }
-    Write-Line ('      {0:n0} s' -f $clock.Elapsed.TotalSeconds)
+  } catch {
+    $stopped = if ([Guard]::Reason) { [Guard]::Reason } else { "$_" }
+  } finally {
+    Close-Own
+    if ([Guard]::Reason) { $stopped = [Guard]::Reason }
+    [Guard]::Stop()
+    if ($Try) { $desk.Close() }
+    if ($Out) {
+      $settled = Clear-Made $testPlaces $Out
+      $left = @(Get-Taken $testPlaces)
+      Write-Line "`r`n--- fin"
+      if ($settled) { Write-Line 'Enlevé : les données inventées de Playprint Test, et ses deux traces dans Windows.' }
+      Check 'Rien ne reste hors du dossier de ce passage' (-not $left) ($left -join ', ')
+      if ($player) {
+        $after = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
+        Write-Line "      Le Playprint installé, après : $(Write-PlayerState $after)"
+        $changed = Compare-PlayerState $player $after
+        Check "Le Playprint installé n'a pas bougé" (-not $changed) ($changed -join ', ')
+        # Opened by the player meanwhile, it changes by itself: that is not the update.
+        if ($changed -and $tryDone -and -not $stopped -and -not $after.running.Count) { $tryFailed = "Ton Playprint installé a changé : $($changed -join ', ')" }
+      }
+      if (-not $settled) { Write-Line 'Un fichier était encore ouvert. Pour enlever ce qui reste : npm run pass -- -Clean' }
+    }
   }
-} catch {
-  $stopped = if ([Guard]::Reason) { [Guard]::Reason } else { "$_" }
-} finally {
-  Close-Own
-  # Still watched: after a stop it is already done, and the person is using the PC.
-  $given = $Try -or [bool][Guard]::Reason -or [Own]::GiveBack()
-  if ([Guard]::Reason) { $stopped = [Guard]::Reason }
-  [Guard]::Stop()
-  $settled = Clear-Made $testPlaces $Out
-  $left = @(Get-Taken $testPlaces)
-  Write-Line "`r`n--- fin"
-  if ($settled) { Write-Line 'Enlevé : les données inventées de Playprint Test, et ses deux traces dans Windows.' }
-  Check 'Rien ne reste hors du dossier de ce passage' (-not $left) ($left -join ', ')
-  if ($player) {
-    $after = Get-PlayerState (Get-PlayerPlaces) (Get-PlayerProcesses)
-    Write-Line "      Le Playprint installé, après : $(Write-PlayerState $after)"
-    $changed = Compare-PlayerState $player $after
-    Check "Le Playprint installé n'a pas bougé" (-not $changed) ($changed -join ', ')
+  if (-not $Out) { "Rien n'a été ouvert : $stopped" }
+  else {
+    if ($Try) { Write-Line "`r`nMISE À JOUR : $(Get-Verdict $tryFailed $tryDone $stopped)" }
+    elseif ($stopped) { Write-Line "ARRÊTÉ avant la fin, le passage ne dit rien du reste : $stopped" }
+    Write-Line ("{0} échec(s){1}, {2:n0} s. Rapport : $report" -f $failures, $(if ($Try) { ' dans le rangement' } elseif ($stopped) { " avant l'arrêt" }), $total.Elapsed.TotalSeconds)
+    Write-Line 'Tout le reste est dans ce dossier. Une fois regardé, npm run pass -- -Clean l''enlève.'
   }
-  if (-not $given) { Write-Line '      Windows n''a pas rendu le premier plan à la fenêtre d''avant.' }
-}
-if ($stopped) { Write-Line "ARRÊTÉ : $stopped" }
-if (-not $settled) { Write-Line 'Un fichier était encore ouvert. Pour enlever ce qui reste : npm run pass -- -Clean' }
-Write-Line ("{0} échec(s), {1:n0} s. Rapport : $report" -f $failures, $total.Elapsed.TotalSeconds)
-Write-Line 'Tout le reste est dans ce dossier. Une fois regardé, npm run pass -- -Clean l''enlève.'
-if ($Try) { [Console]::TreatControlCAsInput = $false }
-Exit-Pass $(if ($stopped) { 3 } elseif ($failures) { 1 } else { 0 })
+} finally { if ($Try) { [Console]::TreatControlCAsInput = $console } }
+Exit-Pass $(if ($tryFailed) { 1 } elseif ($stopped -and -not $tryDone) { 3 } elseif ($failures) { 1 } else { 0 })

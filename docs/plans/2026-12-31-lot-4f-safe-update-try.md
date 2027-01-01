@@ -6,7 +6,7 @@
 
 **The update itself is tried by the owner, in front of the screen** (decided after the first review): `npm run update:try` prepares, guides and compares, and never clicks. It uses the folder, the marks and the cleaning below.
 
-**Architecture:** the pass stays what it is (`docs/plans/2026-12-31-lot-3e-real-window-pass.md`). What changes: each pass lives in a new folder of its own and deletes almost nothing; the few places that must be elsewhere carry its mark; processes and windows are recognised by the job and their path; the guard watches from the first look to the foreground given back; the setups are tied to a commit and a digest.
+**Architecture:** the pass stays what it is (`docs/plans/2026-12-31-lot-3e-real-window-pass.md`). What changes: each pass lives in a new folder of its own and deletes almost nothing; the few places that must be elsewhere carry its mark; processes and windows are recognised by the job and their path; the guard watches from the first look until our programs are closed; the setups are tied to a commit and a digest.
 
 **Spec:** the Chief's brief for lot 4F, corrected by the first review (less machinery, not more), not stored here.
 
@@ -19,7 +19,7 @@ Not a program that works against us between two instructions. No defence is writ
 ## Global constraints
 
 - Nothing is run for real in this step: no app, no setup, no script of `scripts/` except `scripts/pass/test.ps1`, which is part of `npm run check` and opens no window.
-- Neither `src-tauri/src`, `src/` nor `installer/hooks.nsh` change.
+- Neither `src/` nor `installer/hooks.nsh` change. In `src-tauri/src`, only what the test identity may reach (`reach.rs`), since the second review: nothing changes for the real build.
 - No earlier protection is weaker. Invented names only.
 - The options of the handover to the setup (`/WAITED=`, `/DECISION=`, `/ENDING=`) are given by the app alone, never by a script.
 
@@ -32,12 +32,16 @@ Not a program that works against us between two instructions. No defence is writ
 | Mark | A small text in each place: which pass, which place, compared to the letter. The mark of the folder of the pass is its journal. A place that has another mark, or none, is not ours: it stays and is named. One that cannot be read is not absent: the journal stays, and `-Clean` can be run again. |
 | Deleting | The normal end removes the three places, one by one, and nothing else. `-Clean` alone removes the folders of the passes of this workspace, captures included, once their three places are settled. The mark goes last. Links are not entered and no attribute is changed: a file may have another name elsewhere. |
 | Shortcuts | None: every setup is started with `/NS`, and an update makes none. |
-| Startup entry | Never written, by any block. The block `update` starts the program with `--hidden` itself. |
+| Startup entry | Never written, by any block. The block `update` starts the program with `--hidden` itself. In the test identity the setting of the app is kept in memory: a click during the try leaves nothing in Windows. |
+| Foreground | Only a window of the pass is brought forward. Nothing is given back by hand: Windows does it. |
 | Network | The default pass is offline. `webviewInstallMode: skip` in the test configuration, refusal without WebView, `NO_PROXY` for this PC, inherited `PLAYPRINT_*`, `WEBVIEW2_*` and proxy variables cleared, a proxy that does not exist for the page. The two covers asked of Steam are the block `covers`, never by default. The page that is driven must be the one of the app, on 127.0.0.1, without a redirection. |
 | Processes and windows | Each capture, focus and stop first asks whose the window or the program is: in the job and at an expected path, or the pass stops. |
 | Clicks and keys | None: the block `window` is gone, and its gestures are a short list for the owner in `docs/lot-4b-verification.md`. The older `validate-windows.ps1` and `validate-tracking.ps1` keep the real mouse for the notification icon, in `scripts/tray.ps1`, which the pass never loads. |
 | Someone who comes back | The watch begins before the first look. The pass sends no input, so any input is a person. Every program and setup starts through `Guard.Run`, which refuses after a stop. |
-| The try | `pass.ps1 -Try`: the same obstacles, folder and end, without the watch of the mouse. Eight steps: offered, refused during a game, forged file, offered again, setup that dies, offered again, the real update, the new version. Each is said, awaited in the state of the app, then confirmed by the owner with Enter or N. A game, a full screen or the installed Playprint stops it, as Ctrl+C does, which is read as a key so that everything is tidied up. |
+| The try | `pass.ps1 -Try`: the same obstacles, folder and end. Three steps: offered, refused during a game, the real update. Each is said, awaited in the state of the app, then confirmed by the owner with Enter or N. |
+| Who stops it | `TryDesk` instead of the watch of the mouse, on the same thread: Ctrl+C, read as a key so that everything is tidied up, a game, a full screen, the installed Playprint, or no answer for four seconds. Looked at before the folder is made, before each start and during each wait. The terminal gets its setting back in a `finally`. |
+| Who judges | The owner says what they see. The script states what it reads for certain, and each line says which. "Raté": one of them contradicts what was expected, and the try ends there. "Pas concluant": the script could not see, broke, or was stopped. After the update only the end counts: the old program is gone, one Playprint Test runs, in 9.1.0, and every session of the history is the same. |
+| Forged file, setup that dies | Left to the tests of the app (`update/github/tests.rs`, `update/held/tests.rs`): no server nor program is made for them any more. |
 | Setups | `essai.json`: the commit and the SHA-256 of each file, the generated scripts `9.0.0.nsi` and `9.1.0.nsi` included. Checked before the start and right before the installation. |
 | `-Check` | Lists every reason, a damaged journal included, and creates nothing. Refused together with `-Clean`. |
 
@@ -74,4 +78,4 @@ Each one: test first in the named file, seen failing, then the code, then a comm
 `AGENTS.md`, `docs/RELEASING.md`: run, stop, clean. Full `npm run check`.
 
 ### 6. The try with the owner
-`scripts/pass/try.ps1`, `npm run update:try`, over the handover of 4B now in `dev`. Tests in `scripts/pass/test-try.ps1`: from the first line to the last with an invented app, player and server, Ctrl+C at several moments, a game, a loss of one millisecond, and nothing that clicks. The setups are built from the last commit: any later one asks for new ones.
+`scripts/pass/try.ps1`, `npm run update:try`, over the handover of 4B now in `dev`. Tests in `scripts/pass/test-try.ps1`: from the first line to the last with an invented app, player and server, a stop at each point of the course, each answer of the player, each fact that contradicts the update, what could not be seen, and nothing that clicks. The setups are built from the last commit: any later one asks for new ones.
