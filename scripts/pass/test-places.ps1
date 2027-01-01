@@ -47,6 +47,28 @@ try {
   }
   $left = { @(Get-Taken $invented) + @(Get-PassFolders $base) }
 
+  # The older validations, in the folder they are given: one that is there is not theirs.
+  $harness = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScriptRoot\..\harness.ps1"), [ref]$null, [ref]$null)
+  $bodies = $harness.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Initialize-Test', 'Remove-TestData' }, $true)
+  $bad = & {
+    . ([scriptblock]::Create($bodies -join "`n"))
+    function Get-Process { }
+    $Out = "$work\sortie"
+    foreach ($one in "$Out\magasins", "$Out\other", $data) {
+      New-Item -ItemType Directory $one | Out-Null; Set-Content "$one\a moi.txt" 'x'
+      try { Initialize-Test 'other'; "accepted: $one" } catch { if ("$_" -notlike "Already there*$one") { "$_" } }
+      if (-not (Test-Path "$one\a moi.txt")) { "deleted: $one" }
+      if (@(Get-ChildItem $Out).Count + [int](Test-There $data) -ne 1) { "something was made beside $one" }
+      Remove-Tree $one
+    }
+    Initialize-Test 'other'
+    if (-not (Test-Path "$Out\magasins")) { 'no invented stores' }
+    New-Item -ItemType Directory $data | Out-Null
+    Remove-TestData
+    if ((Test-There $data) -or (Test-There "$Out\magasins")) { 'what it made is left, and refused the next time' }
+  }
+  Check 'An older validation refuses a folder that is there, and removes its own' (-not $bad) ($bad -join ' / ')
+
   & $claim
   Check 'A pass has a new folder of its own, and marks its three places' ((Split-Path $pass -Leaf) -cmatch $passName -and -not (@($pass) + $invented.Made | Where-Object { (Get-State $pass $_) -ne 'ours' }) -and (New-Pass $base) -ne $pass)
   $refused = foreach ($one in @($invented.Made) + $pass) { try { Add-Place $pass $one } catch { $one } }

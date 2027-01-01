@@ -25,7 +25,8 @@
 # makes stays, except three places: see pass/place.ps1.
 #
 # The setups of 0.1.0 and 0.2.0 are made from commits 088b122 and c1503af with
-# their test configuration, see validate-update.ps1, and put in .validation/setups.
+# their test configuration, and put in .validation/setups. For 088b122, add
+# "bundle": { "publisher": "Playprint Test" } to its tauri.test.conf.json first.
 # The player's own Playprint must be closed: the pass refuses to start otherwise,
 # and never closes it. It is only looked at from outside, before and after.
 param(

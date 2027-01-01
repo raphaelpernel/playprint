@@ -60,6 +60,17 @@
 | Order of the words and the images | Free: one reads the registry and sets variables, the other reads the scale and writes two temporary files. Neither reads what the other made, and both end before the first page. |
 | What was not seen | "PAS VU", and the end is "Pas concluant". A page without its picture is not a page shown. |
 
+## After the second review
+
+| Subject | Decision |
+| --- | --- |
+| What this is for | Whatever the owner clicks, types or closes, a stop at any moment, and a test setup opened by mistake. Not someone who forges a mark: no proof of a live pass. |
+| The folder | Already there, an ordinary one, like the one of the pass, and the three lines of the mark are read. The marks are in 16 bits, which NSIS reads whatever the accents. |
+| "Désinstaller avant" | Refused by the uninstaller of the test identity, when it runs from its own folder: only a setup starts it there. Code 1 is what Tauri's page takes for "Annuler", and it comes back. |
+| `validate-update.ps1` | Removed. Two things that only it checked are at the end of the block `update` of the pass: a setup run over an open Playprint, and the uninstallation that erases. |
+| The older validations | `Initialize-Test` refuses a folder that is there, rather than emptying it. |
+| A sure failure | Recorded before the picture, and not lost without it. |
+
 ## Not verified here
 
 No real page is seen: the pictures come from the owner's run.

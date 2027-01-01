@@ -48,7 +48,7 @@ A detected game joins the one the player had already associated in its folder: s
 | An uninstalled game | keeps its history |
 | "Ajouter un jeu ouvert" | open programs without Playprint or Windows; the chosen one counts, also after a restart; no trace of the others nor of a window title in the data files |
 
-**Update from 0.1.0** (`scripts/validate-update.ps1`), with real setups of a separate test identity:
+**Update from 0.1.0** (a script of that lot, since replaced by the block `update` of `npm run pass`), with real setups of a separate test identity:
 
 | Check | Observed |
 | --- | --- |

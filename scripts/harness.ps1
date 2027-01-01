@@ -138,16 +138,20 @@ function Stop-Test {
   Get-Process playprint-test, playprint-test-window -ErrorAction SilentlyContinue | Stop-Process -Force
 }
 # Fresh data for the test build only. Its identifier gives it its own data
-# folder and single-instance lock: the installed app never notices.
-function Initialize-Test {
+# folder and single-instance lock: the installed app never notices. `$made` is what the
+# script also makes in `$Out`, and removes at its end: nothing that is there already is
+# emptied nor deleted.
+function Initialize-Test([string[]]$made) {
   if (Get-Process playprint-test -ErrorAction SilentlyContinue) { throw 'Playprint Test is already running.' }
   New-Item -ItemType Directory -Force $Out | Out-Null
   $script:Out = (Resolve-Path $Out).Path
+  foreach ($one in @($data) + @(@('magasins') + $made | Where-Object { $_ } | ForEach-Object { "$($script:Out)\$_" })) {
+    if (Test-There $one) { throw "Already there, left as it is: $one" }
+  }
   $script:stores = "$($script:Out)\magasins"
-  if (Test-There $script:stores) { Remove-Tree $script:stores }
   New-Item -ItemType Directory $script:stores | Out-Null
-  Remove-TestData
 }
+# Only after `Initialize-Test`, which found neither of them.
 function Remove-TestData {
-  if (Test-There $data) { Remove-Tree $data }
+  foreach ($one in $data, $stores) { if ($one -and (Test-There $one)) { Remove-Tree $one } }
 }

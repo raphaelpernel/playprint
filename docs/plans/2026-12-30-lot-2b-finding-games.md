@@ -124,7 +124,7 @@ World of Warcraft: `Wow*.exe` client names, directly in a `_flavour_` folder, it
 
 ### Task 9: Real validations
 
-**Files:** Create `scripts/validate-detection.ps1` (invented stores), `scripts/validate-update.ps1` (test setups only), `crates/playprint-core/examples/detect.rs` (counts only, no names).
+**Files:** Create `scripts/validate-detection.ps1` (invented stores), a validation of the update (test setups only, since replaced by `npm run pass`), `crates/playprint-core/examples/detect.rs` (counts only, no names).
 
 - [ ] Real store files of this PC, counts only. Invented stores with the real build. Update 0.1.0 (lot 1 code, test identity) to 0.2.0, closed then running, uninstall, nothing left. Idle use over ten minutes. Real setup built, never run; commit.
 

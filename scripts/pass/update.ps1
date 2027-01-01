@@ -1,5 +1,5 @@
 ﻿# From 0.1.0 then 0.2.0 to 0.3.0 with their hours, the hidden start, the uninstallation, then
-# a new installation. All with the test identity and invented data.
+# a new installation, over an open Playprint, and the uninstallation that erases. All with the test identity and invented data.
 
 function Copy-Fixture([string]$file) {
   Copy-Item "$PSScriptRoot\..\..\crates\playprint-core\tests\data\$file" "$data\playprint.db"
@@ -79,5 +79,18 @@ function Test-Update {
   $counted = Get-Overview
   Check 'Après « Activer le suivi », le jeu compte' ($counted.active -and $counted.recent.Count -eq 1 -and $counted.recent[0].open)
   Close-Game
+
+  # A setup started by hand while Playprint is open.
+  [void](Wait-For { -not (Get-Overview).recent[0].open })
+  $before = Get-Overview
+  Install-Setup $New
+  Check 'L''installateur ferme le Playprint qui est ouvert' $process.WaitForExit(5000)
   Close-App $process
+  $process = Open-App $installed
+  $after = Get-Overview
+  Check 'Mêmes heures, sessions et noms' ((Get-Kept $after) -ceq (Get-Kept $before)) "$($after.totalMs) ms"
+  Close-App $process
+
+  Uninstall-App '/S', '/DELETEAPPDATA'
+  Check 'Désinstallée en effaçant : les données sont parties' ([bool](Wait-For { -not (Test-Path $data) } 15))
 }
