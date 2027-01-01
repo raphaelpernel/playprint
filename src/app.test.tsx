@@ -803,9 +803,13 @@ test("the licences give Playprint's first, and the long ones when asked", { time
   expect(document.activeElement).toBe(texts);
 
   await click("#other-licences");
-  // Half a megabyte to read and transform: more than a second on a busy PC.
-  const loaded = () => expect(texts.textContent).toContain("Notices of what others made");
-  await act(() => vi.waitFor(loaded, { timeout: 20_000 }));
+  // The text may come after the click has settled, later on a busy PC. React shows it
+  // when an `act` ends: wait in short ones, never inside one.
+  const notices = "Notices of what others made";
+  for (const end = Date.now() + 20_000; !texts.textContent?.includes(notices) && Date.now() < end; ) {
+    await pass(0);
+  }
+  expect(texts.textContent).toContain(notices);
   expect(texts.textContent).toContain("Mozilla Public License");
   expect(find("#other-licences")).toBeNull();
   expect(document.activeElement).toBe(texts);
