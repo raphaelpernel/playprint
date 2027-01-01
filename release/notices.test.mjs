@@ -5,8 +5,17 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 
 const notices = readFileSync("public/licences/Third-party-notices.txt", "utf8");
-const listed = new Set(notices.match(/^- \S+ \S+(?=: )/gm));
-const missing = (shipped) => [...new Set(shipped)].filter((one) => !listed.has(`- ${one}`));
+/** The list alone: a line elsewhere, as the address of a source, does not count. */
+function inventory(text) {
+  const from = text.indexOf("\nWhat is compiled into Playprint");
+  const to = text.indexOf("\nThe texts follow", from);
+  if (from < 0 || to < 0) throw new Error("The notices have lost the lines around their list");
+  return new Set(text.slice(from, to).match(/^- \S+ \S+(?=: )/gm));
+}
+const missing = (shipped, text = notices) => {
+  const listed = inventory(text);
+  return [...new Set(shipped)].filter((one) => !listed.has(`- ${one}`));
+};
 
 /** What the page needs to run, followed through the lock file. Peers that only carry
  *  types are not in it. */
@@ -45,4 +54,12 @@ test("every Rust package in the app has its notice", { timeout: 120_000 }, () =>
   const shipped = rust();
   expect(shipped.length).toBeGreaterThan(100);
   expect(missing(shipped)).toEqual([]);
+});
+
+test("only the list counts, not what is written around it", () => {
+  const [, version] = notices.match(/^- cssparser (\S+): MPL-2\.0$/m);
+  const old = notices.replace(`- cssparser ${version}: MPL-2.0`, "- cssparser 0.0.0: MPL-2.0");
+  expect(old).toContain(`- cssparser ${version}: https://`);
+  expect(missing([`cssparser ${version}`], old)).toEqual([`cssparser ${version}`]);
+  expect(() => inventory(notices.replace("The texts follow", ""))).toThrow();
 });
