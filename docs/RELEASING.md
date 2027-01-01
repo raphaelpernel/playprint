@@ -59,7 +59,7 @@ The installer is Tauri's own template with our images, our words (`src-tauri/ins
 4. **What erases:** the box of the uninstaller, where it is, and that an update never erases.
 5. **The sentences:** a new one goes in `French.nsh` with "tu". Tauri's own are formal.
 6. **Everything else:** each function, section and macro of the template has a print in `release/template-known.mjs`, with what it decides. The test names those that changed, even where we expect nothing of them. Read them, then put the new prints given by `node release/template.mjs`.
-7. Only then change what the test expects, in `release/template.mjs`, and show the real pages again with `npm run setup:pages`.
+7. Only then change what the test expects, in `release/template.mjs`, run `npm run pages:probe`, which goes through the real pages out of sight, and show them again with `npm run setup:pages`.
 
 `release/words.test.mjs` compiles the pages and measures each sentence in its box. The images are drawn again by `node release/images.mjs`, always the same.
 

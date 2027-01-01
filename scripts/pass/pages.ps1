@@ -2,6 +2,9 @@
 # setup:pages`. Three parts with the test identity: an installation, one over an older
 # version, an uninstallation. The player clicks, this script never does. It knows each
 # page by its controls, keeps a picture of that window alone, and states what it reads.
+# A test setup refuses by itself any other folder than the one of its pass: here a doubt
+# is written, and never stops the player. What it reads of a real window is tried out of
+# sight by `npm run pages:probe`.
 #
 # The same setups, guards, marks and cleaning as `try.ps1`, which explains them. At the
 # end, only the pictures and the report are left.
@@ -92,6 +95,22 @@ function Add-Unseen([string]$what) {
   $script:unseen += $what
 }
 
+# Something to read in the report, said once. It changes neither the course nor its end.
+function Add-Note([string]$what) {
+  if ($what -in $notes) { return }
+  [Guard]::Check()
+  $script:notes += $what
+  Write-Line "NOTE  $what"
+}
+# What the field of the folder holds, when it is not what was asked for. Each field of
+# that number, as it is: the report must be enough to know why.
+function Add-FolderNote($controls) {
+  $fields = @($controls | Where-Object { $_.Id -eq 1019 -and $_.Text })
+  if (-not $fields -or ($fields.Count -eq 1 -and $fields[0].Text -eq $install)) { return }
+  $seen = @($fields | ForEach-Object { "« $($_.Text) » ($($_.Class)$(if (-not $_.Shown) { ', caché' }))" }) -join ', '
+  Add-Note "Le dossier écrit sur la page n'est pas celui de l'essai. Attendu : « $install ». Lu : $seen. L'installateur refuse de lui-même tout autre dossier."
+}
+
 # One page, the first time it is there. Without its picture it is not shown yet: it is
 # tried again as long as the page is there. `$first` is how it was at the first look.
 function Show-Page([IntPtr]$window, [string]$kind, $first) {
@@ -137,10 +156,9 @@ function Show-Wizard([string]$called, [string]$file, [string[]]$options, [string
       $controls = Read-Controls $window
       $kind = Get-PageKind $controls
       if (-not $kind) { continue }
-      if ($kind -eq 'parcourir') { throw 'tu as voulu changer le dossier. Laisse celui qui est écrit, il est fait pour ça.' }
-      $folder = "$(($controls | Where-Object Id -eq 1019).Text)"
-      if ($kind -eq 'dossier' -and $folder -and $folder -ne $install) { throw 'le dossier a changé. Laisse celui qui est écrit, il est fait pour ça.' }
-      if ($kind -ne 'message' -and $kind -notin $expected) { throw "la page « $($pageNames[$kind]) » n'était pas prévue ici : suis les choix déjà cochés." }
+      if ($kind -eq 'parcourir') { Add-Note 'La liste des dossiers est ouverte. Ferme-la avec « Annuler » : cet essai ne s''installe que dans le dossier déjà écrit.'; continue }
+      if ($kind -eq 'dossier') { Add-FolderNote $controls }
+      if ($kind -ne 'message' -and $kind -notin $expected) { Add-Note "La page « $($pageNames[$kind]) » n'était pas prévue dans cette partie ($part)." }
       if (-not $firsts[$kind]) { $firsts[$kind] = $controls }
       if ($kind -notin $shown) { Show-Page $window $kind $firsts[$kind] }
       $controls = Read-Controls $window
@@ -153,17 +171,16 @@ function Show-Wizard([string]$called, [string]$file, [string[]]$options, [string
     [Guard]::Rest($pagesPause)
   }
 }
-# Once its window is gone: first what the player may have done, then what was missed.
-function Assert-Shown([bool]$isOver, [string[]]$expected) {
+# Once its window is gone: what was missed. The next parts are still worth seeing.
+function Add-Missed([string[]]$expected) {
   [Guard]::Check()
-  if (-not $isOver) { throw 'cette partie n''est pas allée au bout : elle a été annulée ou fermée.' }
   foreach ($kind in $expected | Where-Object { $_ -notin $shown }) {
     if ($kind -in $blind) {
-      if ($kind -ne 'progression') { throw "l'image de la page « $($pageNames[$kind]) » manque : sa fenêtre est partie avant." }
+      if ($kind -ne 'progression') { Add-Unseen "l'image de la page « $($pageNames[$kind]) » manque : sa fenêtre est partie avant ($part)"; continue }
       Write-Line '      La progression est passée trop vite : son image manque.'
       continue
     }
-    if ($kind -ne 'progression') { throw "la page « $($pageNames[$kind]) » est passée trop vite." }
+    if ($kind -ne 'progression') { Add-Unseen "la page « $($pageNames[$kind]) » est passée trop vite ($part)"; continue }
     Write-Line '      La progression est passée trop vite pour une image.'
   }
 }
@@ -176,6 +193,8 @@ function Test-Pages {
   $script:tryFailed = ''
   $script:tryDone = $false
   $script:unseen = @()
+  $script:notes = @()
+  $left = 'cette partie n''est pas allée au bout : elle a été annulée ou fermée.'
   # Again, right before the first setup runs.
   $why = Get-SourceRefusal $tryFolder "$(& git --no-optional-locks -C "$PSScriptRoot\..\.." rev-parse HEAD)"
   if ($why) { throw $why }
@@ -183,24 +202,29 @@ function Test-Pages {
   # No shortcut anywhere, and this folder is the one of the pass.
   $options = '/NS', "/D=$install"
 
-  Write-Line "`r`n1. Installer la 9.0.0 : « Suivant », « Installer », puis « Terminer »."
+  Write-Line "`r`n1. Installer la 9.0.0 : « Suivant » deux fois, puis « Terminer »."
   $wanted = 'bienvenue', 'dossier', 'progression', 'fin'
   Show-Wizard 'installation' $tryOld $options $wanted
-  Assert-Shown (Test-Installed '9.0.0') $wanted
+  # Without it there is nothing to install over, nor to uninstall.
+  if (-not (Test-Installed '9.0.0')) { throw $left }
+  Add-Missed $wanted
 
-  Write-Line "`r`n2. Installer la 9.1.0 par-dessus : garde le choix déjà coché."
+  Write-Line "`r`n2. Installer la 9.1.0 par-dessus : garde le choix déjà coché. « Suivant » trois fois, puis « Terminer »."
   $wanted = 'bienvenue', 'deja-installe', 'dossier', 'progression', 'fin'
   Show-Wizard 'par-dessus' $tryNew $options $wanted
   # Gone is a failure, even if this part was left or a page was missed.
   $isOver = Test-Installed '9.1.0'
   $state = Get-State $Out $data
   if ($isOver -or $state -in 'absent', 'other') { Add-Fact 'Installer par-dessus n''efface pas les données' ($state -eq 'ours') }
-  Assert-Shown $isOver $wanted
+  if ($isOver) { Add-Missed $wanted }
+  elseif (Test-Installed '9.0.0') { Add-Unseen "l'installation par-dessus : $left" }
+  else { throw $left }
 
   Write-Line "`r`n3. Désinstaller : « Désinstaller », puis la fenêtre se ferme toute seule."
   $wanted = 'confirmation', 'progression'
   Show-Wizard 'desinstallation' "$install\uninstall.exe" $null $wanted
-  Assert-Shown (-not (Test-There $installed) -and -not (Test-Path -LiteralPath $entry)) $wanted
+  if ((Test-There $installed) -or (Test-Path -LiteralPath $entry)) { throw $left }
+  Add-Missed $wanted
   # Ticked by the player: what it erases is invented, and theirs to try. The last look
   # is not the click: what does not agree with it may have been ticked in between.
   $stays = (Get-State $Out $data) -eq 'ours'
@@ -208,9 +232,9 @@ function Test-Pages {
   elseif (-not $erases -and $stays) { Add-Fact '« Effacer » vu non coché, les données restent' $true }
   elseif ($stays) { Add-Unseen 'pourquoi les données restent : « Effacer » était coché au dernier regard' }
   else { Add-Unseen 'ce qui a effacé les données : « Effacer » n''était pas coché au dernier regard' }
+  Write-Line "`r`nC'est fini, merci. Les images sont dans $Out\$($folders[$current])"
   if ($unseen) { throw "pas vu : $($unseen[0])" }
   $script:tryDone = $true
-  Write-Line "`r`nC'est fini, merci. Les images sont dans $Out\$($folders[$current])"
 }
 
 # After the places of the pass: what it installed, and what it gave to the setups, all

@@ -1,6 +1,6 @@
 # Lot 4, partie E · À vérifier par Raphaël
 
-L'installateur, direction A : les pages de Windows, avec l'image, les couleurs et le « tu » de Playprint. Les textes, leur place, les images et l'ordre des étapes sont vérifiés par des tests. **Aucune vraie page n'a été ouverte** : c'est toi qui les vois en premier, et qui décides.
+L'installateur, direction A : les pages de Windows, avec l'image, les couleurs et le « tu » de Playprint. Les textes, leur place, les images et l'ordre des étapes sont vérifiés par des tests. Les vraies pages ont été ouvertes hors de ta vue, à 125 %, sans rien installer. L'installation elle-même n'a pas été lancée : c'est toi qui la vois en premier, et qui décides.
 
 Tout se fait avec « Playprint Test », dans un dossier à part. Ton Playprint et tes heures ne sont pas touchés. Rien ne vient d'Internet.
 
@@ -11,6 +11,7 @@ Tout se fait avec « Playprint Test », dans un dossier à part. Ton Playprint e
 3. Pour savoir d'avance ce qui va se passer, sans rien ouvrir : `npm run setup:pages -- -Check`
 4. `npm run setup:pages`
    **Attendu :** soit une phrase dit ce qui empêche de commencer, soit la première fenêtre s'ouvre. C'est toi qui cliques, jamais lui. Laisse le dossier et les choix tels quels. Si tu écris un autre dossier, l'installateur d'essai refuse lui-même et n'y met rien.
+   Une ligne « NOTE » dans le terminal n'arrête rien : continue. Elle sert seulement à comprendre après.
    - **Installer :** bienvenue, le dossier, la progression qui avance toute seule, « C'est prêt ».
    - **Installer par-dessus :** la même chose, avec une page qui dit qu'une ancienne version est là. « Installer par-dessus (conseillé) » est déjà coché.
      Si tu choisis « Désinstaller l'ancienne version », un message te demande de revenir à « Installer par-dessus » : rien n'est désinstallé, et l'essai continue.

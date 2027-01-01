@@ -18,25 +18,16 @@ New-Item -ItemType Directory $Out, $install | Out-Null
 New-Item -Force $entry | Out-Null
 $pagesPause = $pagesRest = 1
 
-# A page as Windows would describe it. The places are those of a real one at 150 %.
 function New-Control([int]$id, [string]$class, [string]$text, [string]$kind = '', [bool]$checked = $false, [int]$top = 0, [int]$bottom = 0, [bool]$shown = $true) {
   $one = New-Object Win+Control
   $one.Id = $id; $one.Class = $class; $one.Text = $text; $one.Kind = $kind; $one.Checked = $checked; $one.Shown = $shown; $one.Window = [IntPtr]::Zero
   $place = New-Object Win+Rect; $place.T = $top; $place.B = $bottom; $one.Place = $place
   $one
 }
-function New-Page([string]$kind) {
-  $buttons = (New-Control 3 'Button' '< &Précédent' 'button'), (New-Control 1 'Button' '&Suivant >' 'button'), (New-Control 2 'Button' 'Annuler' 'button')
-  $buttons
-  New-Control 1037 'Static' 'Un titre' '' $false 0 0 ($kind -notin 'bienvenue', 'fin')
-  switch ($kind) {
-    'bienvenue' { New-Control 1200 'Static' ''; New-Control 1201 'Static' 'Installer Playprint Test'; New-Control 1202 'Static' 'Encore deux étapes.' }
-    'deja-installe' { New-Control 1200 'Static' 'Une ancienne version est installée.'; New-Control 1201 'Button' 'Désinstaller l''ancienne version, puis installer' 'choice'; New-Control 1202 'Button' 'Installer par-dessus (conseillé)' 'choice' $true }
-    'dossier' { New-Control 1006 'Static' 'Laisse-le tel quel'; New-Control 1020 'Button' 'Dossier' 'frame'; New-Control 1019 'Edit' $install; New-Control 1001 'Button' 'Parcourir' 'button' }
-    'progression' { New-Control 1006 'Static' ''; New-Control 1004 'msctls_progress32' '' }
-    'fin' { New-Control 1200 'Static' ''; New-Control 1201 'Static' 'C''est prêt'; New-Control 1202 'Static' 'Playprint Test est installé.'; New-Control 1203 'Button' 'Ouvrir Playprint Test maintenant' 'box' $true; New-Control 1204 'Button' 'Ajouter un raccourci sur le bureau' 'box' $true }
-    'confirmation' { New-Control 1000 'Edit' "$install\" '' $false 133 163; New-Control 1029 'Static' 'Dossier :'; New-Control 0 'Button' 'Effacer aussi tes heures et tes réglages (définitif)' 'box' $false 250 287 }
-  }
+# What the real pages hold, at 125 %: recorded by `npm run pages:probe -- -Record`.
+$recorded = [IO.File]::ReadAllText("$PSScriptRoot\real-pages.json") | ConvertFrom-Json
+function New-Page([string]$name) {
+  foreach ($one in $recorded.$name) { New-Control $one.id $one.class $one.text.Replace('<dossier>', $install) $one.kind $one.checked $one.top $one.bottom $one.shown }
 }
 $usual = @{
   installation = 'bienvenue', 'dossier', 'progression', 'fin'
@@ -45,9 +36,12 @@ $usual = @{
 }
 # Built once: a page is read at each turn.
 $pagesKnown = @{}
+$copyOne = [object].GetMethod('MemberwiseClone', [Reflection.BindingFlags]'NonPublic, Instance')
 function Copy-Page([string]$kind) {
-  if (-not $pagesKnown[$kind]) { $pagesKnown[$kind] = @(New-Page $kind) }
-  foreach ($one in $pagesKnown[$kind]) { $copy = New-Object Win+Control; $copy.Window = $one.Window; $copy.Id = $one.Id; $copy.Class = $one.Class; $copy.Text = $one.Text; $copy.Kind = $one.Kind; $copy.Checked = $one.Checked; $copy.Shown = $one.Shown; $copy.Place = $one.Place; $copy }
+  # A page that this part does not have is the one of another part.
+  $name = @("$($fake.Part)-$kind") + @($recorded.PSObject.Properties.Name -like "*-$kind") | Where-Object { $recorded.$_ } | Select-Object -First 1
+  if (-not $pagesKnown[$name]) { $pagesKnown[$name] = @(New-Page $name) }
+  foreach ($one in $pagesKnown[$name]) { $copyOne.Invoke($one, $null) }
 }
 # What a part changes once its last page is over.
 function Complete-Fake([string]$part) {
@@ -168,13 +162,13 @@ try {
   $bad = Test-Ends ([ordered]@{
       'par-dessus is not there' = '^Raté : Déjà installé : « Installer par-dessus »', @{ Touch = Edit-Page 'deja-installe' 'Installer par-dessus*' { $_.Text = 'Autre' } }
       'erase is not there' = '^Raté : La confirmation : « Effacer » n''est pas coché', @{ Touch = Edit-Page 'confirmation' 'Effacer*' { $_.Kind = 'button' } }
-      'erase over the folder' = '^Raté : La confirmation : « Effacer » ne touche pas', @{ Touch = Edit-Page 'confirmation' 'Effacer*' { $place = $_.Place; $place.T = 162; $_.Place = $place } }
-      'vous' = '^Raté : Bienvenue : Aucun « vous »', @{ Touch = Edit-Page 'bienvenue' 'Encore*' { $_.Text = 'Veuillez fermer Playprint.' } }
+      'erase over the folder' = '^Raté : La confirmation : « Effacer » ne touche pas', @{ Touch = Edit-Page 'confirmation' 'Effacer*' { $place = $_.Place; $place.T = 193; $_.Place = $place } }
+      'vous' = '^Raté : Bienvenue : Aucun « vous »', @{ Touch = Edit-Page 'bienvenue' 'Playprint compte*' { $_.Text = 'Veuillez fermer Playprint.' } }
       'a verb said to vous' = '^Raté : La fin : Aucun « vous »', @{ Touch = Edit-Page 'fin' 'C''est*' { $_.Text = 'Cliquez ici' } }
       'data lost by installing over' = '^Raté : Installer par-dessus n''efface pas', @{ Change = { if ($args[0] -eq 'par-dessus') { Remove-Tree $data } } }
     })
   Check 'What is wrong on a page is a failure, which is named' (-not $bad) ($bad -join ' / ')
-  $said = Invoke-Pages @{ Touch = Edit-Page 'bienvenue' 'Encore*' { $_.Text = 'Veuillez fermer Playprint.' } }
+  $said = Invoke-Pages @{ Touch = Edit-Page 'bienvenue' 'Playprint compte*' { $_.Text = 'Veuillez fermer Playprint.' } }
   Check 'And the next pages are still shown' ($said -match '^Raté' -and $fake.Pictures.Count -eq 11) "$($fake.Pictures.Count)"
 
   # Between two looks, the player may tick, untick and confirm: nobody saw it.
@@ -193,7 +187,7 @@ try {
   # (release/installer.test.mjs), and here the page had looked right until the end.
   $typed = New-Item -ItemType Directory "$work\tape"; [IO.File]::WriteAllText("$typed\a moi", 'x')
   $said = Invoke-Pages @{ Cancels = 'installation'; Course = @{ installation = 'bienvenue', 'dossier', 'message' } }
-  Check 'A folder typed between two looks ends the part, and is not touched' ($said -match '^Pas concluant' -and $fake.Started -eq 1 -and -not (Test-There $installed) -and [IO.File]::Exists("$typed\a moi")) $said
+  Check 'A folder typed between two looks ends the course, and is not touched' ($said -match '^Pas concluant' -and $fake.Started -eq 1 -and -not (Test-There $installed) -and [IO.File]::Exists("$typed\a moi")) $said
 
   # A window that goes before its picture.
   $bad = Test-Ends ([ordered]@{
@@ -202,8 +196,10 @@ try {
       'the progress only' = '^Réussi$', @{ Blind = 'progression' }
     })
   Check 'A picture that could not be taken is never said to be there' (-not $bad) ($bad -join ' / ')
+  $said = Invoke-Pages @{ Blind = 'installation-bienvenue' }
+  Check 'And every other page is still shown' ($fake.Started -eq 3 -and $fake.Pictures.Count -eq 10) "$($fake.Started), $($fake.Pictures.Count)"
   # A sure failure is worth more than its picture, and than what comes after.
-  $wrong = Edit-Page 'bienvenue' 'Encore*' { $_.Text = 'Veuillez fermer Playprint.' }
+  $wrong = Edit-Page 'bienvenue' 'Playprint compte*' { $_.Text = 'Veuillez fermer Playprint.' }
   $bad = Test-Ends ([ordered]@{
       'vous on a page without a picture' = '^Raté : Bienvenue : Aucun « vous »', @{ Blind = 'installation-bienvenue'; Touch = $wrong }
       'par-dessus that is not there, without a picture' = '^Raté : Déjà installé : « Installer par-dessus »', @{ Blind = 'deja-installe'; Touch = Edit-Page 'deja-installe' 'Installer par-dessus*' { $_.Text = 'Autre' } }
@@ -212,7 +208,7 @@ try {
     })
   Check 'A failure is never lost with a picture' (-not $bad) ($bad -join ' / ')
   $said = Invoke-Pages @{ Blind = 'installation-bienvenue'; Touch = $wrong }
-  Check 'And is said once, however many times the picture is tried' (@($fake.Said -match '^RATÉ').Count -eq 1) "$($fake.Said -match '^RATÉ')"
+  Check 'And is said once in each of the two parts that have it, however many times the picture is tried' (@($fake.Said -match '^RATÉ').Count -eq 2) "$($fake.Said -match '^RATÉ')"
   $said = Invoke-Pages @{ Blind = 'progression' }
   Check 'The report says which ones are missing' (-not ($fake.Said -match 'La progression : image gardée') -and @($fake.Said -match 'La progression.*image manque').Count -eq 3 -and $fake.Pictures.Count -eq 8) "$($fake.Pictures.Count)"
 
@@ -232,12 +228,26 @@ try {
       'cancelled at 1' = '^Pas concluant.*annulée', @{ Cancels = 'installation'; Course = @{ installation = 'bienvenue', 'dossier' } }
       'cancelled at 2' = '^Pas concluant.*annulée', @{ Cancels = 'par-dessus'; Course = @{ 'par-dessus' = , 'bienvenue' } }
       'cancelled at 3' = '^Pas concluant.*annulée', @{ Cancels = 'desinstallation'; Course = @{ desinstallation = , 'confirmation' } }
-      'another folder' = '^Pas concluant.*dossier a changé', @{ Stay = 8; Touch = { param($kind, $page) if ($kind -eq 'dossier' -and $fake.Looks -gt 5) { $page | Where-Object Id -eq 1019 | ForEach-Object { $_.Text = 'C:\Ailleurs' } } } }
-      'the list of folders' = '^Pas concluant.*changer le dossier', @{ Course = @{ installation = 'bienvenue', 'dossier', 'parcourir' } }
-      'uninstall instead of over' = '^Pas concluant.*pas prévue', @{ Course = @{ 'par-dessus' = 'bienvenue', 'deja-installe', 'confirmation' } }
+      'uninstall instead of over' = '^Pas concluant.*« Le dossier ».*trop vite', @{ Course = @{ 'par-dessus' = 'bienvenue', 'deja-installe', 'confirmation' } }
       'a page that was not seen' = '^Pas concluant.*« Bienvenue ».*trop vite', @{ Course = @{ installation = 'dossier', 'progression', 'fin' } }
     })
   Check 'A part that is left, or another choice, is never a failure' (-not $bad) ($bad -join ' / ')
+  $said = Invoke-Pages @{ Cancels = 'par-dessus'; Course = @{ 'par-dessus' = , 'bienvenue' } }
+  Check 'The uninstallation is still shown after an update that was left' ($fake.Part -eq 'desinstallation' -and $fake.Pictures.Count -eq 7) "$($fake.Part), $($fake.Pictures.Count)"
+
+  # The setup refuses another folder by itself: a doubt here is written, with what was
+  # asked for and what was read, and every page is still shown.
+  $bad = foreach ($case in @('another one', { $_.Text = 'C:\Ailleurs' }, '« C:\Ailleurs » (Edit)'), @('cut', { $_.Text = $install.Substring(3) }, "« $($install.Substring(3)) » (Edit)"), @('with a separator', { $_.Text += '\' }, "« $install\ » (Edit)")) {
+    $said = Invoke-Pages @{ Touch = Edit-Page 'dossier' "$install*" $case[1] }
+    $notes = @($fake.Said -like 'NOTE*')
+    if ($said -cne 'Réussi' -or $fake.Pictures.Count -ne 11 -or $notes.Count -ne 1 -or -not $notes[0].Contains("Attendu : « $install »") -or -not $notes[0].Contains($case[2])) { "$($case[0]): $said, $($fake.Pictures.Count), $($notes -join ' / ')" }
+  }
+  Check 'A doubt about the folder is written with both values, and the pages go on' (-not $bad) ($bad -join ' / ')
+  function Get-Notes([object[]]$controls) { $fake.Said = @(); $script:notes = @(); Add-FolderNote $controls; "$($fake.Said)" }
+  $field = New-Control 1019 'Edit' $install; $other = New-Control 1019 'Static' 'autre' '' $false 0 0 $false
+  Check 'Two fields of that number are both written, and an empty one is not a doubt' ((Get-Notes $field, $other).Contains("« $install » (Edit), « autre » (Static, caché)") -and -not (Get-Notes $field) -and -not (Get-Notes (New-Control 1019 'Edit' ''))) (Get-Notes $field, $other)
+  $said = Invoke-Pages @{ Course = @{ installation = 'bienvenue', 'dossier', 'parcourir', 'dossier', 'progression', 'fin' } }
+  Check 'So is the list of folders' ($said -ceq 'Réussi' -and @($fake.Said -like 'NOTE*liste des dossiers*').Count -eq 1 -and $fake.Pictures.Count -eq 11) $said
   $bad = Test-Ends ([ordered]@{
       'a progress too short' = '^Réussi$', @{ Course = @{ installation = 'bienvenue', 'dossier', 'fin' } }
       'empty moments between pages' = '^Réussi$', @{ Course = @{ installation = 'vide', 'bienvenue', 'vide', 'dossier', 'vide', 'progression', 'fin' } }
@@ -272,6 +282,11 @@ try {
   Check 'It takes a tick away' (-not ([Win]::Controls($top))[0].Checked)
   $file = "$work\image.png"
   $flat = [Test.Native]::CreateWindowExW(0, 'Static', '', 0, 0, 0, 0, 0, $zero, $zero, $zero, $zero)
+  # What it says to press is what the real pages have.
+  $main = foreach ($page in $recorded.PSObject.Properties) { ($page.Value | Where-Object { $_.id -eq 1 -and $_.shown }).text -replace '[&<>]' }
+  $asked = ([IO.File]::ReadAllText("$PSScriptRoot\pages.ps1") -split "`n" | Where-Object { $_ -match '[123]\. (Installer la|Désinstaller :)' }) -join ' '
+  $wrong = [regex]::Matches($asked, '« (\p{L}+) »') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -notin @($main | ForEach-Object Trim) }
+  Check 'The buttons it names are on the pages' (-not $wrong -and $asked) ($wrong -join ', ')
   Check 'A window without a size has no picture' (-not [Win]::TryShot($flat, $file) -and -not (Test-Path $file))
   [void][Test.Native]::DestroyWindow($flat)
   [void][Test.Native]::DestroyWindow($top)

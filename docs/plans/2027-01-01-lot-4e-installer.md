@@ -58,6 +58,7 @@
 | By hand | A test setup started by hand refuses. The long try by hand of lot 4B is gone: the guided one shows the main part, tests the rest. |
 | Lines of the template | The expected lines are told page by page, with what is lost without them. The rest is a print of each part, so that no line can go without a word. |
 | Order of the words and the images | Free: one reads the registry and sets variables, the other reads the scale and writes two temporary files. Neither reads what the other made, and both end before the first page. |
+| A doubt about the folder | A "NOTE" with both values, and the pages go on: the setup refuses by itself. The first three tries of the owner stopped there, on a difference that the real pages, opened out of sight, never showed. |
 | What was not seen | "PAS VU", and the end is "Pas concluant". A page without its picture is not a page shown. |
 
 ## After the second review
