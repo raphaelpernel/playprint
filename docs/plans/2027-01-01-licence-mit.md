@@ -16,3 +16,10 @@
 
 - The new notices file is embedded with the page but "Voir les licences" does not show it: that needs code, out of scope. Report it.
 - The file does not follow a dependency change by itself: say so in `AGENTS.md`.
+
+## Second round: the app gives the notices (chief's decision, full lane)
+
+6. `src/app.test.tsx` first: "Voir les licences" gives Playprint's MIT text first, loads the other notices only when asked, and Tab reaches the texts.
+7. `src/settings/OtherLicences.tsx` (new, loads `Third-party-notices.txt` on a click, one block per text, out-of-sight blocks not laid out); `Dialogs.tsx` gains two entries; `Dialog.tsx` counts `tabindex="0"` in its Tab turn, which it did not: the texts could not be reached by keyboard. Preview state `licences`.
+8. `release/notices.test.mjs`: every shipped npm and Windows Rust package is listed with its version. Add Appica Icons to the list.
+9. `npm run check`, two captures of the preview (light and dark) in Orca's browser.
