@@ -11,6 +11,9 @@ import { Closing } from "./Closing";
 
 let question: Question | null;
 let asked: string[];
+/** What `quit_anyway` was told, and what it leaves. */
+let shown: unknown[];
+let onQuit: () => void | Promise<void>;
 let root: Root;
 const closeOther = vi.fn();
 
@@ -61,11 +64,17 @@ beforeEach(() => {
   closeOther.mockClear();
   question = null;
   asked = [];
+  shown = [];
+  onQuit = () => undefined;
   mockWindows("main");
   mockIPC(
-    (command) => {
+    async (command, args) => {
       if (command === "closing") return structuredClone(question);
       asked.push(command);
+      if (command === "quit_anyway") {
+        shown.push((args as { shownMs: number }).shownMs);
+        await onQuit();
+      }
       if (command === "keep_open") {
         question = null;
         void emit("closing-changed");
@@ -124,6 +133,42 @@ test("only its own button quits", async () => {
   await ask(60_000);
   await click("#quit-anyway");
   expect(asked).toEqual(["quit_anyway"]);
+  // The loss that was read, no other.
+  expect(shown).toEqual([60_000]);
+});
+
+test("quitting after the good news accepts no loss, and a new refusal asks again", async () => {
+  await draw();
+  await ask(0);
+  onQuit = () => {
+    question = { lostMs: 12_000 };
+    return emit("closing-changed");
+  };
+  await click("#quit-anyway");
+  expect(shown).toEqual([0]);
+  expect(box()?.textContent).toMatch(/12\u00a0s de jeu.*perdu.*Quitter quand même/);
+  expect(box()?.querySelector('[role="status"]')?.textContent).toContain("12\u00a0s");
+  // The button just changed its meaning: the end of a double click accepts nothing.
+  await click("#quit-anyway");
+  expect(shown).toEqual([0]);
+});
+
+test("the last try is said, happens once, and can be given up", async () => {
+  await draw();
+  await ask(60_000);
+  let end: () => void = () => undefined;
+  onQuit = () => new Promise<void>((done) => (end = done));
+  await click("#quit-anyway");
+  await click("#quit-anyway");
+  expect(shown).toHaveLength(1);
+  expect(box()?.textContent).toContain("Dernier essai");
+  await press("Escape");
+  expect(asked).toEqual(["quit_anyway", "keep_open"]);
+  end();
+  await settle();
+  expect(box()).toBeNull();
+  await ask(60_000);
+  expect(box()?.textContent).not.toContain("Dernier essai");
 });
 
 test("once all is written, it stops announcing a loss", async () => {

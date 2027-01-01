@@ -310,7 +310,9 @@ export interface Question {
 
 export const readClosing = () => invoke<Question | null>("closing");
 export const keepOpen = () => invoke("keep_open");
-export const quitAnyway = () => invoke("quit_anyway");
+/** Tries once more to write everything. `shownMs` is the loss that the player read:
+ *  a larger one is asked again, and zero accepts none. */
+export const quitAnyway = (shownMs: number) => invoke("quit_anyway", { shownMs });
 
 export const readUpdate = () => invoke<Update>("update_state");
 

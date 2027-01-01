@@ -19,7 +19,6 @@ pub mod stats;
 pub mod store;
 pub mod tracker;
 pub mod vault;
-mod waiting;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]

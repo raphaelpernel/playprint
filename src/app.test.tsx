@@ -538,7 +538,7 @@ test("Tab turns inside a dialog", async () => {
   expect(document.activeElement?.id).toBe("confirm-erase");
 });
 
-const BROKEN = "Les données locales ne sont pas accessibles (file is not a database).";
+const BROKEN = "Les données locales ne sont pas accessibles (le fichier est abîmé).";
 
 test.each(["overview", "games", "settings"])(
   "a backup can replace data that cannot be read, from %s",

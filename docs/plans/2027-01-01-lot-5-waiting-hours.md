@@ -2,11 +2,11 @@
 
 **Goal:** when the database refuses a write (held by another program, full disk), closing Playprint loses no hour without saying so.
 
-**Architecture:** the core keeps what the database refused in one small file beside it, tied to the exact state of the database it completes, and takes it back once at the next start. `src-tauri/src/closing.rs` owns the way out: a few tries, then a question on the page if nothing could be kept. Every other way to close goes through the same two calls of the tracker.
+**Architecture:** what the database refuses stays in the memory of the tracker, as before. `src-tauri/src/closing.rs` owns the way out: a few tries, then a question on the page with the time at stake. Everything else that would drop or miss those hours (update, backup, restore) is refused and says why.
 
-**Tech:** Rust (rusqlite, serde_json, already there), React. No new dependency, no change of the schema.
+**Tech:** Rust, React. No new dependency, no new file, no change of the schema.
 
-**Spec:** the brief of item #277, its criteria are repeated where they are met.
+**Spec:** the brief of item #277, and the decisions of its first review.
 
 ## Every way to close
 
@@ -14,113 +14,56 @@
 
 | How Playprint closes | 0.4.0, with waiting changes | After this lot |
 | --- | --- | --- |
-| "Quitter" near the clock | One try (250 ms), then `app.exit(0)` whatever the answer. **Lost, nothing said.** | Tries for 3 s, away from the thread of the window, the session and the tracking going on. Written: closes. Else kept in the file: closes, nothing is lost. Neither: stays open and asks. |
+| "Quitter" near the clock | One try (250 ms), then `app.exit(0)` whatever the answer. **Lost, nothing said.** | Tries for 3 s, away from the thread of the window, the session and the tracking going on. Written: closes. Else stays open and asks, with the time that would be lost. |
+| The buttons of that question | | The same last try. "Quitter quand même" accepts the time it showed and ten seconds more, for the session that goes on: beyond, it asks again. "Quitter Playprint", once all is written, accepts no loss. |
 | Its own update | `Tracker::hold` refuses, so does `mark` before it: never closes. But the words are SQLite's, and a copy of all the data may be made for nothing. | The same refusal, before the copy, in the player's words. "Réessayer" tries again. |
-| End of the Windows session | tao receives `WM_ENDSESSION`, the app gets `RunEvent::Exit`: one try, then the end. **Lost, nothing said.** | One try, then the file at once. Only if both fail, again for 3 s: Windows gives 5. Never a window. |
+| End of the Windows session | tao receives `WM_ENDSESSION`, the app gets `RunEvent::Exit`: one try, then the end. **Lost, nothing said.** | Tries again for 3 s in all, whatever holds it back: the database, the disk or the tracker itself. Windows gives 5. Never a window. **What is still refused is lost.** |
 | A setup started by hand, "OK" to close Playprint | Tauri's template calls `RmShutdown`: the same `WM_ENDSESSION`, so the same. **Lost.** | The same as the end of the Windows session. |
 | A setup that Playprint started | This is the update. | The update. |
-| Restore | `hold` refuses: nothing changes. | The same. The file only exists with waiting changes, so there is none when the data is replaced. |
-| Restore over data that is broken | The tracker is stopped, its changes are **lost**. | In the file, which moves with the unreadable files: never deleted, never put in the new data. |
-| Erase | Everything goes, which is what was asked. | The same, the file too. |
-| Killed by force, a crash, a power cut | **Everything that waited is lost.** | Out of reach of a question or a last try. The file is also written during the refusal, every 15 s: at most the last 15 s are lost, as without any refusal. If the file is refused too (full disk), all that waited is lost. |
+| Restore | `hold` refuses: nothing changes. | The same. |
+| Restore over data that is broken | The tracker is stopped, its changes are **lost**. | Refused, with the time at stake and how to accept it. |
+| Erase | Everything goes, which is what was asked. | The same. The backup offered before it is refused if it would miss hours; erasing all the same is the player's choice. |
+| Killed by force, a crash, a power cut | **Everything that waited is lost.** | The same: out of reach. Without any refusal, 15 s at most. |
 
-## The file
+## Out of reach
 
-`playprint.db-waiting`, in the folder of the data, only while something waits. Under 1 kB for an evening. It holds game numbers and times: no name, no path.
+- **Forced kill, crash, power cut during a refusal:** all that waited is lost, and nothing can say it.
+- **End of the Windows session, or a setup that closes Playprint, during a refusal:** the same after 3 s. The next start cannot say it either: what would tell it has to be written somewhere, and there is no such place without a file.
+- **A pause that could not be written** is lost with "Quitter" without a question: no time is at stake. The next start is then not in pause.
 
-**Exactly once.** It carries the `Mark` of the database it completes: the last numbers given to a session and to a segment, the open session, the last segment (start, end, duration), and the pause. `Store::open` applies it only if the mark is the same, in the transaction that also closes the open session. Any of these changes moves the mark, since the list always ends by closing its session: applied once, the file can no longer match, even if it could not be deleted, and even if SQLite said "failed" for a write that did reach the disk. Nothing else is trusted: no flag to write, no order between two files.
+## Why there is no file beside the database
 
-- Written in a neighbour (`.tmp`), flushed, then renamed: whole or not there.
-- Taken back before the session left open is closed, otherwise the mark would move.
-- The database refuses at the next start too: it does not open, as today, and the file stays for the next time.
-- Unreadable content, or changes that this database refuses by its own rules: put away, and the start goes on. It must never keep the data closed.
-- Full disk: the file is refused like the rest, and the question is asked. No room is reserved ahead: one more permanent file, rewritten in place, for a case where Playprint can say the truth.
+A first version kept the refused hours in `playprint.db-waiting`, taken back at the next start. It was taken out after the review:
 
-**Choice:** once the hours are safe in the file, "Quitter" closes without a question. The question of the brief says how much will be lost: with the file, nothing is.
+- It had to be applied exactly once, on the exact state of the database it completed. Any mistake there invents hours or stops Playprint from opening, which is worse than what it repairs.
+- It only helps when the database refuses a write and a file in the same folder does not: a lock, hardly ever a full disk. A lock usually leaves by itself, and the question covers it.
+- Backup, restore, erasure and recovery each had one more file to know.
 
-**The pause** is a waiting change too: it travels in the file. Alone, it never raises the question: no time is lost.
+A question that tells the truth is smaller and safer.
+
+## Rules
+
+- **Written once.** `Store::apply_with_pause` writes the hours and the pause in one transaction. `Tracker::leave` tries the end on a copy of the engine: when it is refused there is nothing to put back.
+- `Tracker::leave_losing` compares the loss and ends the tracking in one go.
+- **Backup:** tries to write first. Refused while hours wait, not for a pause alone. The last seconds of a running session, 15 at most, are still not in it, as before.
+- **Recovery refuses rather than asks.** Smaller: no second question, no new command, and "Quitter quand même" is already the one place where a loss is accepted. The message says how to go on.
+- **SQLite's words** never reach the player: `reason` in `store.rs`.
 
 ## Global constraints
 
 - All is well: the first try succeeds and closing is as immediate as before.
-- No session counted twice, no hour invented. An attempt to leave that fails cuts no session: the tracker is put back as it was.
+- No session counted twice, no hour invented.
 - French, "tu", no technical word. Enter and Escape keep Playprint open.
 - No schema change, no version number, no change of `held.rs`, of the hooks or of the setup.
 - Lock order of `gate.rs` unchanged. Nothing here enters the gate.
 - Invented titles only. No real window, mouse, keyboard or clipboard in a test.
 
-## Review focus
+## Tests
 
-1. The lock leaves while the question is shown: it must stop announcing a loss.
-2. The file cannot be deleted after it was taken: the next start must not count it again.
-3. The player deletes the last session between the refusal and the closing: the mark must follow.
-4. "Quitter" twice, or again while the question is open: one try at a time, one question.
-5. The question comes over another dialog: Escape and Tab must stay in the question.
+- `tracker.rs`: a pause refused alone never writes a session twice; the lock leaves while playing, before the last try, after it; a failed attempt cuts nothing; the time said is the time lost; full disk (`max_page_count`); a kill invents nothing. Each is followed by a restart.
+- `closing.rs`: closes at once when all is well; free in time; asks, and the session goes on; refused again after "Tes heures sont enregistrées"; a larger loss than the one shown; kept open during the last try; the end of Windows with the database, then the tracker, held beyond its time.
+- `data.rs`: the update, the backup, a backup with only a pause waiting. `vault/tests.rs`: restore and recovery.
+- `closing.test.tsx`: focus, Enter, Escape, over another dialog, the figure that is sent, a button that changes its meaning under a double click.
+- Preview states: `closingLost`, `closingLostShort`, `closingFreed`, `closingSaved`, `closingAgain`, `closingOverDialog`, `closingFirst`, `dataSaveWaiting`, `dataEraseWaiting`, `dataRestoreWaiting`.
 
----
-
-### Task 1: the failing test, then the file in the store
-
-**Files:** create `crates/playprint-core/src/waiting.rs`; change `engine.rs` (serde on `Change`), `store.rs`, `lib.rs`; tests in `store.rs` and `tracker.rs`.
-
-**Produces:**
-- `waiting::{Mark, Waiting}`; `Waiting { mark, changes: Vec<Change>, paused: Option<bool> }` with `write(&self, &Path) -> io::Result<()>` and `read(&Path) -> io::Result<Option<Waiting>>`.
-- `Store::keep_waiting(&self, Vec<Change>, Option<bool>) -> io::Result<()>`, `Store::forget_waiting(&self) -> bool`, `Store::saved_ms(&self) -> u64` (the last segment as written).
-
-- [ ] In `tracker.rs`, `what_waits_is_there_after_a_restart`: play 60 s, hold the database, play 600 s, `stop`, release, restart. Expect 660 s. Run it: 0.4.0 gives about 60 s. Keep the output for the report.
-- [ ] `Mark` read by one function, inside each transaction that touches sessions or the pause (`apply`, `delete_session`, `replace_rows`, `set_paused`, `finish_first_launch` if it does) and kept only after the commit.
-- [ ] `Store::open` takes the file back. Tests: taken once, a file left behind is not taken again, another database ignores it, damaged content is put away, a refusal keeps it.
-- [ ] Commit.
-
-### Task 2: the tracker
-
-**Files:** `tracker.rs`.
-
-**Produces:**
-- `pub enum End { Saved, Aside, Lost }`
-- `Tracker::stop(&mut self) -> End`: ends for good; can be called again and then tries again.
-- `Tracker::leave(&mut self, may_wait_aside: bool) -> End`: the same, but the tracker is as it was unless it is `Saved`, or `Aside` when allowed.
-- `Tracker::waiting_ms(&self) -> u64`: what would be lost now, 0 when nothing was refused.
-
-- [ ] On each refusal the file is written if the last one is 15 s old, and at once when a session is ended (pause, lock, sleep, leaving). What would end the running session is in it. It is deleted after the first write that succeeds.
-- [ ] Tests, each followed by a restart: held then released before, during and after the closing; never released; full disk (`max_page_count`) with the file accepted and refused; the lost time is exact; an attempt that fails leaves one single session; a pause; a kill (the tracker dropped without `stop`) loses 15 s at most; lock and sleep during the refusal.
-- [ ] Commit.
-
-### Task 3: the vault
-
-**Files:** `vault/mod.rs` (`is_database` knows the file and its neighbour), `vault/tests.rs`.
-
-- [ ] Erasing removes it; a recovery moves it with the unreadable files and the new data does not take it; a restore leaves none.
-- [ ] Commit.
-
-### Task 4: the ways out
-
-**Files:** create `src-tauri/src/closing.rs`; change `tracking.rs`, `tray.rs`, `main.rs`, `window.rs`, `commands.rs`, `data.rs`.
-
-**Produces:** commands `closing() -> Option<{ lostMs }>`, `keep_open()`, `quit_anyway()`; event `closing-changed`.
-
-- [ ] `closing::leave` ("Quitter") and `closing::end_within` (end of the Windows session), without Tauri, tested with a real lock on an invented database: free, released on the way, never released with the file accepted, then refused.
-- [ ] "Quitter" runs on a thread of its own, one at a time. `RunEvent::Exit` ends with the file, unless the player already decided.
-- [ ] The update: refused before the copy with `HOURS`, and the same words when `hold` refuses. Test: refused, nothing authorized, no copy left, then accepted once the lock is gone, with every hour there.
-- [ ] Commit.
-
-### Task 5: the question
-
-**Files:** create `src/closing/Closing.tsx`, `src/closing/closingText.ts` and its test; change `api.ts`, `main.tsx`, `ui/Dialog.tsx`, `preview/main.ts`, `preview/states.ts`, `app.test.tsx`.
-
-- [ ] Beside `App`, so over every screen, the first launch and the Rewind included.
-- [ ] "Garder Playprint ouvert" has the focus: Enter and Escape give it. "Quitter quand même" is the other one.
-- [ ] Once nothing waits any more, the same box says so, and quitting loses nothing.
-- [ ] States `closingLost`, `closingLostShort`, `closingFreed`, `closingSaved`, `closingOverDialog`, `closingFirst`. Both themes, 1280 x 800 and 1024 x 680.
-- [ ] Commit.
-
-### Task 6: documents and the whole check
-
-- [ ] `AGENTS.md` (rules of the file, `closing.rs`, preview states), `README.md` (what happens, the file in "Data").
-- [ ] `npm run check` in one command, with the limits of the brief. Captures in `.orca-shots/`.
-
-## Risks
-
-- **A mark that matches by chance.** It would take another database with the same numbers and the same last segment to the millisecond: a copy of this very moment, which these changes do complete.
-- **The file held by an antivirus at start.** Reading it is tried for a second, then the data does not open and says so, rather than closing the session and losing the file's hours.
-- **Not seen for real:** the real end of a Windows session, a real full disk, a real setup over an open Playprint. Nothing here may run them.
+**Not seen for real:** the real end of a Windows session, a real full disk, a real setup over an open Playprint. Nothing here may run them.

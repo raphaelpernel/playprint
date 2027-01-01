@@ -34,8 +34,8 @@ export interface State {
   /** The Rewind: what its figures answer, one question after the other. */
   rewind?: RewindState;
   /** "Quitter" was pressed near the clock: what closing would lose, and after how
-   *  long everything is written at last. */
-  closing?: { lostMs: number; savedAfterMs?: number };
+   *  long everything is written at last. `againMs`: refused again after that. */
+  closing?: { lostMs: number; savedAfterMs?: number; againMs?: number };
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -48,6 +48,8 @@ export interface DataState {
   restore?: "slow" | (string & {});
   erase?: "slow" | (string & {});
   backup?: Summary;
+  /** The data opens, and part of it cannot be read. */
+  broken?: boolean;
   copy?: string;
 }
 
@@ -350,17 +352,25 @@ const dataState = (name: string, data: DataState, overview = calm(usual)): State
   data,
 });
 
+/** The database refuses what was just played. */
+const refusing: Overview = {
+  ...overviewOf(usual, live, STORES),
+  status: {
+    kind: "error",
+    message: "Les données locales ne sont pas accessibles (le disque est plein).",
+  },
+};
+const NOT_IN_A_BACKUP =
+  "Playprint n'arrive pas à enregistrer tes dernières heures de jeu : elles manqueraient dans la sauvegarde, qui n'a pas été faite. Réessaie dans un instant. Si ton disque est plein, libère un peu de place.";
+
 const closingState = (name: string, closing: NonNullable<State["closing"]>): State => ({
-  ...usualState(`Fermeture : ${name}`, {
-    ...overviewOf(usual, live, STORES),
-    status: { kind: "error", message: "Les données locales ne sont pas accessibles (database or disk is full)." },
-  }),
+  ...usualState(`Fermeture : ${name}`, refusing),
   closing,
 });
 
 const unreadableState = (name: string, data: DataState): State => ({
   ...dataState(name, data),
-  unreadable: "Les données locales ne sont pas accessibles (file is not a database).",
+  unreadable: "Les données locales ne sont pas accessibles (le fichier est abîmé).",
 });
 
 const NEW = {
@@ -446,12 +456,12 @@ export const STATES: Record<string, State> = {
     "Erreur de suivi",
     withStatus({
       kind: "error",
-      message: "Les données locales ne sont pas accessibles (database is locked).",
+      message: "Les données locales ne sont pas accessibles (un autre programme les utilise).",
     }),
   ),
   unreadable: {
     ...usualState("Données illisibles", calm(usual)),
-    unreadable: "Les données locales ne sont pas accessibles (file is not a database).",
+    unreadable: "Les données locales ne sont pas accessibles (le fichier est abîmé).",
   },
   welcome: newcomer("Premier lancement, bienvenue", known, "welcome"),
   welcomeGames: newcomer("Premier lancement, mes jeux", known, "games"),
@@ -486,7 +496,7 @@ export const STATES: Record<string, State> = {
   nickname: usualState("Pseudo", { ...calm(usual), nickname: "Zoé" }),
   nicknameRefused: {
     ...usualState("Pseudo impossible à enregistrer", { ...calm(usual), nickname: "Zoé" }),
-    nicknameRefused: "Les données locales ne sont pas accessibles (database is locked).",
+    nicknameRefused: "Les données locales ne sont pas accessibles (un autre programme les utilise).",
   },
   longNickname: usualState("Pseudo long", {
     ...calm(usual),
@@ -632,6 +642,27 @@ export const STATES: Record<string, State> = {
     restore:
       "La copie de tes données actuelles n'a pas pu être faite. Il n'y a plus assez de place sur ce disque.",
   }),
+  dataSaveWaiting: dataState(
+    "sauvegarde refusée, des heures attendent",
+    { press: ["#save-data"], save: NOT_IN_A_BACKUP },
+    refusing,
+  ),
+  dataEraseWaiting: dataState(
+    "sauvegarde refusée avant d’effacer",
+    { press: ["#erase-data", "#save-first"], save: NOT_IN_A_BACKUP },
+    refusing,
+  ),
+  dataRestoreWaiting: dataState(
+    "en partie illisibles, des heures attendent",
+    {
+      press: [...RESTORE, "#confirm-restore"],
+      backup: BACKUP,
+      broken: true,
+      restore:
+        "Playprint n'arrive pas à enregistrer 2\u00a0h\u00a014 de jeu, et cette restauration perdrait ce temps. Pour l'accepter, clique sur Quitter dans l'icône près de l'horloge, puis sur « Quitter quand même ». Rouvre Playprint et recommence avant de jouer.",
+    },
+    refusing,
+  ),
   dataCopy: dataState("copie de sécurité gardée", { press: [], copy: COPY }),
   dataErase: dataState("effacement à confirmer", { press: ["#erase-data"] }),
   dataEraseSaved: dataState("sauvegardé avant d’effacer", {
@@ -653,7 +684,7 @@ export const STATES: Record<string, State> = {
   dataUnreadableHeld: unreadableState("retenues par un autre programme", {
     press: RECOVER,
     inspect:
-      "Tes données actuelles ne peuvent pas être vérifiées pour l'instant (database is locked). Un autre programme les utilise peut-être : attends un peu, puis réessaie.",
+      "Tes données actuelles ne peuvent pas être vérifiées pour l'instant (un autre programme les utilise). Attends un peu, puis réessaie.",
   }),
   dataUnreadableCompare: unreadableState("illisibles, comparaison", {
     press: RECOVER,
@@ -819,6 +850,7 @@ export const STATES: Record<string, State> = {
   closingLostShort: closingState("des secondes seraient perdues", { lostMs: 18_000 }),
   closingFreed: closingState("enregistrées après trois secondes", { lostMs: 2.24 * HOUR, savedAfterMs: 3_000 }),
   closingSaved: closingState("tout est enregistré", { lostMs: 0 }),
+  closingAgain: closingState("enregistrées, puis refusées en quittant", { lostMs: 0, againMs: 12_000 }),
   closingOverDialog: {
     ...closingState("par-dessus une autre question (Réglages)", { lostMs: 42 * 60_000 }),
     data: { press: ["#erase-data"] },
@@ -856,7 +888,7 @@ export const STATES: Record<string, State> = {
   }),
   shareUnkept: shareState("choix impossible à garder", {
     press: ["#with-covers"],
-    keep: "Les données locales ne sont pas accessibles (database is locked).",
+    keep: "Les données locales ne sont pas accessibles (un autre programme les utilise).",
   }),
   shareDropped: shareState("copie arrêtée par un changement", {
     press: COPY_IMAGE,
@@ -884,7 +916,7 @@ export const STATES: Record<string, State> = {
       nickname: "Un pseudo beaucoup trop long pour elle",
       press: COPY_IMAGE,
       meanwhile: ["#with-covers"],
-      keep: "Les données locales ne sont pas accessibles (database is locked).",
+      keep: "Les données locales ne sont pas accessibles (un autre programme les utilise).",
     },
   },
   shareUpdate: { ...shareState("nouvelle version", {}), update: available },
@@ -899,7 +931,7 @@ export const STATES: Record<string, State> = {
     },
   },
   shareUnread: shareState("chiffres illisibles", {
-    figures: "Les données locales ne sont pas accessibles (database is locked).",
+    figures: "Les données locales ne sont pas accessibles (un autre programme les utilise).",
   }),
   shareLoading: shareState("chiffres en attente", { figures: "slow" }),
   shareNothing: shareState("rien sur la période", {}, older.filter(({ day }) => day < "2026-11-20")),
@@ -948,7 +980,7 @@ export const STATES: Record<string, State> = {
   rewindAhead: rewindState("horloge corrigée, rien à montrer", [{ day: "2027-01-01", game: A, minutes: 90 }]),
   rewindInactive: newcomer("Rewind : suivi non activé", known, null),
   rewindRefused: rewindState("illisible, puis réessayé", twelve, {
-    rewind: { answers: ["Les données locales ne sont pas accessibles (database is locked)."] },
+    rewind: { answers: ["Les données locales ne sont pas accessibles (un autre programme les utilise)."] },
   }),
   rewindLoading: rewindState("chiffres en attente, puis réessayé", twelve, { rewind: { answers: ["slow"] } }),
 };

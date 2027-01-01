@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use playprint_core::engine::OBSERVE_EVERY_MS;
 use playprint_core::observe::SystemClock;
 use playprint_core::store::Store;
-use playprint_core::tracker::{End, Status, Tracker};
+use playprint_core::tracker::{Status, Tracker};
 use playprint_core::vault::{Held, Vault};
 use playprint_core::windows::WindowsObserver;
 use playprint_core::windows_events;
@@ -140,14 +140,19 @@ impl Tracking {
     }
 
     /// See `Tracker::stop`. Without data there is nothing to lose.
-    pub fn stop(&self) -> End {
-        self.follow(Tracker::stop).unwrap_or(End::Saved)
+    pub fn stop(&self) -> bool {
+        self.follow(Tracker::stop).unwrap_or(true)
     }
 
     /// See `Tracker::leave`.
-    pub fn leave(&self, may_wait_aside: bool) -> End {
-        self.follow(|tracker| tracker.leave(may_wait_aside))
-            .unwrap_or(End::Saved)
+    pub fn leave(&self) -> bool {
+        self.follow(Tracker::leave).unwrap_or(true)
+    }
+
+    /// See `Tracker::leave_losing`.
+    pub fn leave_losing(&self, at_most_ms: u64) -> bool {
+        self.follow(|tracker| tracker.leave_losing(at_most_ms))
+            .unwrap_or(true)
     }
 
     fn lock(&self) -> MutexGuard<'_, Result<Tracker, String>> {

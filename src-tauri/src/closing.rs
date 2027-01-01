@@ -1,23 +1,24 @@
 //! How Playprint closes without losing hours in silence.
 //!
-//! The database may refuse the last changes: another program holds it, the disk is
-//! full. The tracker then writes them beside it, for the next start (`waiting.rs` in
-//! the core). What is left to do here is to wait a little for the database, and to
-//! ask the player when neither worked.
+//! The database may refuse the last hours: another program holds it, the disk is
+//! full. They are then in memory only, and go with Playprint.
 //!
 //! - "Quitter" (`quit`) tries for a moment, on a thread of its own, while the session
-//!   goes on. It only asks when something would really be lost.
+//!   goes on. If nothing helps, Playprint stays open and the page asks.
+//! - Every button of that question which closes tries again the same way. A loss is
+//!   only for who was told how much (`quit_anyway`).
 //! - The end of the Windows session, and a setup that closes Playprint, both come as
 //!   the end of the app (`end`): nobody can be asked any more, and Windows does not
-//!   wait for long.
+//!   wait for long. What cannot be written then is lost.
 //! - An update ends the process by itself, and is refused while something waits: see
 //!   `Whole::replace_app`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use playprint_core::tracker::{End, Tracker};
+use playprint_core::tracker::Tracker;
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -29,10 +30,12 @@ use crate::window;
 /// for both.
 const PATIENCE: Duration = Duration::from_secs(3);
 const BETWEEN_TRIES: Duration = Duration::from_millis(100);
+/// The session goes on between what the page showed and the end of the last try.
+const SINCE_SHOWN_MS: u64 = 10_000;
 
 #[derive(Default)]
 pub struct Closing {
-    /// "Quitter" was pressed and is being answered.
+    /// A button that closes was pressed and is being answered.
     is_trying: AtomicBool,
     /// The page asks the player what to do.
     is_asking: AtomicBool,
@@ -51,34 +54,47 @@ pub struct Question {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Way {
-    /// Nothing is lost, and the tracking has ended.
+    /// Nothing is lost but what the player accepted, and the tracking has ended.
     Leave,
     /// The tracking goes on.
     Ask,
+    /// The player changed their mind meanwhile.
+    Stay,
 }
 
 /// The player wants to close Playprint. Answers at once.
 pub fn quit(app: &AppHandle) {
-    if app
-        .state::<Closing>()
-        .is_trying
-        .swap(true, Ordering::AcqRel)
-    {
+    let app = app.clone();
+    thread::spawn(move || answer(&app, 0, || true));
+}
+
+/// The button of the question, which showed `shown_ms`: nothing if it said that all
+/// was written. Answers once Playprint closes, or asks again. Keeping it open
+/// meanwhile wins.
+pub fn quit_anyway(app: &AppHandle, shown_ms: u64) {
+    let closing = app.state::<Closing>();
+    answer(app, shown_ms, || closing.is_asking.load(Ordering::Acquire));
+}
+
+fn answer(app: &AppHandle, shown_ms: u64, is_wanted: impl Fn() -> bool) {
+    let closing = app.state::<Closing>();
+    if closing.is_trying.swap(true, Ordering::AcqRel) {
         return;
     }
-    let app = app.clone();
-    thread::spawn(move || {
-        let closing = app.state::<Closing>();
-        match leave(&app.state::<Tracking>(), PATIENCE) {
-            Way::Leave => exit(&app),
-            Way::Ask => {
-                closing.is_asking.store(true, Ordering::Release);
-                window::tell_closing(&app);
-                window::show(&app);
-            }
+    match leave(&app.state::<Tracking>(), PATIENCE, shown_ms, is_wanted) {
+        Way::Leave => {
+            closing.is_decided.store(true, Ordering::Release);
+            covers::stop(app);
+            app.exit(0);
         }
-        closing.is_trying.store(false, Ordering::Release);
-    });
+        Way::Ask => {
+            closing.is_asking.store(true, Ordering::Release);
+            window::tell_closing(app);
+            window::show(app);
+        }
+        Way::Stay => {}
+    }
+    closing.is_trying.store(false, Ordering::Release);
 }
 
 /// `None` when nothing is asked.
@@ -96,53 +112,66 @@ pub fn keep_open(app: &AppHandle) {
     window::tell_closing(app);
 }
 
-/// The player read what it costs. Tried one last time all the same.
-pub fn quit_anyway(app: &AppHandle) {
-    app.state::<Tracking>().stop();
-    exit(app);
-}
-
-fn exit(app: &AppHandle) {
-    app.state::<Closing>()
-        .is_decided
-        .store(true, Ordering::Release);
-    covers::stop(app);
-    app.exit(0);
-}
-
-/// The app ends, whoever decided it.
+/// The app ends, whoever decided it. Windows may end this at any moment, and
+/// nothing may hold it back for long: neither the tracker, which something else may
+/// be using, nor the disk.
 pub fn end(app: &AppHandle) {
-    if !app.state::<Closing>().is_decided.load(Ordering::Acquire) {
-        end_within(&app.state::<Tracking>(), PATIENCE);
-    }
-    covers::stop(app);
-}
-
-fn leave(tracking: &Tracking, patience: Duration) -> Way {
-    let limit = Instant::now() + patience;
-    // The database first: only what it still refuses after that goes beside it.
-    while tracking.leave(false) != End::Saved {
-        if Instant::now() >= limit {
-            return match tracking.leave(true) {
-                End::Lost if waiting_ms(tracking) > 0 => Way::Ask,
-                End::Lost => {
-                    tracking.stop();
-                    Way::Leave
-                }
-                End::Saved | End::Aside => Way::Leave,
-            };
+    let app = app.clone();
+    within(PATIENCE, move |limit| {
+        if !app.state::<Closing>().is_decided.load(Ordering::Acquire) {
+            stop(&app.state::<Tracking>(), limit);
         }
-        thread::sleep(BETWEEN_TRIES);
-    }
-    Way::Leave
+        covers::stop(&app);
+    });
 }
 
-/// Windows may end this at any moment: the first place that accepts is good.
-fn end_within(tracking: &Tracking, patience: Duration) {
+/// Waits for `work`, which knows when nobody will any more, but no longer.
+fn within(patience: Duration, work: impl FnOnce(Instant) + Send + 'static) {
     let limit = Instant::now() + patience;
-    while tracking.stop() == End::Lost && Instant::now() < limit {
+    let (done, is_done) = mpsc::channel();
+    thread::spawn(move || {
+        work(limit);
+        let _ = done.send(());
+    });
+    let _ = is_done.recv_timeout(patience);
+}
+
+fn stop(tracking: &Tracking, limit: Instant) {
+    while !tracking.stop() && Instant::now() < limit {
         thread::sleep(BETWEEN_TRIES);
     }
+}
+
+fn leave(
+    tracking: &Tracking,
+    patience: Duration,
+    shown_ms: u64,
+    is_wanted: impl Fn() -> bool,
+) -> Way {
+    let limit = Instant::now() + patience;
+    while is_wanted() {
+        if tracking.leave() {
+            return Way::Leave;
+        }
+        if Instant::now() < limit {
+            thread::sleep(BETWEEN_TRIES);
+            continue;
+        }
+        if !is_wanted() {
+            break;
+        }
+        // Who was told of no loss accepted none.
+        let accepted_ms = match shown_ms {
+            0 => 0,
+            shown_ms => shown_ms.saturating_add(SINCE_SHOWN_MS),
+        };
+        return if tracking.leave_losing(accepted_ms) {
+            Way::Leave
+        } else {
+            Way::Ask
+        };
+    }
+    Way::Stay
 }
 
 fn waiting_ms(tracking: &Tracking) -> u64 {
@@ -246,11 +275,6 @@ mod tests {
             keeper
         }
 
-        /// As on a full disk: nothing goes beside the database either.
-        fn refuse_aside(&self) {
-            std::fs::create_dir(self.folder.path().join("playprint.db-waiting.tmp")).unwrap();
-        }
-
         /// What the next Playprint finds.
         fn restarted(self) -> Vec<u64> {
             let (database, evening) = (self.database(), self.evening.clone());
@@ -262,12 +286,22 @@ mod tests {
         }
     }
 
+    /// "Quitter", for who did not change their mind.
+    fn quit(pc: &Pc) -> Way {
+        leave(&pc.tracking, SHORT, 0, || true)
+    }
+
+    fn quit_anyway(pc: &Pc, shown_ms: u64) -> Way {
+        leave(&pc.tracking, SHORT, shown_ms, || true)
+    }
+
     #[test]
     fn closing_is_immediate_when_all_is_well() {
         let pc = Pc::playing();
         let start = Instant::now();
-        assert_eq!(leave(&pc.tracking, Duration::from_mins(1)), Way::Leave);
-        end_within(&pc.tracking, Duration::from_mins(1));
+        let way = leave(&pc.tracking, Duration::from_mins(1), 0, || true);
+        assert_eq!(way, Way::Leave);
+        stop(&pc.tracking, start + Duration::from_mins(1));
         assert!(start.elapsed() < Duration::from_secs(2));
         assert_eq!(pc.restarted(), [20]);
     }
@@ -275,8 +309,6 @@ mod tests {
     #[test]
     fn a_database_that_is_free_in_time_closes_as_usual() {
         let pc = Pc::playing();
-        // Even if nothing could be kept beside it.
-        pc.refuse_aside();
         let keeper = pc.refuse();
         pc.play(4);
         let way = thread::scope(|scope| {
@@ -284,29 +316,18 @@ mod tests {
                 thread::sleep(Duration::from_millis(600));
                 drop(keeper);
             });
-            leave(&pc.tracking, Duration::from_secs(30))
+            leave(&pc.tracking, Duration::from_secs(30), 0, || true)
         });
         assert_eq!(way, Way::Leave);
         assert_eq!(pc.restarted(), [24]);
     }
 
     #[test]
-    fn what_is_kept_for_the_next_start_asks_nothing() {
-        let pc = Pc::playing();
-        let keeper = pc.refuse();
-        pc.play(4);
-        assert_eq!(leave(&pc.tracking, SHORT), Way::Leave);
-        drop(keeper);
-        assert_eq!(pc.restarted(), [24]);
-    }
-
-    #[test]
     fn the_player_is_asked_when_hours_would_be_lost_and_nothing_stops_meanwhile() {
         let pc = Pc::playing();
-        pc.refuse_aside();
         let keeper = pc.refuse();
         pc.play(4);
-        assert_eq!(leave(&pc.tracking, SHORT), Way::Ask);
+        assert_eq!(quit(&pc), Way::Ask);
         let lost = waiting_ms(&pc.tracking);
         // The game is still there: it counts while the player thinks.
         pc.play(4);
@@ -314,55 +335,160 @@ mod tests {
         drop(keeper);
         pc.play(2);
         assert_eq!(waiting_ms(&pc.tracking), 0);
-        assert_eq!(leave(&pc.tracking, SHORT), Way::Leave);
+        assert_eq!(quit(&pc), Way::Leave);
         assert_eq!(pc.restarted(), [30]);
+    }
+
+    /// The box says that all is written, then the database refuses again.
+    #[test]
+    fn who_was_told_of_no_loss_is_asked_again() {
+        let pc = Pc::playing();
+        let keeper = pc.refuse();
+        pc.play(4);
+        assert_eq!(quit(&pc), Way::Ask);
+        drop(keeper);
+        pc.play(2);
+        assert_eq!(waiting_ms(&pc.tracking), 0);
+        let keeper = pc.refuse();
+        pc.play(4);
+        assert_eq!(quit_anyway(&pc, 0), Way::Ask);
+        assert!(waiting_ms(&pc.tracking) > 0);
+        drop(keeper);
+        assert_eq!(quit_anyway(&pc, 0), Way::Leave);
+        assert_eq!(pc.restarted(), [30]);
+    }
+
+    #[test]
+    fn no_more_is_lost_than_what_the_player_read() {
+        let pc = Pc::playing();
+        let keeper = pc.refuse();
+        pc.play(60);
+        let lost = waiting_ms(&pc.tracking);
+        assert_eq!(quit_anyway(&pc, lost - SINCE_SHOWN_MS - 1), Way::Ask);
+        // Nothing was cut by that.
+        pc.play(2);
+        let lost = lost + 2_000;
+        assert_eq!(waiting_ms(&pc.tracking), lost);
+        // The seconds that passed since are fine.
+        assert_eq!(quit_anyway(&pc, lost - 2_000), Way::Leave);
+        drop(keeper);
+        let kept: u64 = pc.restarted().iter().sum();
+        assert_eq!(kept + lost / 1000, 82);
+    }
+
+    #[test]
+    fn who_accepts_a_loss_gets_one_more_try_first() {
+        let pc = Pc::playing();
+        let keeper = pc.refuse();
+        pc.play(4);
+        let lost = waiting_ms(&pc.tracking);
+        drop(keeper);
+        assert_eq!(quit_anyway(&pc, lost), Way::Leave);
+        assert_eq!(pc.restarted(), [24]);
+    }
+
+    #[test]
+    fn keeping_it_open_during_the_last_try_wins() {
+        let pc = Pc::playing();
+        let keeper = pc.refuse();
+        pc.play(4);
+        let lost = waiting_ms(&pc.tracking);
+        let start = Instant::now();
+        let way = leave(&pc.tracking, Duration::from_mins(1), lost, || {
+            start.elapsed() < SHORT
+        });
+        assert_eq!(way, Way::Stay);
+        drop(keeper);
+        pc.play(2);
+        assert_eq!(quit(&pc), Way::Leave);
+        assert_eq!(pc.restarted(), [26]);
     }
 
     #[test]
     fn a_pause_that_cannot_be_written_alone_asks_nothing() {
         let pc = Pc::playing();
-        pc.tracking
-            .follow(|tracker| tracker.set_paused(true))
-            .unwrap();
-        pc.tracking
-            .follow(|tracker| tracker.set_paused(false))
-            .unwrap();
-        pc.refuse_aside();
+        let pause = |paused| {
+            pc.tracking
+                .follow(|tracker| tracker.set_paused(paused))
+                .unwrap();
+        };
+        pause(true);
+        pause(false);
         let _keeper = pc.refuse();
-        pc.tracking
-            .follow(|tracker| tracker.set_paused(true))
-            .unwrap();
-        assert_eq!(leave(&pc.tracking, SHORT), Way::Leave);
+        pause(true);
+        assert_eq!(quit(&pc), Way::Leave);
     }
 
     #[test]
-    fn the_end_of_windows_keeps_the_hours_at_once_and_never_waits_for_long() {
+    fn the_end_of_windows_writes_as_soon_as_it_can() {
         let pc = Pc::playing();
         let keeper = pc.refuse();
         pc.play(4);
         let start = Instant::now();
-        end_within(&pc.tracking, Duration::from_mins(1));
-        assert!(start.elapsed() < Duration::from_secs(2));
-        drop(keeper);
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                thread::sleep(Duration::from_millis(600));
+                drop(keeper);
+            });
+            stop(&pc.tracking, start + Duration::from_mins(1));
+        });
+        assert!(start.elapsed() < Duration::from_secs(10));
         assert_eq!(pc.restarted(), [24]);
+    }
 
-        // Refused everywhere: it gives up in time.
-        let pc = Pc::playing();
-        pc.refuse_aside();
-        let keeper = pc.refuse();
-        pc.play(4);
-        let start = Instant::now();
-        end_within(&pc.tracking, SHORT);
-        assert!((SHORT..SHORT + Duration::from_secs(2)).contains(&start.elapsed()));
-        drop(keeper);
-        let kept = pc.restarted();
-        assert!(kept.len() == 1 && kept[0] <= 20, "{kept:?}");
+    /// Whatever holds it: the database, or the tracker itself.
+    #[test]
+    fn the_end_of_windows_never_waits_for_long() {
+        for holds_tracker in [false, true] {
+            let pc = Pc::playing();
+            let keeper = pc.refuse();
+            pc.play(4);
+            let database = pc.database();
+            let evening = pc.evening.clone();
+            let tracking = Arc::new(pc.tracking);
+            let (let_go, is_let_go) = mpsc::channel::<()>();
+            let holding = holds_tracker.then(|| {
+                let (taken, is_taken) = mpsc::channel();
+                let tracking = tracking.clone();
+                let holding = thread::spawn(move || {
+                    let _ = tracking.follow(|_| {
+                        taken.send(()).unwrap();
+                        let _ = is_let_go.recv();
+                    });
+                });
+                is_taken.recv().unwrap();
+                holding
+            });
+            let start = Instant::now();
+            let own = tracking.clone();
+            within(SHORT, move |limit| stop(&own, limit));
+            let waited = start.elapsed();
+            assert!(
+                (SHORT..SHORT + Duration::from_millis(400)).contains(&waited),
+                "{holds_tracker}: {waited:?}"
+            );
+            // Out of reach: what waited is lost, and nothing is invented.
+            drop(let_go);
+            if let Some(holding) = holding {
+                holding.join().unwrap();
+            }
+            while Arc::strong_count(&tracking) > 1 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            drop(tracking);
+            drop(keeper);
+            let tracker = open(&database, &evening).unwrap();
+            let sessions = tracker.overview(&Utc).unwrap().recent;
+            assert_eq!(sessions.len(), 1);
+            assert!(sessions[0].duration_ms <= 20_000);
+        }
     }
 
     #[test]
     fn without_readable_data_nothing_holds_the_closing() {
         let tracking = Tracking::new(Err(String::new()));
-        assert_eq!(leave(&tracking, Duration::from_mins(1)), Way::Leave);
-        end_within(&tracking, Duration::from_mins(1));
+        let way = leave(&tracking, Duration::from_mins(1), 0, || true);
+        assert_eq!(way, Way::Leave);
+        stop(&tracking, Instant::now() + Duration::from_mins(1));
     }
 }

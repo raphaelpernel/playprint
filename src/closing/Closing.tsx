@@ -8,6 +8,7 @@ import {
   type Question,
 } from "../api";
 import { Dialog } from "../ui/Dialog";
+import { useHeldAfter } from "../ui/useHeldAfter";
 import { closingText } from "./closingText";
 
 /** "Quitter" was pressed near the clock, and closing would lose hours. Beside the
@@ -16,6 +17,9 @@ import { closingText } from "./closingText";
 export function Closing() {
   const [question, setQuestion] = useState<Question | null>(null);
   const [failure, setFailure] = useState("");
+  const [isLeaving, setIsLeaving] = useState(false);
+  /** What is read out once the last try failed. */
+  const [refusal, setRefusal] = useState("");
   const isAsked = useRef(false);
   const words = useId();
 
@@ -31,7 +35,10 @@ export function Closing() {
           shown = mine;
           isAsked.current = Boolean(next);
           setQuestion(next);
-          if (!next) setFailure("");
+          if (!next) {
+            setFailure("");
+            setRefusal("");
+          }
         },
         () => undefined,
       );
@@ -58,8 +65,31 @@ export function Closing() {
     return () => document.removeEventListener("keydown", answer);
   }, [isOpen]);
 
+  // "Quitter Playprint" becomes "Quitter quand même" at the same place: a click
+  // meant for the first must not accept a loss.
+  const isHeld = useHeldAfter(question?.lostMs === 0);
+
   if (!question) return null;
   const text = closingText(question.lostMs);
+  const quit = async () => {
+    if (isLeaving || isHeld) return;
+    setIsLeaving(true);
+    setFailure("");
+    setRefusal("");
+    try {
+      await quitAnyway(question.lostMs);
+      // Still here: it was not possible, or the player kept it open.
+      const next = await readClosing();
+      if (next) setQuestion(next);
+      if (next?.lostMs) {
+        const said = closingText(next.lostMs);
+        setRefusal(`${said.title}. ${said.before}${said.time}${said.after}`);
+      }
+    } catch (reason) {
+      setFailure(String(reason));
+    }
+    setIsLeaving(false);
+  };
   return (
     <Dialog title={text.title} describedBy={words} onClose={keep}>
       <div id={words} className="dialog-words">
@@ -70,9 +100,12 @@ export function Closing() {
         </p>
         {text.help && <p>{text.help}</p>}
       </div>
-      {/* Only the good news is read out: the time changes too often. */}
+      {/* The time changes too often to be read out each time. */}
       <p className="sr-only" role="status">
-        {question.lostMs === 0 && `${text.title}. ${text.before}`}
+        {!isLeaving && (question.lostMs === 0 ? `${text.title}. ${text.before}` : refusal)}
+      </p>
+      <p className="going" role="status">
+        {isLeaving && "Dernier essai d’enregistrement…"}
       </p>
       <p className="failure-text" role="alert">
         {failure}
@@ -82,9 +115,8 @@ export function Closing() {
           type="button"
           id="quit-anyway"
           className={question.lostMs === 0 ? "button" : "button danger-outline"}
-          onClick={() => {
-            quitAnyway().catch((reason: unknown) => setFailure(String(reason)));
-          }}
+          aria-disabled={isLeaving || isHeld}
+          onClick={() => void quit()}
         >
           {text.quit}
         </button>

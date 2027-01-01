@@ -147,11 +147,12 @@ Install the tools listed in `README.md`, then `npm ci`.
 - What Réglages says about the network is `src/settings/leaves.ts`, compared with the code by its test: change them together.
 - The behaviour of the screens is tested in `src/app.test.tsx`: the real `App` in `jsdom`, over a mocked Rust. What a browser must lay out or paint is checked in the preview.
 - The history of a game is `history.rs`. Deleting a session is `Store::delete_session`, one transaction, never the running one.
-- What the database refuses is kept in `playprint.db-waiting` (`waiting.rs`), beside it, and taken back once by `Store::open`. Rules to keep:
-  - It only counts on the exact database it completes (`Mark`), in the transaction that closes the open session. Never add a flag for "already taken". Whatever writes sessions, segments or the pause calls `note_mark` after its commit.
-  - It ends by closing its session, is written at most every 15 s and at once when a session ends, and is removed by the next write that succeeds. Content that cannot be used is put away: it never keeps the data closed.
-  - Every way to close goes through `src-tauri/src/closing.rs`, except the update, which `hold` refuses while something waits. "Quitter" asks only when neither the database nor the file took the hours (`End::Lost`). `closing::end`, for the end of the Windows session or a setup, never shows anything and stays under the 5 s that Windows gives.
-  - `Tracker::leave` that fails leaves the tracker as it was: no session is cut by a refused "Quitter".
+- What the database refuses waits in the memory of the tracker, and nowhere else: the plan of lot 5 says why there is no file for it. Rules to keep:
+  - Hours and pause are written in one transaction (`Store::apply_with_pause`), and what was written never goes back to what waits. `Tracker::leave` tries the end on a copy: a refused "Quitter" changes nothing.
+  - Every way to close goes through `src-tauri/src/closing.rs`, except the update, which `hold` refuses while something waits. Each button that closes tries again. Only `quit_anyway` loses hours, and no more than what the page showed.
+  - `closing::end`, for the end of the Windows session or a setup, never shows anything and never lasts more than 3 s, whatever is held: Windows gives 5.
+  - Whatever copies the data, or drops a tracker, looks at `waiting_ms` first: a backup, a restore or a recovery that would miss hours is refused and says so. Only an erasure takes them.
+  - The player never reads SQLite's own words: `reason` in `store.rs`.
 - A detected title and its game record are linked in `store.rs` (`apply_titles`): a refresh never renames, duplicates, resets or un-ignores a game.
 - Backup, restore and erase are `vault/` (the file in `file.rs`, its checks in `check.rs`), driven by `src-tauri/src/data.rs`, which lets one of them run at a time. Rules to keep:
   - A backup is untrusted: only our own copy of it is read, and nothing changes before every check has passed. No path in it is ever opened or written.

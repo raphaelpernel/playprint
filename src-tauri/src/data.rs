@@ -32,6 +32,8 @@ const IMAGE: &str = "Une image est encore en train d'être copiée ou enregistr�
 
 const HOURS: &str = "Playprint n'arrive pas à enregistrer tes dernières heures de jeu pour l'instant. La mise à jour n'a pas été lancée : réessaie dans un instant.";
 
+const NOT_IN_A_BACKUP: &str = "Playprint n'arrive pas à enregistrer tes dernières heures de jeu : elles manqueraient dans la sauvegarde, qui n'a pas été faite. Réessaie dans un instant. Si ton disque est plein, libère un peu de place.";
+
 /// What a file holds, and what is there now.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -167,6 +169,17 @@ impl<'a> Whole<'a> {
         replaced
     }
 
+    /// The tracking goes on, and its last seconds are not in it. Hours that the
+    /// database refuses are another matter: the file would say that it has all.
+    fn save(&self, target: &Path, now_utc_ms: i64) -> Result<Summary, String> {
+        let waits = |tracker: &mut Tracker| tracker.has_waiting() && tracker.waiting_ms() > 0;
+        if let Ok(true) = self.tracking.follow(waits) {
+            return Err(NOT_IN_A_BACKUP.into());
+        }
+        let engine = self.gallery.engine();
+        self.vault.save(engine, target, now_utc_ms).map_err(said)
+    }
+
     /// Copies everything, then hands over to the setup. Coming back means that it
     /// was not authorized: all is as before.
     fn replace_app(
@@ -293,10 +306,7 @@ pub fn save(app: &AppHandle, target: &Path) -> Result<Summary, String> {
     let _alone = data.alone()?;
     let folder = target.parent().map(Path::to_path_buf).unwrap_or_default();
     answers(app, move || drop(folder.metadata()))?;
-    let gallery = app.state::<Gallery>();
-    data.vault
-        .save(gallery.engine(), target, now_utc_ms())
-        .map_err(said)
+    Whole::of(app, &data).save(target, now_utc_ms())
 }
 
 pub fn inspect(app: &AppHandle, source: &Path) -> Result<Inspected, String> {
@@ -1486,6 +1496,45 @@ mod tests {
             Problem::Refused
         });
         assert_eq!((problem, saved), (Problem::Refused, vec![76]));
+    }
+
+    #[test]
+    fn a_backup_never_misses_waiting_hours_in_silence() {
+        let pc = Pc::new();
+        let evening = Evening::on(&pc);
+        evening.play(&pc, true);
+        evening.pass(&pc, 60);
+        let keeper = rusqlite::Connection::open(pc.vault.database()).unwrap();
+        keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+        evening.pass(&pc, 20);
+        let target = pc.folder.path().join("mine.playprint");
+        std::fs::write(&target, "an earlier one").unwrap();
+        let saved = pc.whole().save(&target, 1);
+        assert_eq!(saved.unwrap_err(), NOT_IN_A_BACKUP);
+        assert_eq!(std::fs::read(&target).unwrap(), b"an earlier one");
+
+        // Free again: written first, then saved, without waiting for the tracking.
+        keeper.execute_batch("ROLLBACK").unwrap();
+        let summary = pc.whole().save(&target, 1).unwrap();
+        // All that was refused. A running session is saved every 15 s, as ever.
+        assert!(summary.total_ms >= 65_000, "{summary:?}");
+        assert_eq!(pc.tracking.with(Tracker::waiting_ms), Ok(0));
+    }
+
+    /// Only the pause waits: no hour is missing.
+    #[test]
+    fn a_pause_that_waits_does_not_refuse_a_backup() {
+        let pc = Pc::new();
+        let _evening = Evening::on(&pc);
+        let keeper = rusqlite::Connection::open(pc.vault.database()).unwrap();
+        keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+        pc.tracking
+            .follow(|tracker| tracker.set_paused(true))
+            .unwrap();
+        assert_eq!(pc.tracking.follow(Tracker::has_waiting), Ok(true));
+        pc.whole()
+            .save(&pc.folder.path().join("mine.playprint"), 1)
+            .unwrap();
     }
 
     /// The database is taken right at the end, after the copy.

@@ -237,8 +237,13 @@ mockIPC(
       case "closing":
         return question;
       case "keep_open":
-      case "quit_anyway":
         ask(null);
+        return;
+      case "quit_anyway":
+        // As long as the real one.
+        await wait(3_000);
+        if (!question) return;
+        ask(sent["shownMs"] === 0 && state.closing?.againMs ? { lostMs: state.closing.againMs } : null);
         return;
       case "stats":
         return statsOf(kept(), sent["period"] as Period, state.since);
@@ -372,7 +377,7 @@ mockIPC(
       case "inspect_backup":
         await answered("inspect");
         return {
-          currentUnreadable: unreadable !== undefined,
+          currentUnreadable: unreadable !== undefined || Boolean(state.data?.broken),
           ...(state.data?.backup ?? {
             madeUtcMs: Date.parse("2026-12-06T21:05:00"),
             games: 1,

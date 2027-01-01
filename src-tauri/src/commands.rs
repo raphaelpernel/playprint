@@ -495,8 +495,8 @@ pub fn keep_open(app: AppHandle) {
 }
 
 #[tauri::command(async)]
-pub fn quit_anyway(app: AppHandle) {
-    closing::quit_anyway(&app);
+pub fn quit_anyway(app: AppHandle, shown_ms: u64) {
+    closing::quit_anyway(&app, shown_ms);
 }
 
 #[tauri::command(async)]

@@ -2093,55 +2093,63 @@ fn a_restore_brings_the_hidden_games_and_leaves_the_updates() {
     });
 }
 
-/// The database refuses everything until this is dropped.
-fn keep(database: &Path) -> Connection {
-    let keeper = Connection::open(database).unwrap();
-    keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
-    keeper
+/// A damaged database refuses the hours: a recovery would drop the only place where
+/// they are.
+#[test]
+fn a_recovery_never_drops_hours_that_only_playprint_holds() {
+    let source = other();
+    let file = source.save("new.playprint");
+    let bench = Bench::broken(Broken::Sessions);
+    let before = fs::read(bench.vault.database()).unwrap();
+    bench.play(Some("Lune Rousse"), 90);
+    let refused = bench.recover(&file).unwrap_err();
+    assert!(matches!(refused, VaultError::Hours(90_000)), "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("enregistrer 1\u{a0}min de jeu")
+    );
+    bench.is_untouched(&before, "refused");
+    // The tracking goes on, and the hours are still there.
+    bench.play(Some("Lune Rousse"), 10);
+    assert_eq!(bench.with(|tracker| tracker.waiting_ms()), 100_000);
+
+    // The player quits and accepts it: the next start holds nothing.
+    assert!(bench.with(|tracker| tracker.leave_losing(100_000)));
+    let Bench { folder, held, .. } = bench;
+    drop(held);
+    let bench = Bench::on(folder);
+    bench.recover(&file).unwrap();
+    assert_eq!(bench.state(), source.state());
 }
 
-const WAITING: [&str; 2] = ["playprint.db-waiting", "playprint.db-waiting.tmp"];
-
 #[test]
-fn an_erasure_takes_the_hours_that_wait_with_the_rest() {
-    let bench = Bench::player();
-    let keeper = keep(&bench.vault.database());
-    bench.play(Some("Lune Rousse"), 60);
-    assert!(bench.data().join(WAITING[0]).exists());
-    fs::write(bench.data().join(WAITING[1]), "cut").unwrap();
-    drop(keeper);
-    bench.erase().unwrap();
-    assert!(WAITING.iter().all(|name| !bench.data().join(name).exists()));
-    assert_eq!(bench.total_seconds(), 0);
-}
-
-#[test]
-fn a_restore_is_refused_while_hours_wait_then_leaves_none_behind() {
+fn a_restore_is_refused_while_hours_wait_and_keeps_them() {
     let source = other();
     let file = source.save("new.playprint");
     let bench = Bench::player();
     let before = bench.total_seconds();
-    let keeper = keep(&bench.vault.database());
+    let keeper = Connection::open(bench.vault.database()).unwrap();
+    keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
     bench.play(Some("Lune Rousse"), 60);
     let refused = bench.restore(&file).unwrap_err();
     assert!(matches!(refused, VaultError::Session(_)), "{refused}");
-    assert!(bench.data().join(WAITING[0]).exists());
     drop(keeper);
     bench.play(None, 2);
     assert_eq!(bench.total_seconds(), before + 60);
     bench.restore(&file).unwrap();
-    assert!(!bench.data().join(WAITING[0]).exists());
     assert_eq!(bench.state(), source.state());
 }
 
 #[test]
-fn hours_that_wait_for_broken_data_stay_with_it() {
-    let source = other();
-    let file = source.save("new.playprint");
-    let bench = Bench::broken(Broken::Whole);
-    fs::write(bench.data().join(WAITING[0]), "hours").unwrap();
-    let aside = bench.recover(&file).unwrap();
-    assert_eq!(fs::read(aside.join(WAITING[0])).unwrap(), b"hours");
-    assert!(!bench.data().join(WAITING[0]).exists());
-    assert_eq!(bench.state(), source.state());
+fn a_time_is_said_as_on_the_screens() {
+    for (ms, said) in [
+        (400, "1 s"),
+        (18_000, "18 s"),
+        (42 * 60_000, "42 min"),
+        (8_040_000, "2 h 14"),
+        (3_600_000, "1 h 00"),
+    ] {
+        assert_eq!(duration_text(ms).replace('\u{a0}', " "), said);
+    }
 }
