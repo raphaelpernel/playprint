@@ -168,15 +168,21 @@ impl From<io::Error> for VaultError {
     }
 }
 
-/// As `shortDuration` in `src/format.ts`: « 2 h 14 », « 42 min », « 18 s ».
+/// As `exactDuration` in `src/format.ts`: « 2 h 14 min », « 1 min 59 s ». To the
+/// second, since the player decides what to lose with it.
 fn duration_text(ms: u64) -> String {
     // Under a second, there is still something to lose.
     let seconds = (ms / 1000).max(1);
-    match (seconds / 3600, seconds / 60 % 60) {
-        (0, 0) => format!("{seconds}\u{a0}s"),
-        (0, minutes) => format!("{minutes}\u{a0}min"),
-        (hours, minutes) => format!("{hours}\u{a0}h\u{a0}{minutes:02}"),
-    }
+    [
+        (seconds / 3600, "h"),
+        (seconds / 60 % 60, "min"),
+        (seconds % 60, "s"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, unit)| format!("{count}\u{a0}{unit}"))
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn refused(error: &io::Error) -> String {

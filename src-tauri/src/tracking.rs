@@ -144,17 +144,6 @@ impl Tracking {
         self.follow(Tracker::stop).unwrap_or(true)
     }
 
-    /// See `Tracker::leave`.
-    pub fn leave(&self) -> bool {
-        self.follow(Tracker::leave).unwrap_or(true)
-    }
-
-    /// See `Tracker::leave_losing`.
-    pub fn leave_losing(&self, at_most_ms: u64) -> bool {
-        self.follow(|tracker| tracker.leave_losing(at_most_ms))
-            .unwrap_or(true)
-    }
-
     fn lock(&self) -> MutexGuard<'_, Result<Tracker, String>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -2107,7 +2107,7 @@ fn a_recovery_never_drops_hours_that_only_playprint_holds() {
     assert!(
         refused
             .to_string()
-            .contains("enregistrer 1\u{a0}min de jeu")
+            .contains("enregistrer 1\u{a0}min 30\u{a0}s de jeu")
     );
     bench.is_untouched(&before, "refused");
     // The tracking goes on, and the hours are still there.
@@ -2147,8 +2147,10 @@ fn a_time_is_said_as_on_the_screens() {
         (400, "1 s"),
         (18_000, "18 s"),
         (42 * 60_000, "42 min"),
-        (8_040_000, "2 h 14"),
-        (3_600_000, "1 h 00"),
+        (8_040_000, "2 h 14 min"),
+        (3_600_000, "1 h"),
+        (119_000, "1 min 59 s"),
+        (3_659_000, "1 h 59 s"),
     ] {
         assert_eq!(duration_text(ms).replace('\u{a0}', " "), said);
     }

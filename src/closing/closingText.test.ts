@@ -7,8 +7,11 @@ const said = (lostMs: number) => {
 };
 
 test("it says how much time would be lost", () => {
-  expect(closingText(8_040_000).time).toBe("2\u00a0h\u00a014");
+  expect(closingText(8_040_000).time).toBe("2\u00a0h 14\u00a0min");
   expect(closingText(42 * 60_000).time).toBe("42\u00a0min");
+  // To the second: it is what the player accepts to lose.
+  expect(closingText(119_000).time).toBe("1\u00a0min 59\u00a0s");
+  expect(closingText(3_659_000).time).toBe("1\u00a0h 59\u00a0s");
   expect(closingText(18_000).time).toBe("18\u00a0s");
   expect(closingText(400).time).toBe("1\u00a0s");
 });

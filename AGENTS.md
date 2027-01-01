@@ -149,7 +149,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 - The history of a game is `history.rs`. Deleting a session is `Store::delete_session`, one transaction, never the running one.
 - What the database refuses waits in the memory of the tracker, and nowhere else: the plan of lot 5 says why there is no file for it. Rules to keep:
   - Hours and pause are written in one transaction (`Store::apply_with_pause`), and what was written never goes back to what waits. `Tracker::leave` tries the end on a copy: a refused "Quitter" changes nothing.
-  - Every way to close goes through `src-tauri/src/closing.rs`, except the update, which `hold` refuses while something waits. Each button that closes tries again. Only `quit_anyway` loses hours, and no more than what the page showed.
+  - Every way to close goes through `src-tauri/src/closing.rs`, except the update, which `hold` refuses while something waits. Each button that closes tries again. Only `quit_anyway` loses hours, for the question on the screen only (`number`), and no more than what the page showed, to the second. Whether the player still wants it is read and decided with the tracker in hand (`try_once`), under the lock that `keep_open` takes: never look at it before. In the page, a new question takes the focus back to the safe button: only a fresh press accepts.
   - `closing::end`, for the end of the Windows session or a setup, never shows anything and never lasts more than 3 s, whatever is held: Windows gives 5.
   - Whatever copies the data, or drops a tracker, looks at `waiting_ms` first: a backup, a restore or a recovery that would miss hours is refused and says so. Only an erasure takes them.
   - The player never reads SQLite's own words: `reason` in `store.rs`.

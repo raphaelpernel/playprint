@@ -6,7 +6,10 @@
 //! - "Quitter" (`quit`) tries for a moment, on a thread of its own, while the session
 //!   goes on. If nothing helps, Playprint stays open and the page asks.
 //! - Every button of that question which closes tries again the same way. A loss is
-//!   only for who was told how much (`quit_anyway`).
+//!   only for who was told how much (`quit_anyway`), and for that question: each
+//!   refusal asks a new one.
+//! - Keeping it open and ending are decided one at a time (`Asked`), the end with the
+//!   tracker in hand: once the question is dismissed, nothing can be lost.
 //! - The end of the Windows session, and a setup that closes Playprint, both come as
 //!   the end of the app (`end`): nobody can be asked any more, and Windows does not
 //!   wait for long. What cannot be written then is lost.
@@ -14,7 +17,7 @@
 //!   `Whole::replace_app`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,16 +40,43 @@ const SINCE_SHOWN_MS: u64 = 10_000;
 pub struct Closing {
     /// A button that closes was pressed and is being answered.
     is_trying: AtomicBool,
-    /// The page asks the player what to do.
-    is_asking: AtomicBool,
+    asked: Mutex<Asked>,
+}
+
+/// Always locked after the tracker, never before.
+#[derive(Default)]
+struct Asked {
+    /// The question that the page shows: an answer is only for that one.
+    current: Option<u64>,
+    /// The number of the last one.
+    last: u64,
     /// Nothing is left to save, or the player gave it up.
-    is_decided: AtomicBool,
+    is_decided: bool,
+}
+
+impl Asked {
+    fn of(asked: &Mutex<Self>) -> MutexGuard<'_, Self> {
+        asked.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ask(&mut self) {
+        self.last += 1;
+        self.current = Some(self.last);
+    }
+
+    /// Too late once the end is decided: the question then stays until the window goes.
+    fn keep_open(&mut self) {
+        if !self.is_decided {
+            self.current = None;
+        }
+    }
 }
 
 /// What the page shows while the player chooses.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Question {
+    number: u64,
     /// What closing now would lose, read again each time: it grows with the session,
     /// and is zero once the database accepts everything.
     lost_ms: u64,
@@ -62,33 +92,35 @@ enum Way {
     Stay,
 }
 
-/// The player wants to close Playprint. Answers at once.
+/// The player wants to close Playprint. Answers at once. If a question is already on
+/// the screen, keeping it open cancels this too.
 pub fn quit(app: &AppHandle) {
     let app = app.clone();
-    thread::spawn(move || answer(&app, 0, || true));
+    thread::spawn(move || {
+        let number = Asked::of(&app.state::<Closing>().asked).current;
+        answer(&app, number, 0);
+    });
 }
 
-/// The button of the question, which showed `shown_ms`: nothing if it said that all
+/// The button of that question, which showed `shown_ms`: nothing if it said that all
 /// was written. Answers once Playprint closes, or asks again. Keeping it open
 /// meanwhile wins.
-pub fn quit_anyway(app: &AppHandle, shown_ms: u64) {
-    let closing = app.state::<Closing>();
-    answer(app, shown_ms, || closing.is_asking.load(Ordering::Acquire));
+pub fn quit_anyway(app: &AppHandle, number: u64, shown_ms: u64) {
+    answer(app, Some(number), shown_ms);
 }
 
-fn answer(app: &AppHandle, shown_ms: u64, is_wanted: impl Fn() -> bool) {
+fn answer(app: &AppHandle, number: Option<u64>, shown_ms: u64) {
     let closing = app.state::<Closing>();
     if closing.is_trying.swap(true, Ordering::AcqRel) {
         return;
     }
-    match leave(&app.state::<Tracking>(), PATIENCE, shown_ms, is_wanted) {
+    let tracking = app.state::<Tracking>();
+    match leave(&tracking, &closing.asked, PATIENCE, number, shown_ms) {
         Way::Leave => {
-            closing.is_decided.store(true, Ordering::Release);
             covers::stop(app);
             app.exit(0);
         }
         Way::Ask => {
-            closing.is_asking.store(true, Ordering::Release);
             window::tell_closing(app);
             window::show(app);
         }
@@ -99,16 +131,16 @@ fn answer(app: &AppHandle, shown_ms: u64, is_wanted: impl Fn() -> bool) {
 
 /// `None` when nothing is asked.
 pub fn question(app: &AppHandle) -> Option<Question> {
-    let is_asking = app.state::<Closing>().is_asking.load(Ordering::Acquire);
-    is_asking.then(|| Question {
+    // Let go before the tracker is taken.
+    let number = Asked::of(&app.state::<Closing>().asked).current?;
+    Some(Question {
+        number,
         lost_ms: waiting_ms(&app.state::<Tracking>()),
     })
 }
 
 pub fn keep_open(app: &AppHandle) {
-    app.state::<Closing>()
-        .is_asking
-        .store(false, Ordering::Release);
+    Asked::of(&app.state::<Closing>().asked).keep_open();
     window::tell_closing(app);
 }
 
@@ -118,7 +150,7 @@ pub fn keep_open(app: &AppHandle) {
 pub fn end(app: &AppHandle) {
     let app = app.clone();
     within(PATIENCE, move |limit| {
-        if !app.state::<Closing>().is_decided.load(Ordering::Acquire) {
+        if !Asked::of(&app.state::<Closing>().asked).is_decided {
             stop(&app.state::<Tracking>(), limit);
         }
         covers::stop(&app);
@@ -142,36 +174,58 @@ fn stop(tracking: &Tracking, limit: Instant) {
     }
 }
 
+/// `number` is the question that this answers, if there is one.
 fn leave(
     tracking: &Tracking,
+    asked: &Mutex<Asked>,
     patience: Duration,
+    number: Option<u64>,
     shown_ms: u64,
-    is_wanted: impl Fn() -> bool,
 ) -> Way {
+    // Who was told of no loss accepted none.
+    let accepted_ms = match shown_ms {
+        0 => 0,
+        shown_ms => shown_ms.saturating_add(SINCE_SHOWN_MS),
+    };
     let limit = Instant::now() + patience;
-    while is_wanted() {
-        if tracking.leave() {
-            return Way::Leave;
+    loop {
+        let is_last = Instant::now() >= limit;
+        if let Some(way) = try_once(tracking, asked, number, is_last.then_some(accepted_ms)) {
+            return way;
         }
-        if Instant::now() < limit {
-            thread::sleep(BETWEEN_TRIES);
-            continue;
-        }
-        if !is_wanted() {
-            break;
-        }
-        // Who was told of no loss accepted none.
-        let accepted_ms = match shown_ms {
-            0 => 0,
-            shown_ms => shown_ms.saturating_add(SINCE_SHOWN_MS),
-        };
-        return if tracking.leave_losing(accepted_ms) {
-            Way::Leave
-        } else {
-            Way::Ask
-        };
+        thread::sleep(BETWEEN_TRIES);
     }
-    Way::Stay
+}
+
+/// The last try is the one that may lose `at_most_ms`. The tracker may be long to come:
+/// whether the player still wants it is read once it is there, and cannot change
+/// before the end is decided.
+fn try_once(
+    tracking: &Tracking,
+    asked: &Mutex<Asked>,
+    number: Option<u64>,
+    at_most_ms: Option<u64>,
+) -> Option<Way> {
+    let decide = |tracker: Option<&mut Tracker>| {
+        let mut asked = Asked::of(asked);
+        if number.is_some() && number != asked.current {
+            return Some(Way::Stay);
+        }
+        // Without readable data, there is nothing to lose.
+        asked.is_decided = tracker.is_none_or(|tracker| {
+            tracker.leave() || at_most_ms.is_some_and(|ms| tracker.leave_losing(ms))
+        });
+        if asked.is_decided {
+            return Some(Way::Leave);
+        }
+        at_most_ms.map(|_| {
+            asked.ask();
+            Way::Ask
+        })
+    };
+    tracking
+        .follow(|tracker| decide(Some(tracker)))
+        .unwrap_or_else(|_| decide(None))
 }
 
 fn waiting_ms(tracking: &Tracking) -> u64 {
@@ -181,7 +235,7 @@ fn waiting_ms(tracking: &Tracking) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use chrono::Utc;
     use playprint_core::chosen::Checks;
@@ -286,20 +340,34 @@ mod tests {
         }
     }
 
-    /// "Quitter", for who did not change their mind.
-    fn quit(pc: &Pc) -> Way {
-        leave(&pc.tracking, SHORT, 0, || true)
+    /// As if the page showed the first question.
+    fn asking() -> Mutex<Asked> {
+        let mut asked = Asked::default();
+        asked.ask();
+        Mutex::new(asked)
     }
 
+    /// "Quitter", with no question on the screen.
+    fn quit(pc: &Pc) -> Way {
+        leave(&pc.tracking, &Mutex::default(), SHORT, None, 0)
+    }
+
+    /// The button of the question on the screen.
     fn quit_anyway(pc: &Pc, shown_ms: u64) -> Way {
-        leave(&pc.tracking, SHORT, shown_ms, || true)
+        leave(&pc.tracking, &asking(), SHORT, Some(1), shown_ms)
     }
 
     #[test]
     fn closing_is_immediate_when_all_is_well() {
         let pc = Pc::playing();
         let start = Instant::now();
-        let way = leave(&pc.tracking, Duration::from_mins(1), 0, || true);
+        let way = leave(
+            &pc.tracking,
+            &Mutex::default(),
+            Duration::from_mins(1),
+            None,
+            0,
+        );
         assert_eq!(way, Way::Leave);
         stop(&pc.tracking, start + Duration::from_mins(1));
         assert!(start.elapsed() < Duration::from_secs(2));
@@ -316,7 +384,13 @@ mod tests {
                 thread::sleep(Duration::from_millis(600));
                 drop(keeper);
             });
-            leave(&pc.tracking, Duration::from_secs(30), 0, || true)
+            leave(
+                &pc.tracking,
+                &Mutex::default(),
+                Duration::from_secs(30),
+                None,
+                0,
+            )
         });
         assert_eq!(way, Way::Leave);
         assert_eq!(pc.restarted(), [24]);
@@ -393,15 +467,92 @@ mod tests {
         let keeper = pc.refuse();
         pc.play(4);
         let lost = waiting_ms(&pc.tracking);
-        let start = Instant::now();
-        let way = leave(&pc.tracking, Duration::from_mins(1), lost, || {
-            start.elapsed() < SHORT
+        let asked = asking();
+        let way = thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(SHORT);
+                Asked::of(&asked).keep_open();
+            });
+            leave(&pc.tracking, &asked, Duration::from_mins(1), Some(1), lost)
         });
         assert_eq!(way, Way::Stay);
         drop(keeper);
         pc.play(2);
         assert_eq!(quit(&pc), Way::Leave);
         assert_eq!(pc.restarted(), [26]);
+    }
+
+    /// The button was pressed, then Escape, while something else has the tracker: the
+    /// last try only gets it afterwards. Also for "Quitter" near the clock.
+    #[test]
+    fn a_dismissed_question_loses_nothing_even_if_the_tracker_comes_late() {
+        for accepted in [Some(60_000), None] {
+            let pc = Pc::playing();
+            let keeper = pc.refuse();
+            pc.play(20);
+            let lost = waiting_ms(&pc.tracking);
+            let asked = asking();
+            let way = thread::scope(|scope| {
+                let (taken, is_taken) = mpsc::channel();
+                let (let_go, is_let_go) = mpsc::channel::<()>();
+                let tracking = &pc.tracking;
+                scope.spawn(move || {
+                    let _ = tracking.follow(|_| {
+                        taken.send(()).unwrap();
+                        let _ = is_let_go.recv();
+                    });
+                });
+                is_taken.recv().unwrap();
+                let trying = scope.spawn(|| try_once(&pc.tracking, &asked, Some(1), accepted));
+                thread::sleep(Duration::from_millis(100));
+                assert!(!trying.is_finished());
+                Asked::of(&asked).keep_open();
+                drop(let_go);
+                trying.join().unwrap()
+            });
+            assert_eq!(way, Some(Way::Stay));
+            assert!(!Asked::of(&asked).is_decided);
+            assert_eq!(waiting_ms(&pc.tracking), lost);
+            // The session was not cut.
+            pc.play(2);
+            drop(keeper);
+            assert_eq!(quit(&pc), Way::Leave);
+            assert_eq!(pc.restarted(), [42]);
+        }
+    }
+
+    /// Too late is never shown as done.
+    #[test]
+    fn a_decided_end_cannot_be_dismissed() {
+        let pc = Pc::playing();
+        let asked = asking();
+        let way = leave(&pc.tracking, &asked, SHORT, Some(1), 0);
+        assert_eq!(way, Way::Leave);
+        Asked::of(&asked).keep_open();
+        assert_eq!(Asked::of(&asked).current, Some(1));
+    }
+
+    #[test]
+    fn a_loss_is_only_accepted_for_the_question_on_the_screen() {
+        let pc = Pc::playing();
+        let _keeper = pc.refuse();
+        pc.play(20);
+        let asked = asking();
+        // "Quitter" near the clock, while the question is there: another question.
+        let way = leave(&pc.tracking, &asked, SHORT, Some(1), 0);
+        assert_eq!(way, Way::Ask);
+        assert_eq!(Asked::of(&asked).current, Some(2));
+        // The answer to the first one comes late.
+        let answer = |number| leave(&pc.tracking, &asked, SHORT, Some(number), 60_000);
+        assert_eq!(answer(1), Way::Stay);
+        assert_eq!(Asked::of(&asked).current, Some(2));
+        // Dismissed, then asked again: never the same number.
+        Asked::of(&asked).keep_open();
+        assert_eq!(answer(2), Way::Stay);
+        assert_eq!(leave(&pc.tracking, &asked, SHORT, None, 0), Way::Ask);
+        assert_eq!(answer(2), Way::Stay);
+        assert!(waiting_ms(&pc.tracking) >= 20_000);
+        assert_eq!(answer(3), Way::Leave);
     }
 
     #[test]
@@ -487,7 +638,13 @@ mod tests {
     #[test]
     fn without_readable_data_nothing_holds_the_closing() {
         let tracking = Tracking::new(Err(String::new()));
-        let way = leave(&tracking, Duration::from_mins(1), 0, || true);
+        let way = leave(
+            &tracking,
+            &Mutex::default(),
+            Duration::from_mins(1),
+            None,
+            0,
+        );
         assert_eq!(way, Way::Leave);
         stop(&tracking, Instant::now() + Duration::from_mins(1));
     }

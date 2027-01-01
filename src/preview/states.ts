@@ -659,7 +659,7 @@ export const STATES: Record<string, State> = {
       backup: BACKUP,
       broken: true,
       restore:
-        "Playprint n'arrive pas à enregistrer 2\u00a0h\u00a014 de jeu, et cette restauration perdrait ce temps. Pour l'accepter, clique sur Quitter dans l'icône près de l'horloge, puis sur « Quitter quand même ». Rouvre Playprint et recommence avant de jouer.",
+        "Playprint n'arrive pas à enregistrer 2\u00a0h 14\u00a0min de jeu, et cette restauration perdrait ce temps. Pour l'accepter, clique sur Quitter dans l'icône près de l'horloge, puis sur « Quitter quand même ». Rouvre Playprint et recommence avant de jouer.",
     },
     refusing,
   ),
@@ -848,6 +848,7 @@ export const STATES: Record<string, State> = {
   },
   closingLost: closingState("des heures seraient perdues", { lostMs: 2.24 * HOUR }),
   closingLostShort: closingState("des secondes seraient perdues", { lostMs: 18_000 }),
+  closingLostExact: closingState("à la seconde près", { lostMs: 119_000 }),
   closingFreed: closingState("enregistrées après trois secondes", { lostMs: 2.24 * HOUR, savedAfterMs: 3_000 }),
   closingSaved: closingState("tout est enregistré", { lostMs: 0 }),
   closingAgain: closingState("enregistrées, puis refusées en quittant", { lostMs: 0, againMs: 12_000 }),

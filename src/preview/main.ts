@@ -15,6 +15,7 @@ import {
   type CardChoice,
   type GamesChoice,
   type Period,
+  type Question,
   type Span,
   type StartupState,
   type Step,
@@ -191,9 +192,11 @@ let rewindAsked = 0;
 let savedAs = "";
 
 /** Asked once the page is as the state wants it: see the end. */
-let question: { lostMs: number } | null = null;
-const ask = (next: typeof question) => {
-  question = next;
+let question: Question | null = null;
+let questions = 0;
+/** Each refusal is a new question. What the time becomes is not. */
+const ask = (next: { lostMs: number } | null, isSame = false) => {
+  question = next && { number: isSame ? questions : ++questions, ...next };
   void emit("closing-changed");
 };
 
@@ -652,7 +655,7 @@ if (state.closing && screen !== "card") {
   // Over what was pressed above.
   await wait(100);
   ask({ lostMs });
-  if (savedAfterMs) setTimeout(() => question && ask({ lostMs: 0 }), savedAfterMs);
+  if (savedAfterMs) setTimeout(() => question && ask({ lostMs: 0 }, true), savedAfterMs);
 }
 
 if (chosen("bar", "on") !== "off") addSelector();
