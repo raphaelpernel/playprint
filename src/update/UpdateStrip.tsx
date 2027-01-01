@@ -2,17 +2,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   cancelUpdate,
   dismissUpdate,
-  downloadUpdate,
-  installUpdate,
   postponeUpdate,
   setUpdateCheck,
   type Update,
 } from "../api";
 import { Icon, type IconName } from "../icons";
 import { SECOND_CLICK_MS } from "../ui/restOfClick";
+import { useHeldAfter } from "../ui/useHeldAfter";
 import { useKeptFocus } from "../ui/useKeptFocus";
 import { CancelUpdate } from "./CancelUpdate";
 import { Notes, Progress } from "./Progress";
+import { UpdateNow } from "./UpdateNow";
 import { rereadUpdate, useUpdate } from "./updates";
 import { FIRST_NOTES, hasMoreNotes, phaseText, stripOf, type Strip } from "./updateText";
 
@@ -44,6 +44,7 @@ export function UpdateStrip(props: {
     const over = setTimeout(() => setIsHeld(false), SECOND_CLICK_MS);
     return () => clearTimeout(over);
   }, [isHeld]);
+  const cancelGone = useHeldAfter(update?.phase.kind === "downloading");
   useKeptFocus(".update-strip", ".update-strip", ".content");
 
   const act = (action: () => Promise<unknown>) => () => {
@@ -67,6 +68,7 @@ export function UpdateStrip(props: {
             update={update}
             strip={strip}
             failure={failure}
+            cancelGone={cancelGone}
             act={act}
             onDetails={props.onDetails}
           />
@@ -83,6 +85,8 @@ function Content(props: {
   update: Update;
   strip: Strip;
   failure: string;
+  /** "Annuler" was there a moment ago. */
+  cancelGone: boolean;
   act: (action: () => Promise<unknown>) => () => void;
   onDetails: () => void;
 }) {
@@ -165,7 +169,6 @@ function Content(props: {
         </Row>
       );
     case "offer": {
-      const ready = phase.kind === "ready";
       const notes = offer?.notes ?? [];
       return (
         <Row
@@ -182,14 +185,11 @@ function Content(props: {
               >
                 Plus tard
               </button>
-              <button
-                type="button"
-                id="update-now"
-                className="button primary"
-                onClick={act(ready ? installUpdate : downloadUpdate)}
-              >
-                {ready ? "Installer" : "Mettre à jour"}
-              </button>
+              <UpdateNow
+                phase={phase}
+                held={props.cancelGone}
+                act={(action) => act(action)()}
+              />
             </>
           }
         >

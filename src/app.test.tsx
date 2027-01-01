@@ -670,6 +670,47 @@ test.each([
   expect(commands()).toEqual(["download_update", "cancel_update"]);
 });
 
+const cancelled = { phase: { kind: "available" }, cancelled: true };
+const tooLate = { phase: { kind: "available" }, failure: "Plus de place." };
+const over = { phase: { kind: "ready" } };
+// The download may also fail, or be over, at the very moment of the click.
+test.each([
+  ["the strip", cancelled, "download_update"],
+  ["Réglages", cancelled, "download_update"],
+  ["the strip", tooLate, "download_update"],
+  ["the strip", over, "install_update"],
+] as [string, Partial<Update>, string][])(
+  "in %s, a double click on Annuler starts nothing: %o",
+  async (place, end, command) => {
+    await updateTo({ phase: { kind: "available" }, offer });
+    if (place === "Réglages") await click(".update-strip .link");
+    const kept = () => (place === "Réglages" ? find("#part-updates") : strip());
+    const commands = () => asked.map(([command]) => command);
+    await updateTo({ phase: { kind: "downloading", received: 1, total: 4 } });
+    await pass(700);
+    const cancel = need("#update-cancel");
+    cancel.focus();
+    await press(cancel, 1);
+    await updateTo(end);
+    const now = need("#update-now");
+    expect(now.hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(kept());
+    // The second click, then a key.
+    expect(await press(now, 2)).toBe(false);
+    await press(now, 0);
+    expect(commands()).toEqual(["cancel_update"]);
+    // Another word from Rust does not make it wait again.
+    await pass(300);
+    await updateTo({});
+    await pass(400);
+    expect(need("#update-now")).toBe(now);
+    expect(now.hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(kept());
+    await press(now, 1);
+    expect(commands()).toEqual(["cancel_update", command]);
+  },
+);
+
 test("the player is told once, before anything is asked of GitHub", async () => {
   await updateTo({ automatic: null, phase: { kind: "idle" } });
   expect(strip()?.textContent).toContain("GitHub");
