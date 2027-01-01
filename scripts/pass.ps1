@@ -58,7 +58,7 @@ if (-not $Older) { $Older = "$PSScriptRoot\..\.validation\setups\Playprint Test_
 $tryFolder = "$PSScriptRoot\..\.validation\update-try"
 $tryOld = "$tryFolder\Playprint Test_9.0.0_x64-setup.exe"
 $tryNew = "$tryFolder\Playprint Test_9.1.0_x64-setup.exe"
-if (-not $New) { $New = "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_0.4.0_x64-setup.exe" }
+if (-not $New) { $New = "$PSScriptRoot\..\target\release\bundle\nsis\Playprint Test_0.4.1_x64-setup.exe" }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 . "$PSScriptRoot\pass\place.ps1"
 $base = [IO.Path]::GetFullPath("$PSScriptRoot\..\.validation\pass")
