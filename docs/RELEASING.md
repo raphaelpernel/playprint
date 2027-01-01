@@ -42,6 +42,8 @@ The command above refuses to end if one of these is wrong. `npm run app:release 
 
 Any other setup meant to be shared goes through the same search: `npm run setup:check -- "<the setup>"`.
 
+The last test of `release/pages.test.mjs` is skipped, and `npm run check` still passes, when the test setup has not been built or when the last setup built is the real one. Before a release, run `npm run app:setup:test`, then `npx vitest run release/pages.test.mjs`: no test may be skipped. `app:release` builds again after it, so this comes before step 4 of "Make it".
+
 What it cannot check is how the pages look. Before publishing:
 
 1. `npm run update:build` on a clean commit, `npm run pass:tools`, then `npm run setup:pages`. The owner clicks, the script never does. It shows the three courses with the test identity (an installation, one over an older version, an uninstallation), keeps a picture of each page in `.validation/pass`, and removes the rest. `npm run setup:pages -- -Check` says what it would do and what is against it, and writes nothing. In French: `docs/lot-4e-verification.md`.
