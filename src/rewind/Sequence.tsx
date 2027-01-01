@@ -111,6 +111,8 @@ export function Sequence(props: {
     const target = event.target instanceof Element ? event.target : null;
     if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
     const inYears = target?.closest("select");
+    // Over the Rewind, a question takes the keys.
+    if (document.querySelector(".dialog")) return;
     // Escape closes an open list of years by itself.
     if (inYears && (key !== "Escape" || isOpen(inYears))) return;
     if (key === "Escape") {

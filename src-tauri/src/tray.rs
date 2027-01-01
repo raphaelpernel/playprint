@@ -6,7 +6,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Runtime, Wry, include_image};
 
-use crate::covers;
+use crate::closing;
 use crate::tracking::{self, State, Tracking};
 use crate::window;
 
@@ -68,11 +68,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<Tray> {
                     .follow(|tracker| tracker.set_paused(!tracker.is_paused()));
                 tracking::refresh(app);
             }
-            QUIT => {
-                app.state::<Tracking>().stop();
-                covers::stop(app);
-                app.exit(0);
-            }
+            QUIT => closing::quit(app),
             _ => {}
         })
         .on_tray_icon_event(|icon, event| {

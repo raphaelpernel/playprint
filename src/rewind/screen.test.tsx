@@ -732,10 +732,10 @@ test("without the tracking, the page offers to activate it", async () => {
 
 test("a refusal is said, and Réessayer asks again", async () => {
   answers["rewind"] = () => {
-    throw "Les données locales ne sont pas accessibles (database is locked).";
+    throw "Les données locales ne sont pas accessibles (un autre programme les utilise).";
   };
   await open();
-  expect(text(".rewind-page [role=alert], .rewind-page .notice")).toContain("database is locked");
+  expect(text(".rewind-page [role=alert], .rewind-page .notice")).toContain("un autre programme");
   answers = {};
   await click("#rewind-retry");
   expect(view()).toBe("year");

@@ -345,6 +345,11 @@
   overflow-wrap: anywhere;
 }
 
+.dialog-words {
+  display: grid;
+  gap: 10px;
+}
+
 .dialog-end {
   display: flex;
   flex-wrap: wrap;

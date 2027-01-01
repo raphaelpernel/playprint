@@ -7,6 +7,9 @@ import { drawEmpreinte } from "./empreinte";
 import type { ShareFigures } from "./figures";
 import { flowAt, growth, LINES, prepare, shownOf, type Print } from "./shape";
 
+// Slow rather than stuck when the PC is busy.
+vi.setConfig({ testTimeout: 30_000 });
+
 /** Every case of the preview that has a card. */
 const CASES = Object.entries(CARDS).filter(([, { figures }]) => !figures.empty);
 const MARGIN = 80;

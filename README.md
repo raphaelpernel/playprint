@@ -74,6 +74,8 @@ To look at the screens, open <http://localhost:1430/preview.html> while `npm run
 
 Sessions live in `%LOCALAPPDATA%\fr.playprint.desktop\playprint.db`, outside the install folder. Uninstalling keeps them unless you tick the option that deletes them. Development and validation builds use separate folders (`.dev` and `.test`).
 
+When the database refuses to be written (another program holds it, the disk is full), Playprint keeps the hours in memory and keeps trying. Meanwhile, Quitter says how much time would be lost and lets you keep Playprint open, and no backup, restore or update is made without those hours. Nobody can be asked when Windows closes, when a setup closes Playprint, or when it is killed: the hours that waited are then lost.
+
 From 0.3.0 or earlier, update by hand once: quit Playprint and run the new setup. In its assistant, choose "Installer par-dessus".
 
 When a new version changes the structure of the database, it first copies it next to the original as `playprint.v<old version>.bak`. An older Playprint refuses to open a database updated by a newer one.

@@ -205,6 +205,8 @@ pub struct Tracker {
     /// Changes the store refused so far, in order.
     unsaved: Vec<Change>,
     save_error: Option<String>,
+    /// How much of the last segment the store holds.
+    saved_ms: u64,
     denied: bool,
     denied_utc_ms: Option<i64>,
     /// Nothing is observed until the player agrees.
@@ -262,6 +264,7 @@ impl Tracker {
             running: Vec::new(),
             unsaved: Vec::new(),
             save_error: None,
+            saved_ms: 0,
             denied: false,
             denied_utc_ms: None,
             paused,
@@ -357,12 +360,74 @@ impl Tracker {
         self.running.last().map(|seen| self.name(seen.game))
     }
 
-    /// Ends the session and the tracking for good.
-    pub fn stop(&mut self) {
-        if !self.stopped {
-            self.stopped = true;
-            self.end_session();
+    /// Ends the session and the tracking for good. Whether all is written: called
+    /// again, tries again what was refused.
+    pub fn stop(&mut self) -> bool {
+        self.stopped = true;
+        self.end_session();
+        self.save_error.is_none()
+    }
+
+    /// The same, or nothing: if the end is refused, the session goes on as if nobody
+    /// had asked. The end is only tried on a copy, so that there is nothing to put
+    /// back: what was written once must never be written again.
+    pub fn leave(&mut self) -> bool {
+        if self.stopped {
+            return self.stop();
         }
+        let (engine, changes) = self.if_over();
+        if let Err(error) = self.write(&changes) {
+            self.save_error = Some(error.to_string());
+            // What was not due yet is refused too, and waits with the rest. Else the
+            // next write, of nothing, would say that all is well.
+            if let Some(live) = self.engine.live() {
+                self.add_unsaved(vec![Change::Extend {
+                    end_utc_ms: live.end_utc_ms,
+                    duration_ms: live.duration_ms,
+                }]);
+            }
+            return false;
+        }
+        (self.engine, self.stopped) = (engine, true);
+        (self.denied, self.save_error) = (false, None);
+        true
+    }
+
+    /// Ends the tracking even if that loses hours, but no more than the player
+    /// accepted. Nothing ends if it would.
+    pub fn leave_losing(&mut self, at_most_ms: u64) -> bool {
+        if self.waiting_ms() > at_most_ms {
+            return false;
+        }
+        self.stop();
+        true
+    }
+
+    /// Whether the database still refuses something, after another try.
+    pub fn has_waiting(&mut self) -> bool {
+        self.save(Vec::new());
+        self.save_error.is_some()
+    }
+
+    /// The play time that only this run knows, since the database refuses it.
+    /// Nothing while it accepts what it is given.
+    pub fn waiting_ms(&self) -> u64 {
+        if self.save_error.is_none() {
+            return 0;
+        }
+        // The first segment may be in the database, in part.
+        let (mut total, mut last, mut saved) = (0, 0, self.saved_ms);
+        for change in self.if_over().1 {
+            match change {
+                Change::Extend { duration_ms, .. } => last = duration_ms.saturating_sub(saved),
+                Change::StartSegment { .. } => {
+                    total += last;
+                    (last, saved) = (0, 0);
+                }
+                Change::Open { .. } | Change::Close => {}
+            }
+        }
+        total + last
     }
 
     /// Ends the session and looks at nothing until `release`. Refused when the
@@ -394,7 +459,7 @@ impl Tracker {
         drop(next);
         self.store.replace_with(staged, covers, between)?;
         (self.rules, self.names, self.nickname) = (rules, names, nickname);
-        self.engine = Engine::default();
+        (self.engine, self.saved_ms) = (Engine::default(), 0);
         self.sources.clear();
         self.hints.clear();
         self.running.clear();
@@ -1035,24 +1100,39 @@ impl Tracker {
 
     /// Refused changes stay in memory and are tried again, in order.
     fn save(&mut self, changes: Vec<Change>) {
-        for change in changes {
-            // Two extensions in a row: only the last one matters.
-            if matches!(change, Change::Extend { .. })
-                && matches!(self.unsaved.last(), Some(Change::Extend { .. }))
-            {
-                self.unsaved.pop();
-            }
-            self.unsaved.push(change);
+        self.add_unsaved(changes);
+        let unsaved = std::mem::take(&mut self.unsaved);
+        self.save_error = self.write(&unsaved).err().map(|error| error.to_string());
+        if self.save_error.is_some() {
+            self.unsaved = unsaved;
         }
-        self.save_error = self.write().err().map(|error| error.to_string());
     }
 
-    fn write(&mut self) -> Result<(), StoreError> {
-        self.store.apply(&self.unsaved)?;
+    fn add_unsaved(&mut self, changes: Vec<Change>) {
+        add_changes(&mut self.unsaved, changes);
+    }
+
+    /// If the session ended now: the engine after it, and all that the database does
+    /// not hold.
+    fn if_over(&self) -> (Engine, Vec<Change>) {
+        let (mut engine, mut changes) = (self.engine.clone(), self.unsaved.clone());
+        add_changes(&mut changes, engine.stop(self.clock.now()));
+        (engine, changes)
+    }
+
+    /// `changes` are all those that the store does not hold. With the pause, it
+    /// accepts all of it or nothing.
+    fn write(&mut self, changes: &[Change]) -> Result<(), StoreError> {
+        let paused = self.pause_unsaved.then_some(self.paused);
+        self.store.apply_with_pause(changes, paused)?;
+        self.pause_unsaved = false;
         self.unsaved.clear();
-        if self.pause_unsaved {
-            self.store.set_paused(self.paused)?;
-            self.pause_unsaved = false;
+        for change in changes {
+            match *change {
+                Change::StartSegment { .. } => self.saved_ms = 0,
+                Change::Extend { duration_ms, .. } => self.saved_ms = duration_ms,
+                Change::Open { .. } | Change::Close => {}
+            }
         }
         Ok(())
     }
@@ -1065,6 +1145,18 @@ impl Tracker {
 
     fn name(&self, game: GameId) -> String {
         self.names.get(&game).cloned().unwrap_or_default()
+    }
+}
+
+fn add_changes(all: &mut Vec<Change>, changes: Vec<Change>) {
+    for change in changes {
+        // Two extensions in a row: only the last one matters.
+        if matches!(change, Change::Extend { .. })
+            && matches!(all.last(), Some(Change::Extend { .. }))
+        {
+            all.pop();
+        }
+        all.push(change);
     }
 }
 
@@ -1332,6 +1424,10 @@ mod tests {
             bench.tracker.add_path("Game", &game).unwrap();
             bench.show(Some(&game), 60);
             (bench, game)
+        }
+
+        fn database(&self) -> PathBuf {
+            self.folder.path().join("db").join("playprint.db")
         }
 
         fn restart(&mut self) {
@@ -1779,6 +1875,195 @@ mod tests {
         bench.show(Some(&game), 60);
         bench.tracker.stop();
         assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    /// Another program keeps the database: nothing can be written until `free`.
+    struct Keeper(rusqlite::Connection);
+
+    impl Keeper {
+        fn of(bench: &Bench) -> Self {
+            let keeper = rusqlite::Connection::open(bench.database()).unwrap();
+            keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+            Self(keeper)
+        }
+
+        fn free(self) {
+            self.0.execute_batch("ROLLBACK").unwrap();
+        }
+    }
+
+    impl Bench {
+        /// Playprint is killed: nothing of it runs any more, not even an end.
+        fn kill(&mut self) {
+            self.restart();
+        }
+
+        /// All of them, even those too old for `sessions`.
+        fn every_session(&self) -> Vec<(u64, bool)> {
+            let all = self.tracker.store.sessions().unwrap();
+            all.iter()
+                .map(|session| (session.duration_ms() / 1000, session.closed))
+                .collect()
+        }
+    }
+
+    /// Hours and pause are accepted together or not at all.
+    #[test]
+    fn a_pause_refused_alone_never_writes_a_session_twice() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.set_paused(true);
+        let other = rusqlite::Connection::open(bench.database()).unwrap();
+        other
+            .execute_batch(
+                "CREATE TRIGGER no_pause BEFORE INSERT ON preferences WHEN new.key = 'paused'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        bench.tracker.set_paused(false);
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 60);
+        keeper.free();
+        for _ in 0..2 {
+            assert!(!bench.tracker.leave());
+        }
+        other.execute_batch("DROP TRIGGER no_pause").unwrap();
+        bench.show(Some(&game), 20);
+        assert!(bench.tracker.leave());
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![60, 80], false));
+        assert!(!bench.tracker.is_paused());
+    }
+
+    /// The lock leaves at each possible moment: the hours are whole, and written once.
+    #[test]
+    fn hours_are_whole_whenever_the_lock_leaves() {
+        for freed in ["while playing", "before the last try", "after it"] {
+            let (mut bench, game) = Bench::playing();
+            let mut keeper = Some(Keeper::of(&bench));
+            let mut free = |when: &str| {
+                if when == freed {
+                    keeper.take().unwrap().free();
+                }
+            };
+            bench.show(Some(&game), 30);
+            free("while playing");
+            bench.show(Some(&game), 30);
+            // Another game, then this one again: several sessions wait.
+            bench.show(None, 124);
+            bench.show(Some(&game), 40);
+            assert_eq!(bench.tracker.leave(), freed == "while playing");
+            free("before the last try");
+            assert_eq!(bench.tracker.leave(), freed != "after it", "{freed}");
+            free("after it");
+            assert!(bench.tracker.leave(), "{freed}");
+            for _ in 0..2 {
+                bench.restart();
+                assert_eq!(bench.sessions(), (vec![120, 40], false), "{freed}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_attempt_to_leave_that_fails_cuts_nothing() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        for _ in 0..5 {
+            assert!(!bench.tracker.leave());
+            bench.show(Some(&game), 10);
+        }
+        // Also what the database had not been asked yet.
+        assert_eq!(bench.tracker.waiting_ms(), 52_000);
+        keeper.free();
+        bench.show(Some(&game), 10);
+        assert_eq!(bench.tracker.waiting_ms(), 0);
+        assert!(bench.tracker.leave());
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![120], false));
+    }
+
+    #[test]
+    fn a_first_refusal_when_leaving_is_still_said_after() {
+        let (mut bench, game) = Bench::playing();
+        bench.show(Some(&game), 6);
+        let keeper = Keeper::of(&bench);
+        assert!(!bench.tracker.leave());
+        let waiting = bench.tracker.waiting_ms();
+        assert!((1_000..=17_000).contains(&waiting), "{waiting}");
+        bench.show(Some(&game), 2);
+        assert!(bench.tracker.waiting_ms() >= waiting);
+        keeper.free();
+        bench.show(Some(&game), 2);
+        assert_eq!(bench.tracker.waiting_ms(), 0);
+    }
+
+    #[test]
+    fn the_time_that_would_be_lost_is_the_time_that_is_lost() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 80);
+        bench.show(None, 124);
+        bench.show(Some(&game), 40);
+        let waiting = bench.tracker.waiting_ms();
+        assert!(!bench.tracker.leave_losing(waiting - 1));
+        bench.show(Some(&game), 2);
+        assert_eq!(bench.tracker.waiting_ms(), waiting + 2_000, "it goes on");
+        assert!(bench.tracker.leave_losing(waiting + 2_000));
+        keeper.free();
+        bench.restart();
+        assert_eq!(bench.total() + waiting / 1000, 60 + 80 + 40);
+    }
+
+    #[test]
+    fn a_full_disk_loses_nothing_once_there_is_room() {
+        let (mut bench, game) = Bench::playing();
+        bench.show(None, 200);
+        bench.tracker.store.fill_disk(1);
+        let before = bench.every_session();
+        bench.show(Some(&game), 600);
+        let Status::Error { message } = bench.tracker.status() else {
+            panic!("{:?}", bench.tracker.status());
+        };
+        assert_eq!(
+            message,
+            "Les données locales ne sont pas accessibles (le disque est plein)."
+        );
+        assert_eq!(bench.tracker.waiting_ms(), 600_000);
+        assert!(!bench.tracker.leave());
+        bench.show(Some(&game), 60);
+        bench.tracker.store.free_disk();
+        assert!(bench.tracker.leave());
+        bench.restart();
+        let mut after = before;
+        after.push((660, true));
+        assert_eq!(bench.every_session(), after);
+    }
+
+    /// Out of reach: documented, and no worse than what was said.
+    #[test]
+    fn a_kill_during_a_refusal_loses_what_waited_and_invents_nothing() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 60);
+        let waiting = bench.tracker.waiting_ms() / 1000;
+        keeper.free();
+        bench.kill();
+        assert_eq!(bench.total() + waiting, 120);
+        assert_eq!(bench.every_session().len(), 1);
+    }
+
+    #[test]
+    fn a_session_deleted_before_a_refusal_changes_nothing_to_what_waits() {
+        let (mut bench, game) = Bench::playing();
+        bench.show(None, 200);
+        let session = bench.tracker.overview(&Utc).unwrap().recent[0].id;
+        bench.tracker.delete_session(session).unwrap();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.tracker.waiting_ms(), 60_000);
+        keeper.free();
+        assert!(bench.tracker.leave());
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![60], false));
     }
 
     #[test]

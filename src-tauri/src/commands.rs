@@ -17,6 +17,7 @@ use playprint_core::vault::Summary;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
+use crate::closing::{self, Question};
 use crate::covers::{self, Gallery, Row};
 use crate::data::{self, Data, Inspected};
 use crate::detection;
@@ -480,6 +481,22 @@ pub fn postpone_update(app: AppHandle) {
 #[tauri::command(async)]
 pub fn dismiss_update(app: AppHandle) {
     update::ask(&app, Updates::dismiss);
+}
+
+/// What the player has to decide before Playprint closes, if anything.
+#[tauri::command(async)]
+pub fn closing(app: AppHandle) -> Option<Question> {
+    closing::question(&app)
+}
+
+#[tauri::command(async)]
+pub fn keep_open(app: AppHandle) {
+    closing::keep_open(&app);
+}
+
+#[tauri::command(async)]
+pub fn quit_anyway(app: AppHandle, number: u64, shown_ms: u64) {
+    closing::quit_anyway(&app, number, shown_ms);
 }
 
 #[tauri::command(async)]
