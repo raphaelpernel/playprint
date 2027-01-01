@@ -304,7 +304,9 @@ try {
   $names = foreach ($turn in 1, 2) { & ([scriptblock]::Create("$name; `$registry")) }
   Check 'The key of the probe is a new one each time' ($names[0] -cne $names[1] -and $names[0] -cmatch '^HKCU:\\Software\\playprint-pages-[0-9a-f]{32}$') "$names"
   $commands = $probe.FindAll({ $args[0] -is [Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { "$_" }
-  Check 'It is made by what refuses a name that is taken, and removed by its mark only' ('Add-Place $Out $registry' -in $commands -and 'Remove-Place $Out $registry' -in $commands -and -not ($commands -match '^Remove-Item.*\$registry')) ($commands -match 'registry' -join ' / ')
+  $about = @($commands | Where-Object { $_.Contains('$registry') })
+  $other = $about | Where-Object { $_.StartsWith('Remove-Item') }
+  Check 'It is made by what refuses a name that is taken, and removed by its mark only' ('Add-Place $Out $registry' -in $about -and 'Remove-Place $Out $registry' -in $about -and -not $other) ($about -join ' / ')
   $taken = "$registry\prise"; [void](New-Item $taken); [void](New-Item "$taken\a lui")
   $refused = try { Add-Place $Out $taken; $false } catch { $true }
   Remove-Place $Out $taken
