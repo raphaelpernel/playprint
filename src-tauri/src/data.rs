@@ -30,6 +30,8 @@ pub const SILENT: &str = "Ce disque ne répond pas. S'il est sur le réseau, vé
 const IMAGE_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 const IMAGE: &str = "Une image est encore en train d'être copiée ou enregistrée. La mise à jour n'a pas été lancée : réessaie dans un instant.";
 
+const HOURS: &str = "Playprint n'arrive pas à enregistrer tes dernières heures de jeu pour l'instant. La mise à jour n'a pas été lancée : réessaie dans un instant.";
+
 /// What a file holds, and what is there now.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,6 +179,10 @@ impl<'a> Whole<'a> {
         if let Err(problem) = self.is_for(data) {
             return problem;
         }
+        // `hold` would refuse them at the end: no copy is made for nothing.
+        if let Ok(true) = self.tracking.follow(Tracker::has_waiting) {
+            return Problem::Data(HOURS.into());
+        }
         // It may take a while: the tracking goes on, as during a backup.
         let copy = match self.vault.copy_before_update(self.gallery.engine(), now) {
             Ok(copy) => copy,
@@ -223,8 +229,8 @@ impl<'a> Whole<'a> {
         }
         let since = Instant::now();
         let held = self.tracking.follow(Tracker::hold);
-        if let Err(error) = held.and_then(|held| held.map_err(|e| said(VaultError::Session(e)))) {
-            return Problem::Data(error);
+        if let Err(unreadable) = held.and_then(|held| held.map_err(|_| HOURS.to_owned())) {
+            return Problem::Data(unreadable);
         }
         let problem = match self.no_game() {
             // One may have come since the others ended: it waits, and would be lost.
@@ -1451,6 +1457,56 @@ mod tests {
             let is_copied = std::fs::read_dir(&self.copies).is_ok_and(|all| all.count() > 0);
             Some(is_copied.then(|| self.game.clone()).into_iter().collect())
         }
+    }
+
+    /// The setup runs until it is authorized: then this Playprint is over.
+    #[test]
+    fn an_update_never_closes_playprint_while_hours_wait() {
+        let pc = Pc::new();
+        let evening = Evening::on(&pc);
+        evening.play(&pc, true);
+        evening.pass(&pc, 60);
+        let keeper = rusqlite::Connection::open(pc.vault.database()).unwrap();
+        keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+        evening.pass(&pc, 16);
+        evening.play(&pc, false);
+        evening.pass(&pc, 4);
+        for _ in 0..2 {
+            let refused = update(&pc, &mut || unreachable!("hours wait"));
+            assert_eq!(refused, Problem::Data(HOURS.into()));
+            assert!(copies(&pc).is_empty());
+            assert!(pc.tracking.enter().is_ok(), "the gate is open");
+        }
+
+        keeper.execute_batch("ROLLBACK").unwrap();
+        let mut saved = Vec::new();
+        let problem = update(&pc, &mut || {
+            saved = played(&pc);
+            assert_eq!(pc.tracking.with(Tracker::waiting_ms), Ok(0));
+            Problem::Refused
+        });
+        assert_eq!((problem, saved), (Problem::Refused, vec![76]));
+    }
+
+    /// The database is taken right at the end, after the copy.
+    #[test]
+    fn hours_refused_at_the_last_moment_refuse_the_update_too() {
+        let pc = Pc::new();
+        let evening = Evening::on(&pc);
+        evening.play(&pc, true);
+        evening.pass(&pc, 60);
+        // Closed right now: its session still has to end.
+        evening.play(&pc, false);
+        let keeper = rusqlite::Connection::open(pc.vault.database()).unwrap();
+        keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let data = pc.tracking.with(Tracker::generation).ok();
+        let whole = pc.whole();
+        let refused = whole.hand_over(&whole.close(), data, &mut || unreachable!("hours wait"));
+        assert_eq!(refused, Problem::Data(HOURS.into()));
+        keeper.execute_batch("ROLLBACK").unwrap();
+        evening.pass(&pc, 2);
+        // Seen for the first time after one second.
+        assert_eq!(played(&pc), [59]);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 mod alt;
 mod clipboard;
+mod closing;
 mod commands;
 mod covers;
 mod data;
@@ -24,6 +25,7 @@ use playprint_core::store::FIRST_COVERS;
 use playprint_core::vault::Vault;
 use tauri::{Manager, RunEvent, WindowEvent};
 
+use crate::closing::Closing;
 use crate::data::Data;
 use crate::share::Images;
 use crate::startup::{Registry, Startup};
@@ -84,6 +86,9 @@ fn main() {
             commands::install_update,
             commands::postpone_update,
             commands::dismiss_update,
+            commands::closing,
+            commands::keep_open,
+            commands::quit_anyway,
             share::rewind,
             share::open_card,
             share::share_figures,
@@ -120,6 +125,7 @@ fn main() {
             let covers = covers.ok().and_then(Result::ok);
             let pictures = vault.covers(covers.as_deref().unwrap_or(FIRST_COVERS));
             app.manage(tracking);
+            app.manage(Closing::default());
             app.manage(Data::new(vault));
             app.manage(Checks::default());
             covers::prepare(app.handle(), pictures);
@@ -144,8 +150,7 @@ fn main() {
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
-            app.state::<Tracking>().stop();
-            covers::stop(app);
+            closing::end(app);
         }
     });
 }

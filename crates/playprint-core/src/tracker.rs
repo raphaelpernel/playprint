@@ -404,6 +404,12 @@ impl Tracker {
         end
     }
 
+    /// Whether the database still refuses something, after another try.
+    pub fn has_waiting(&mut self) -> bool {
+        self.save(Vec::new());
+        self.save_error.is_some()
+    }
+
     /// The play time that only this run knows, since the database refuses it.
     /// Nothing while it accepts what it is given.
     pub fn waiting_ms(&self) -> u64 {

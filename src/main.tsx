@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { Closing } from "./closing/Closing";
 import { followTheme } from "./theme";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -21,6 +22,7 @@ if (root) {
   createRoot(root).render(
     <StrictMode>
       <App />
+      <Closing />
     </StrictMode>,
   );
 }

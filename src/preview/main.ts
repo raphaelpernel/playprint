@@ -190,6 +190,13 @@ const rewindAnswers = [...(state.rewind?.answers ?? [])];
 let rewindAsked = 0;
 let savedAs = "";
 
+/** Asked once the page is as the state wants it: see the end. */
+let question: { lostMs: number } | null = null;
+const ask = (next: typeof question) => {
+  question = next;
+  void emit("closing-changed");
+};
+
 let maximized = false;
 const changed = () => void emit("overview-changed");
 
@@ -227,6 +234,12 @@ mockIPC(
     switch (command) {
       case "overview":
         return structuredClone(overview);
+      case "closing":
+        return question;
+      case "keep_open":
+      case "quit_anyway":
+        ask(null);
+        return;
       case "stats":
         return statsOf(kept(), sent["period"] as Period, state.since);
       case "open_card":
@@ -627,6 +640,14 @@ if (screen === "share") {
     );
     name.dispatchEvent(new Event("input", { bubbles: true }));
   }
+}
+
+if (state.closing && screen !== "card") {
+  const { lostMs, savedAfterMs } = state.closing;
+  // Over what was pressed above.
+  await wait(100);
+  ask({ lostMs });
+  if (savedAfterMs) setTimeout(() => question && ask({ lostMs: 0 }), savedAfterMs);
 }
 
 if (chosen("bar", "on") !== "off") addSelector();

@@ -21,6 +21,7 @@ const MAXIMIZE_HOVERED: &str = "maximize-hovered";
 const SESSION_TIME: &str = "session-time";
 const COVERS_CHANGED: &str = "covers-changed";
 const UPDATE_CHANGED: &str = "update-changed";
+const CLOSING_CHANGED: &str = "closing-changed";
 
 /// `--canvas` in `src/styles/tokens.css`: what is seen before the page.
 const LIGHT: Color = Color(0xF7, 0xF9, 0xFD, 0xFF);
@@ -226,6 +227,11 @@ pub fn tell_covers(app: &AppHandle) {
 /// window stays hidden.
 pub fn tell_update(app: &AppHandle) {
     let _ = app.emit(UPDATE_CHANGED, ());
+}
+
+/// There is a question about closing Playprint, or not any more.
+pub fn tell_closing(app: &AppHandle) {
+    let _ = app.emit(CLOSING_CHANGED, ());
 }
 
 /// WebView2 may keep pictures it has shown. Best effort: they are not listed

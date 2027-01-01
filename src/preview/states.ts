@@ -33,6 +33,9 @@ export interface State {
   share?: ShareState;
   /** The Rewind: what its figures answer, one question after the other. */
   rewind?: RewindState;
+  /** "Quitter" was pressed near the clock: what closing would lose, and after how
+   *  long everything is written at last. */
+  closing?: { lostMs: number; savedAfterMs?: number };
   /** Instead of the usual pictures, by title. */
   drawn?: Record<string, Drawn>;
 }
@@ -345,6 +348,14 @@ const RECOVER = ["#recover-data"];
 const dataState = (name: string, data: DataState, overview = calm(usual)): State => ({
   ...usualState(`Données : ${name}`, overview),
   data,
+});
+
+const closingState = (name: string, closing: NonNullable<State["closing"]>): State => ({
+  ...usualState(`Fermeture : ${name}`, {
+    ...overviewOf(usual, live, STORES),
+    status: { kind: "error", message: "Les données locales ne sont pas accessibles (database or disk is full)." },
+  }),
+  closing,
 });
 
 const unreadableState = (name: string, data: DataState): State => ({
@@ -803,6 +814,18 @@ export const STATES: Record<string, State> = {
     ...usualState("Données : effacement à finir", calm(usual)),
     unreadable:
       "Un fichier est encore utilisé par un autre programme : l'effacement n'est pas terminé. Quitte Playprint puis rouvre-le, il finira tout seul.",
+  },
+  closingLost: closingState("des heures seraient perdues", { lostMs: 2.24 * HOUR }),
+  closingLostShort: closingState("des secondes seraient perdues", { lostMs: 18_000 }),
+  closingFreed: closingState("enregistrées après trois secondes", { lostMs: 2.24 * HOUR, savedAfterMs: 3_000 }),
+  closingSaved: closingState("tout est enregistré", { lostMs: 0 }),
+  closingOverDialog: {
+    ...closingState("par-dessus une autre question (Réglages)", { lostMs: 42 * 60_000 }),
+    data: { press: ["#erase-data"] },
+  },
+  closingFirst: {
+    ...newcomer("Fermeture : pendant le premier lancement", known, "games"),
+    closing: { lostMs: 18_000 },
   },
   shareUsual: shareState("habituel", {}),
   sharePlaying: {

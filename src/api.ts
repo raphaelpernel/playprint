@@ -302,6 +302,16 @@ export const readStartup = () => invoke<StartupState>("startup");
 /** Fails unless Windows now does what was asked. */
 export const setStartup = (on: boolean) => invoke("set_startup", { on });
 
+/** What the player has to decide before Playprint closes. */
+export interface Question {
+  /** The play time that closing now would lose, zero once all is written. */
+  lostMs: number;
+}
+
+export const readClosing = () => invoke<Question | null>("closing");
+export const keepOpen = () => invoke("keep_open");
+export const quitAnyway = () => invoke("quit_anyway");
+
 export const readUpdate = () => invoke<Update>("update_state");
 
 export const setUpdateCheck = (automatic: boolean) =>
@@ -416,6 +426,9 @@ export const onSessionTime = (
 
 export const onCoversChanged = (callback: () => void) =>
   listen("covers-changed", callback);
+
+export const onClosingChanged = (callback: () => void) =>
+  listen("closing-changed", callback);
 
 export const onUpdateChanged = (callback: () => void) =>
   listen("update-changed", callback);
