@@ -92,6 +92,7 @@ In Réglages, "Tes données":
 ## More
 
 - [Release a version](docs/RELEASING.md)
+- [Update from 0.3.0 to 0.4.0, then the last tries of lot 4, in French](docs/lot-4-verification.md)
 - [Try an update step by step, in French](docs/lot-4b-verification.md)
 - [Try saving, restoring and erasing step by step, in French](docs/lot-4a-verification.md)
 - [Update from 0.1.0 and try lots 2 and 3 step by step, in French](docs/lot-3-verification.md)

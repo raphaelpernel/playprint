@@ -1,6 +1,6 @@
 # Lot 4, partie B · À vérifier par Raphaël
 
-La mise à jour depuis Playprint. Les refus, les pannes, les calculs et les écrans sont déjà vérifiés par des tests et avec des données inventées. **Aucune vraie installation n'a été lancée** : il reste à voir Playprint se fermer, s'installer et se rouvrir.
+La mise à jour depuis Playprint. Les refus, les pannes, les calculs et les écrans sont déjà vérifiés par des tests et avec des données inventées. **Tu as fait l'essai guidé ci-dessous le 1er janvier 2027, avec succès** : la mise à jour proposée, refusée pendant un jeu, puis Playprint Test qui se ferme, s'installe et se rouvre avec les mêmes sessions. Restent non vus : la mise à jour de ton vrai Playprint depuis GitHub (rien n'est publié), « La fenêtre, à la main » si tu ne l'as pas faite, et les cas listés plus bas.
 
 L'essai se fait avec « Playprint Test » : un autre programme, avec ses propres données, installé à côté du tien. Ton Playprint et tes heures ne sont pas touchés. Rien ne vient d'Internet, tout reste sur ce PC.
 

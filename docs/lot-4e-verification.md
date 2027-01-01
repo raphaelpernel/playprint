@@ -1,6 +1,6 @@
 # Lot 4, partie E · À vérifier par Raphaël
 
-L'installateur, direction A : les pages de Windows, avec l'image, les couleurs et le « tu » de Playprint. Les textes, leur place, les images et l'ordre des étapes sont vérifiés par des tests. Les vraies pages ont été ouvertes hors de ta vue, à 125 %, sans rien installer. L'installation elle-même n'a pas été lancée : c'est toi qui la vois en premier, et qui décides.
+L'installateur, direction A : les pages de Windows, avec l'image, les couleurs et le « tu » de Playprint. Les textes, leur place, les images et l'ordre des étapes sont vérifiés par des tests. Les vraies pages ont été ouvertes hors de ta vue, à 125 %, sans rien installer. **Tu as fait l'essai des pages le 1er janvier 2027, avec succès** : installer, installer par-dessus et désinstaller, avec Playprint Test. Restent non vus : le vrai installateur par-dessus ton Playprint, « Désinstaller l'ancienne version », la case « Effacer » cochée, le message quand Playprint est ouvert, et les pages à une autre échelle que la tienne.
 
 Tout se fait avec « Playprint Test », dans un dossier à part. Ton Playprint et tes heures ne sont pas touchés. Rien ne vient d'Internet.
 
