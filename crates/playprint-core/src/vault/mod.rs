@@ -36,6 +36,7 @@ use crate::engine::GameId;
 use crate::path::is_link;
 use crate::store::{FIRST_COVERS, Store, StoreError, VERSION, is_covers_folder, version};
 use crate::tracker::Tracker;
+use crate::waiting::{SUFFIX, UNFINISHED_SUFFIX};
 
 use draft::Draft;
 
@@ -968,10 +969,14 @@ impl Vault {
     }
 }
 
-/// The database, or one of the files that SQLite keeps beside it.
+/// The database, or one of the files that SQLite, or Playprint for what it refused
+/// (`waiting.rs`), keeps beside it: they only mean something together.
 fn is_database(name: &str) -> bool {
     let side = name.strip_prefix(DATABASE);
-    matches!(side, Some("" | "-wal" | "-shm" | "-journal"))
+    matches!(
+        side,
+        Some("" | "-wal" | "-shm" | "-journal" | SUFFIX | UNFINISHED_SUFFIX)
+    )
 }
 
 /// `name` in `folder`, or with a number if it is taken: nothing is replaced.

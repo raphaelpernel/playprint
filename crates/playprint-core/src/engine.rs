@@ -4,6 +4,8 @@
 //! seen and when. A session is opened once a game was seen twice in a row, and
 //! every duration comes from the monotonic clock.
 
+use serde::{Deserialize, Serialize};
+
 use crate::observe::{Moment, ProcessId};
 
 pub type GameId = i64;
@@ -24,8 +26,9 @@ pub struct Seen {
     pub process: ProcessId,
 }
 
-/// Changes always apply to the only open session, and to its last segment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Changes always apply to the only open session, and to its last segment. Also
+/// written by these names in the file of `waiting.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     Open { game: GameId },
     StartSegment { start_utc_ms: i64 },
@@ -72,7 +75,7 @@ struct Session {
     counted_ms: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Engine {
     last: Option<Moment>,
     candidate: Option<Candidate>,

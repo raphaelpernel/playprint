@@ -2092,3 +2092,56 @@ fn a_restore_brings_the_hidden_games_and_leaves_the_updates() {
         assert_eq!(tracker.update_installing().unwrap(), Some(installing));
     });
 }
+
+/// The database refuses everything until this is dropped.
+fn keep(database: &Path) -> Connection {
+    let keeper = Connection::open(database).unwrap();
+    keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+    keeper
+}
+
+const WAITING: [&str; 2] = ["playprint.db-waiting", "playprint.db-waiting.tmp"];
+
+#[test]
+fn an_erasure_takes_the_hours_that_wait_with_the_rest() {
+    let bench = Bench::player();
+    let keeper = keep(&bench.vault.database());
+    bench.play(Some("Lune Rousse"), 60);
+    assert!(bench.data().join(WAITING[0]).exists());
+    fs::write(bench.data().join(WAITING[1]), "cut").unwrap();
+    drop(keeper);
+    bench.erase().unwrap();
+    assert!(WAITING.iter().all(|name| !bench.data().join(name).exists()));
+    assert_eq!(bench.total_seconds(), 0);
+}
+
+#[test]
+fn a_restore_is_refused_while_hours_wait_then_leaves_none_behind() {
+    let source = other();
+    let file = source.save("new.playprint");
+    let bench = Bench::player();
+    let before = bench.total_seconds();
+    let keeper = keep(&bench.vault.database());
+    bench.play(Some("Lune Rousse"), 60);
+    let refused = bench.restore(&file).unwrap_err();
+    assert!(matches!(refused, VaultError::Session(_)), "{refused}");
+    assert!(bench.data().join(WAITING[0]).exists());
+    drop(keeper);
+    bench.play(None, 2);
+    assert_eq!(bench.total_seconds(), before + 60);
+    bench.restore(&file).unwrap();
+    assert!(!bench.data().join(WAITING[0]).exists());
+    assert_eq!(bench.state(), source.state());
+}
+
+#[test]
+fn hours_that_wait_for_broken_data_stay_with_it() {
+    let source = other();
+    let file = source.save("new.playprint");
+    let bench = Bench::broken(Broken::Whole);
+    fs::write(bench.data().join(WAITING[0]), "hours").unwrap();
+    let aside = bench.recover(&file).unwrap();
+    assert_eq!(fs::read(aside.join(WAITING[0])).unwrap(), b"hours");
+    assert!(!bench.data().join(WAITING[0]).exists());
+    assert_eq!(bench.state(), source.state());
+}

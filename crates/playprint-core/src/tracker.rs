@@ -9,7 +9,9 @@ use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::chosen::GameFile;
-use crate::engine::{Change, Engine, EngineState, GameId, Seen, is_discontinuous};
+use crate::engine::{
+    Change, Engine, EngineState, GameId, OBSERVE_EVERY_MS, SAVE_EVERY_MS, Seen, is_discontinuous,
+};
 use crate::history::{History, Span, history};
 use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
@@ -185,6 +187,17 @@ pub enum GameError {
     Store(#[from] StoreError),
 }
 
+/// What became of the last hours when the tracking ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// All is in the database.
+    Saved,
+    /// The database refuses it: it is beside, for the next start.
+    Aside,
+    /// It is in memory only.
+    Lost,
+}
+
 /// Windows does not say which programs run: a game may be open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CannotTell;
@@ -205,6 +218,8 @@ pub struct Tracker {
     /// Changes the store refused so far, in order.
     unsaved: Vec<Change>,
     save_error: Option<String>,
+    /// When they were last written beside the database, or tried.
+    aside_ms: Option<u64>,
     denied: bool,
     denied_utc_ms: Option<i64>,
     /// Nothing is observed until the player agrees.
@@ -262,6 +277,7 @@ impl Tracker {
             running: Vec::new(),
             unsaved: Vec::new(),
             save_error: None,
+            aside_ms: None,
             denied: false,
             denied_utc_ms: None,
             paused,
@@ -357,12 +373,56 @@ impl Tracker {
         self.running.last().map(|seen| self.name(seen.game))
     }
 
-    /// Ends the session and the tracking for good.
-    pub fn stop(&mut self) {
-        if !self.stopped {
-            self.stopped = true;
-            self.end_session();
+    /// Ends the session and the tracking for good. Called again, tries again to
+    /// write what was refused.
+    pub fn stop(&mut self) -> End {
+        self.stopped = true;
+        self.end_session()
+    }
+
+    /// The same if it can be done without losing anything. Else nothing stops, and
+    /// the session goes on as if nobody had asked. `Aside` is only good enough if
+    /// `may_wait_aside`.
+    pub fn leave(&mut self, may_wait_aside: bool) -> End {
+        if self.stopped {
+            return self.stop();
         }
+        let before = (self.engine.clone(), self.unsaved.clone(), self.denied);
+        let end = self.stop();
+        if end == End::Saved || (end == End::Aside && may_wait_aside) {
+            return end;
+        }
+        self.stopped = false;
+        (self.engine, self.unsaved, self.denied) = before;
+        // What was not due yet is refused too, and waits with the rest.
+        if let Some(live) = self.engine.live() {
+            self.add_unsaved(vec![Change::Extend {
+                end_utc_ms: live.end_utc_ms,
+                duration_ms: live.duration_ms,
+            }]);
+        }
+        end
+    }
+
+    /// The play time that only this run knows, since the database refuses it.
+    /// Nothing while it accepts what it is given.
+    pub fn waiting_ms(&self) -> u64 {
+        if self.save_error.is_none() {
+            return 0;
+        }
+        // The first segment may be in the database, in part.
+        let (mut total, mut last, mut saved) = (0, 0, self.store.saved_ms());
+        for change in self.changes_if_over() {
+            match change {
+                Change::Extend { duration_ms, .. } => last = duration_ms.saturating_sub(saved),
+                Change::StartSegment { .. } => {
+                    total += last;
+                    (last, saved) = (0, 0);
+                }
+                Change::Open { .. } | Change::Close => {}
+            }
+        }
+        total + last
     }
 
     /// Ends the session and looks at nothing until `release`. Refused when the
@@ -1022,10 +1082,10 @@ impl Tracker {
     }
 
     /// A new session needs new observations.
-    fn end_session(&mut self) {
+    fn end_session(&mut self) -> End {
         self.denied = false;
         let changes = self.engine.stop(self.clock.now());
-        self.save(changes);
+        self.save_now(changes, true)
     }
 
     fn forget(&mut self, game: GameId) {
@@ -1033,18 +1093,47 @@ impl Tracker {
         self.save(changes);
     }
 
-    /// Refused changes stay in memory and are tried again, in order.
     fn save(&mut self, changes: Vec<Change>) {
-        for change in changes {
-            // Two extensions in a row: only the last one matters.
-            if matches!(change, Change::Extend { .. })
-                && matches!(self.unsaved.last(), Some(Change::Extend { .. }))
-            {
-                self.unsaved.pop();
-            }
-            self.unsaved.push(change);
-        }
+        self.save_now(changes, false);
+    }
+
+    /// Refused changes stay in memory and are tried again, in order. Meanwhile they
+    /// are beside the database too, at the rhythm of the usual writes: a Playprint
+    /// that is killed loses no more than without any refusal. `is_end`: written
+    /// there at once.
+    fn save_now(&mut self, changes: Vec<Change>, is_end: bool) -> End {
+        self.add_unsaved(changes);
         self.save_error = self.write().err().map(|error| error.to_string());
+        if self.save_error.is_none() {
+            // Left there, it would match nothing. Tried again at the next write.
+            if self.aside_ms.is_some() && self.store.forget_waiting() {
+                self.aside_ms = None;
+            }
+            return End::Saved;
+        }
+        let now = self.clock.now().mono_ms;
+        let is_due = self
+            .aside_ms
+            .is_none_or(|last| now - last + OBSERVE_EVERY_MS > SAVE_EVERY_MS);
+        if !is_end && !is_due {
+            return End::Lost;
+        }
+        self.aside_ms = Some(now);
+        let paused = self.pause_unsaved.then_some(self.paused);
+        let kept = self.store.keep_waiting(self.changes_if_over(), paused);
+        kept.map_or(End::Lost, |()| End::Aside)
+    }
+
+    fn add_unsaved(&mut self, changes: Vec<Change>) {
+        add_changes(&mut self.unsaved, changes);
+    }
+
+    /// All that is not in the database, if the session ended now.
+    fn changes_if_over(&self) -> Vec<Change> {
+        let mut changes = self.unsaved.clone();
+        let end = self.engine.clone().stop(self.clock.now());
+        add_changes(&mut changes, end);
+        changes
     }
 
     fn write(&mut self) -> Result<(), StoreError> {
@@ -1065,6 +1154,18 @@ impl Tracker {
 
     fn name(&self, game: GameId) -> String {
         self.names.get(&game).cloned().unwrap_or_default()
+    }
+}
+
+fn add_changes(all: &mut Vec<Change>, changes: Vec<Change>) {
+    for change in changes {
+        // Two extensions in a row: only the last one matters.
+        if matches!(change, Change::Extend { .. })
+            && matches!(all.last(), Some(Change::Extend { .. }))
+        {
+            all.pop();
+        }
+        all.push(change);
     }
 }
 
@@ -1332,6 +1433,10 @@ mod tests {
             bench.tracker.add_path("Game", &game).unwrap();
             bench.show(Some(&game), 60);
             (bench, game)
+        }
+
+        fn database(&self) -> PathBuf {
+            self.folder.path().join("db").join("playprint.db")
         }
 
         fn restart(&mut self) {
@@ -1779,6 +1884,339 @@ mod tests {
         bench.show(Some(&game), 60);
         bench.tracker.stop();
         assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    /// Another program keeps the database: nothing can be written until `free`.
+    struct Keeper(rusqlite::Connection);
+
+    impl Keeper {
+        fn of(bench: &Bench) -> Self {
+            let keeper = rusqlite::Connection::open(bench.database()).unwrap();
+            keeper.execute_batch("BEGIN IMMEDIATE").unwrap();
+            Self(keeper)
+        }
+
+        fn free(self) {
+            self.0.execute_batch("ROLLBACK").unwrap();
+        }
+    }
+
+    impl Bench {
+        fn waiting(&self) -> PathBuf {
+            self.folder.path().join("db").join("playprint.db-waiting")
+        }
+
+        /// Nothing can be written beside the database either.
+        fn refuse_aside(&self) {
+            let place = self.waiting().with_extension("db-waiting.tmp");
+            std::fs::create_dir(place).unwrap();
+        }
+
+        /// Playprint is killed: nothing of it runs any more, not even an end.
+        fn kill(&mut self) {
+            self.restart();
+        }
+
+        /// All of them, even those too old for `sessions`.
+        fn every_session(&self) -> Vec<(u64, bool)> {
+            let all = self.tracker.store.sessions().unwrap();
+            all.iter()
+                .map(|session| (session.duration_ms() / 1000, session.closed))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn what_waits_is_there_after_a_restart() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 90);
+        assert_eq!(bench.tracker.stop(), End::Aside);
+        keeper.free();
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![150], false));
+        assert!(!bench.waiting().exists());
+        // Nor at the one after.
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![150], false));
+    }
+
+    #[test]
+    fn nothing_is_written_beside_while_all_is_well() {
+        let (mut bench, game) = Bench::playing();
+        bench.tracker.set_paused(true);
+        bench.tracker.set_paused(false);
+        bench.show(Some(&game), 60);
+        assert_eq!(
+            (bench.tracker.waiting_ms(), bench.waiting().exists()),
+            (0, false)
+        );
+        assert_eq!(bench.tracker.leave(false), End::Saved);
+        assert!(!bench.waiting().exists());
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![60, 60], false));
+    }
+
+    /// The lock leaves at each possible moment: the hours are the same.
+    #[test]
+    fn hours_are_whole_whenever_the_lock_leaves() {
+        for freed in ["while playing", "before the last try", "after it", "never"] {
+            let (mut bench, game) = Bench::playing();
+            let mut keeper = Some(Keeper::of(&bench));
+            let mut free = |when: &str| {
+                if when == freed {
+                    keeper.take().unwrap().free();
+                }
+            };
+            bench.show(Some(&game), 30);
+            free("while playing");
+            bench.show(Some(&game), 30);
+            // Another game, then this one again: several sessions wait.
+            bench.show(None, 124);
+            bench.show(Some(&game), 40);
+            assert_eq!(
+                bench.tracker.leave(false) == End::Saved,
+                freed == "while playing"
+            );
+            free("before the last try");
+            let end = bench.tracker.stop();
+            assert_eq!(
+                end == End::Aside,
+                ["after it", "never"].contains(&freed),
+                "{freed}"
+            );
+            free("after it");
+            if let Some(keeper) = keeper {
+                // The next start is refused, and says it. Nothing is lost for it.
+                let refused = Store::open(&bench.database()).err().unwrap();
+                assert!(matches!(refused, StoreError::Sqlite(_)), "{refused}");
+                assert!(bench.waiting().exists());
+                keeper.free();
+            }
+            for start in 1..3 {
+                bench.restart();
+                assert_eq!(bench.sessions(), (vec![120, 40], false), "{freed}, {start}");
+                assert!(!bench.waiting().exists(), "{freed}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_attempt_to_leave_that_fails_cuts_nothing() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.refuse_aside();
+        for _ in 0..5 {
+            assert_eq!(bench.tracker.leave(true), End::Lost);
+            bench.show(Some(&game), 10);
+        }
+        // Also what the database had not been asked yet.
+        assert_eq!(bench.tracker.waiting_ms(), 52_000);
+        keeper.free();
+        bench.show(Some(&game), 10);
+        assert_eq!(bench.tracker.waiting_ms(), 0);
+        assert_eq!(bench.tracker.leave(true), End::Saved);
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![120], false));
+    }
+
+    #[test]
+    fn a_first_refusal_when_leaving_is_still_said_after() {
+        let (mut bench, game) = Bench::playing();
+        bench.show(Some(&game), 6);
+        let keeper = Keeper::of(&bench);
+        bench.refuse_aside();
+        assert_eq!(bench.tracker.leave(true), End::Lost);
+        let waiting = bench.tracker.waiting_ms();
+        assert!((1_000..=17_000).contains(&waiting), "{waiting}");
+        bench.show(Some(&game), 2);
+        assert!(bench.tracker.waiting_ms() >= waiting);
+        keeper.free();
+        bench.show(Some(&game), 2);
+        assert_eq!(bench.tracker.waiting_ms(), 0);
+    }
+
+    #[test]
+    fn the_time_that_would_be_lost_is_the_time_that_is_lost() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.refuse_aside();
+        bench.show(Some(&game), 80);
+        bench.show(None, 124);
+        bench.show(Some(&game), 40);
+        let waiting = bench.tracker.waiting_ms() / 1000;
+        assert_eq!(bench.tracker.stop(), End::Lost);
+        // The player insists: another try changes nothing.
+        assert_eq!(bench.tracker.stop(), End::Lost);
+        keeper.free();
+        bench.restart();
+        assert_eq!(bench.total() + waiting, 60 + 80 + 40);
+    }
+
+    #[test]
+    fn a_full_disk_loses_nothing_if_there_is_room_for_the_file() {
+        for has_room in [true, false] {
+            let (mut bench, game) = Bench::playing();
+            bench.show(None, 200);
+            bench.tracker.store.fill_disk(1);
+            if !has_room {
+                bench.refuse_aside();
+            }
+            let before = bench.every_session();
+            bench.show(Some(&game), 600);
+            let status = bench.tracker.status();
+            assert!(matches!(status, Status::Error { .. }), "{status:?}");
+            assert_eq!(bench.tracker.waiting_ms(), 600_000);
+            let end = bench.tracker.leave(true);
+            assert_eq!(end, if has_room { End::Aside } else { End::Lost });
+            if !has_room {
+                // The player makes room: all of it is written, in one session.
+                bench.show(Some(&game), 60);
+                bench.tracker.store.free_disk();
+                assert_eq!(bench.tracker.leave(true), End::Saved);
+            }
+            bench.restart();
+            let mut after = before;
+            after.push((if has_room { 600 } else { 660 }, true));
+            assert_eq!(bench.every_session(), after);
+        }
+    }
+
+    #[test]
+    fn a_playprint_that_is_killed_loses_fifteen_seconds_at_most() {
+        for seconds in [2, 14, 16, 18, 44, 90] {
+            let (mut bench, game) = Bench::playing();
+            let keeper = Keeper::of(&bench);
+            bench.show(Some(&game), seconds);
+            keeper.free();
+            bench.kill();
+            let kept = bench.total();
+            // Two seconds more for the observation on its way.
+            assert!(
+                (60 + seconds - 17..=60 + seconds).contains(&kept),
+                "{seconds}: {kept}"
+            );
+            assert_eq!(bench.every_session().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_session_that_ends_while_the_database_refuses_is_kept_at_once() {
+        let end = |bench: &mut Bench, how: usize| match how {
+            0 => bench.tracker.set_paused(true),
+            1 => bench.tracker.on_system_event(SystemEvent::Locked),
+            _ => bench.tracker.on_system_event(SystemEvent::Suspending),
+        };
+        for how in 0..3 {
+            let (mut bench, game) = Bench::playing();
+            let keeper = Keeper::of(&bench);
+            bench.show(Some(&game), 26);
+            end(&mut bench, how);
+            keeper.free();
+            bench.kill();
+            assert_eq!(bench.sessions(), (vec![86], false), "{how}");
+            // The pause could not be written either.
+            assert_eq!(bench.tracker.is_paused(), how == 0);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_removed_is_not_taken_twice() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 60);
+        bench.tracker.set_paused(true);
+        bench.tracker.stop();
+        keeper.free();
+        let left = std::fs::read(bench.waiting()).unwrap();
+        bench.restart();
+        assert!(bench.tracker.is_paused());
+        for _ in 0..2 {
+            std::fs::write(bench.waiting(), &left).unwrap();
+            bench.restart();
+            assert_eq!(bench.sessions(), (vec![120], false));
+        }
+        // Nor after other hours.
+        bench.tracker.set_paused(false);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        std::fs::write(bench.waiting(), &left).unwrap();
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![120, 60], false));
+        assert!(!bench.tracker.is_paused());
+    }
+
+    #[test]
+    fn a_write_that_was_done_after_the_file_makes_it_useless() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 30);
+        let left = std::fs::read(bench.waiting()).unwrap();
+        keeper.free();
+        bench.show(Some(&game), 30);
+        assert!(!bench.waiting().exists());
+        std::fs::write(bench.waiting(), left).unwrap();
+        bench.kill();
+        let (sessions, open) = bench.sessions();
+        assert!(sessions.len() == 1 && !open && (103..=120).contains(&sessions[0]));
+    }
+
+    #[test]
+    fn a_session_deleted_before_a_refusal_does_not_lose_what_waits() {
+        let (mut bench, game) = Bench::playing();
+        bench.show(None, 200);
+        let session = bench.tracker.overview(&Utc).unwrap().recent[0].id;
+        bench.tracker.delete_session(session).unwrap();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 60);
+        assert_eq!(bench.tracker.stop(), End::Aside);
+        keeper.free();
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![60], false));
+    }
+
+    #[test]
+    fn a_damaged_or_foreign_file_never_keeps_the_data_closed() {
+        let (mut bench, game) = Bench::playing();
+        let keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 60);
+        bench.tracker.stop();
+        keeper.free();
+        let good = std::fs::read_to_string(bench.waiting()).unwrap();
+        let unknown_game = good.replace(
+            "[{\"Extend\"",
+            "[\"Close\",{\"Open\":{\"game\":77}},{\"Extend\"",
+        );
+        assert_ne!(unknown_game, good);
+        let huge = format!("{good}{}", " ".repeat(2 << 20));
+        for wrong in ["", "{", &good[..good.len() / 2], &unknown_game, &huge] {
+            // As if that file had been left instead of the good one.
+            let copy = TempDir::new().unwrap();
+            let database = copy.path().join("playprint.db");
+            std::fs::copy(bench.database(), &database).unwrap();
+            let log = bench.database().with_extension("db-wal");
+            std::fs::copy(log, copy.path().join("playprint.db-wal")).unwrap();
+            let waiting = copy.path().join("playprint.db-waiting");
+            std::fs::write(&waiting, wrong).unwrap();
+            let sessions = Store::open(&database).unwrap().sessions().unwrap();
+            assert_eq!(sessions.len(), 1);
+            assert!(sessions[0].closed && sessions[0].duration_ms() < 60_000);
+            assert!(!waiting.exists());
+        }
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![120], false));
+    }
+
+    #[test]
+    fn what_waits_says_nothing_about_the_pc() {
+        let (mut bench, game) = Bench::playing();
+        let _keeper = Keeper::of(&bench);
+        bench.show(Some(&game), 60);
+        let written = std::fs::read_to_string(bench.waiting()).unwrap();
+        assert!(written.len() < 1_000, "{}", written.len());
+        for private in ["Game", "game.exe", "\\", "Users"] {
+            assert!(!written.contains(private), "{private}: {written}");
+        }
     }
 
     #[test]
