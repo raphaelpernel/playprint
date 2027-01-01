@@ -133,7 +133,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 - The installer stays unsigned: no paid code signing.
 - MIT licence (`LICENSE`), signed "Zettael": the author and copyright holder is written that way, never with a real name.
-- What is compiled in keeps its licence. `public/licences/Third-party-notices.txt` was written from the packages' own licence files: a new or updated shipped dependency needs its notice there.
+- What is compiled in keeps its licence. `public/licences/Third-party-notices.txt` was written from the packages' own licence files: a new or updated shipped dependency needs its notice there, and `release/notices.test.mjs` fails until it is listed.
 
 ## Docs
 
