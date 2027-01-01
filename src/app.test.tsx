@@ -779,3 +779,38 @@ test("the first launch asks, and only its last step answers", async () => {
   const answers = asked.map(([, sent]) => (sent as { checkUpdates: unknown }).checkUpdates);
   expect(answers).toEqual([null, false]);
 });
+
+test("the licences give Playprint's first, and the long ones when asked", { timeout: 30_000 }, async () => {
+  await click("#nav-settings");
+  await click("#licences");
+  const titles = () => [...document.querySelectorAll(".licences h3")].map((h) => h.textContent);
+  expect(titles()).toEqual([
+    "Playprint",
+    "Inter, la police des textes",
+    "Space Grotesk, la police des titres",
+    "Appica Icons, les icônes",
+    "Tauri Plugin Updater, les mises à jour",
+    "Les autres composants",
+  ]);
+  const texts = need(".licences");
+  expect(texts.querySelector("section")?.textContent).toContain("Copyright (c) 2026-2027 Zettael");
+  expect(texts.textContent).not.toContain("Notices of what others made");
+
+  // From the last button, Tab goes round to the texts.
+  await act(async () => void need(".dialog-end button").dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+  ));
+  expect(document.activeElement).toBe(texts);
+
+  await click("#other-licences");
+  // The text may come after the click has settled, later on a busy PC. React shows it
+  // when an `act` ends: wait in short ones, never inside one.
+  const notices = "Notices of what others made";
+  for (const end = Date.now() + 20_000; !texts.textContent?.includes(notices) && Date.now() < end; ) {
+    await pass(0);
+  }
+  expect(texts.textContent).toContain(notices);
+  expect(texts.textContent).toContain("Mozilla Public License");
+  expect(find("#other-licences")).toBeNull();
+  expect(document.activeElement).toBe(texts);
+});

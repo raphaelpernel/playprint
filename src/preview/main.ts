@@ -605,6 +605,10 @@ if (screen === "game") {
   if (game?.ignored) press("#ignored-fold");
   if (game) press(`#game-${game.id}`);
 }
+if (screen === "settings" && state.licences) {
+  press("#licences");
+  if (state.licences === "all") press("#other-licences");
+}
 if (state.data && (screen === "settings" || state.unreadable)) {
   const { press: buttons } = state.data;
   const until = async (selector: string) => {

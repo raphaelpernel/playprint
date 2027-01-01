@@ -198,6 +198,16 @@
   overflow-wrap: anywhere;
 }
 
+/* One block per text: those out of sight are not laid out. */
+.licences .licence-block {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 1300px;
+}
+
+.licences .licence-block + .licence-block {
+  margin-top: 16px;
+}
+
 .tracking-now[data-state="waiting"] svg {
   color: var(--waiting);
 }

@@ -1,3 +1,4 @@
+import playprint from "../../LICENSE?raw";
 import icons from "../../public/licences/Appica-Icons-MIT.txt?raw";
 import inter from "../../public/licences/Inter-OFL.txt?raw";
 import grotesk from "../../public/licences/Space-Grotesk-OFL.txt?raw";
@@ -5,6 +6,7 @@ import updater from "../../public/licences/Tauri-Updater-MIT.txt?raw";
 import { deleteCovers } from "../api";
 import { Dialog } from "../ui/Dialog";
 import { useTask } from "../ui/useTask";
+import { OtherLicences } from "./OtherLicences";
 
 export function DeleteCovers(props: {
   /** Whether Steam may be asked for them again. */
@@ -52,6 +54,7 @@ export function DeleteCovers(props: {
 }
 
 const LICENCES = [
+  ["Playprint", playprint],
   ["Inter, la police des textes", inter],
   ["Space Grotesk, la police des titres", grotesk],
   ["Appica Icons, les icônes", icons],
@@ -62,8 +65,8 @@ export function Licences({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title="Licences" onClose={onClose} className="wide-dialog">
       <p>
-        Les polices, les icônes et l’outil de mise à jour de Playprint sont libres. Voici
-        leurs licences, en anglais.
+        Playprint est libre, comme ses polices, ses icônes et ses composants. Voici leurs
+        licences, en anglais.
       </p>
       <div className="licences" role="region" aria-label="Textes des licences" tabIndex={0}>
         {LICENCES.map(([name, text]) => (
@@ -72,6 +75,7 @@ export function Licences({ onClose }: { onClose: () => void }) {
             <pre lang="en">{text.trim()}</pre>
           </section>
         ))}
+        <OtherLicences />
       </div>
       <div className="dialog-end">
         <button type="button" data-first className="button" onClick={onClose}>

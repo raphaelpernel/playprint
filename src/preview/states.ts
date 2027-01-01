@@ -23,6 +23,8 @@ export interface State {
   refreshed?: Overview["sources"];
   /** The nickname cannot be saved: every try answers this. */
   nicknameRefused?: string;
+  /** "Voir les licences" is pressed, then the long notices with `all`. */
+  licences?: "open" | "all";
   /** The buttons of "Tes données" to press on the way, and what each answers. */
   data?: DataState;
   /** What is known of new versions. Up to date otherwise. */
@@ -474,6 +476,8 @@ export const STATES: Record<string, State> = {
   ),
   welcome60: newcomer("Premier lancement, 60 jeux", found60.overview, "games", found60.drawn),
   inactive: newcomer("Suivi non activé", known, null),
+  licences: { ...usualState("Licences", calm(usual)), licences: "open" },
+  licencesAll: { ...usualState("Licences : tout", calm(usual)), licences: "all" },
   refreshRefused: {
     ...usualState("Actualisation refusée", calm(usual)),
     refreshRefused: "La recherche des jeux n’a pas pu être lancée.",

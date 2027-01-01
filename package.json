@@ -2,6 +2,7 @@
   "name": "playprint",
   "private": true,
   "version": "0.4.0",
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22"
