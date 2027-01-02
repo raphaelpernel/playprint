@@ -81,7 +81,9 @@ export function ChangeFile({ game, onClose, onDone }: Props) {
   return (
     <Dialog title="Modifier le fichier" onClose={onClose}>
       <p>
-        Playprint compte le temps de {game.name} quand ce programme est au premier plan :
+        {game.state === "launcher"
+          ? `Ce programme est un launcher : Playprint ne le compte pas. Choisis celui de ${game.name} :`
+          : `Playprint compte le temps de ${game.name} quand ce programme est au premier plan :`}
       </p>
       <p className="path current-path">{game.path}</p>
       <p className="small">Tes heures déjà comptées sont conservées.</p>

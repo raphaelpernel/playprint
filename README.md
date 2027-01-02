@@ -71,6 +71,8 @@ Pendant l'installation, s'il manque à ton PC un composant de Windows (WebView2)
 
 Playprint trouve tout seul les jeux installés par Steam et par Epic Games, ainsi que World of Warcraft et Diablo IV. Tous les autres, tu peux les ajouter toi-même.
 
+Steam, Battle.net et Epic Games sont des launchers, pas des jeux : tu ne peux pas les ajouter, et ils ne sont pas comptés, même si tu en avais ajouté un avant (les heures déjà comptées restent). Un launcher ouvert ne bloque jamais une mise à jour.
+
 ### Comment ajouter un jeu ?
 
 Dans « Jeux », clique sur « Ajouter un jeu ». Choisis sa fenêtre s'il est ouvert, ou son fichier `.exe`.

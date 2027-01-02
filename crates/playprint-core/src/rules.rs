@@ -3,11 +3,12 @@
 //! At each observation, in this order: the files of ignored games, the files
 //! the player chose, the files known to be a game, then the files decided
 //! inside the folder of a detected title. See `decide` for that last step.
+//! Before all that: a program of a launcher stands for no game, see `launcher_of`.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::engine::GameId;
-use crate::path::is_inside;
+use crate::path::{is_inside, normalize};
 use crate::sources::{Exe, Listing};
 
 /// Keys are normalized paths, see `path::normalize`.
@@ -20,6 +21,10 @@ pub struct Rules {
     /// Detected games whose file also belongs to another detected game.
     /// Nothing counts for them until the player chooses.
     pub shared: HashSet<GameId>,
+    /// Games whose chosen file is a launcher's, and every spelling of that
+    /// file. Both were resolved when it was chosen: nothing asks the disk.
+    pub launchers: HashMap<GameId, &'static str>,
+    launcher_keys: HashSet<String>,
 }
 
 /// What a game says about files, before games are compared.
@@ -43,7 +48,8 @@ pub struct TitleClaim {
 
 impl Rules {
     pub fn find(&self, key: &str) -> Option<GameId> {
-        if self.ignored.contains(key) {
+        let launcher = self.launcher_keys.contains(key) || launcher_of(&[key]).is_some();
+        if launcher || self.ignored.contains(key) {
             return None;
         }
         self.exact
@@ -56,6 +62,10 @@ impl Rules {
     pub fn build(claims: &[Claim]) -> Self {
         let mut rules = Self::default();
         for claim in claims {
+            if let Some(launcher) = launcher_of(&claim.chosen) {
+                rules.launchers.insert(claim.game, launcher);
+                rules.launcher_keys.extend(claim.chosen.iter().cloned());
+            }
             for key in &claim.chosen {
                 if claim.ignored {
                     rules.ignored.insert(key.clone());
@@ -203,6 +213,65 @@ fn is_unity_data(path: &str, all: &HashSet<String>) -> bool {
     let path = path.to_lowercase();
     path.match_indices("_data\\")
         .any(|(at, _)| all.contains(&format!("{}.exe", &path[..at])))
+}
+
+/// The programs of Steam, Battle.net and Epic Games themselves: the launcher,
+/// the file, and the folder it has to be in, empty when the name says enough.
+const LAUNCHER_PROGRAMS: [(&str, &str, &str); 23] = [
+    ("Steam", "steam.exe", ""),
+    ("Steam", "steamservice.exe", ""),
+    ("Steam", "steamwebhelper.exe", ""),
+    ("Steam", "steamerrorreporter.exe", ""),
+    ("Steam", "steamerrorreporter64.exe", ""),
+    ("Steam", "gameoverlayui.exe", ""),
+    ("Steam", "gameoverlayui64.exe", ""),
+    ("Steam", "streaming_client.exe", ""),
+    ("Steam", "steamsysinfo.exe", ""),
+    ("Battle.net", "battle.net.exe", ""),
+    ("Battle.net", "battle.net launcher.exe", ""),
+    ("Battle.net", "battle.net helper.exe", ""),
+    ("Battle.net", "blizzardbrowser.exe", ""),
+    ("Battle.net", "blizzarderror.exe", ""),
+    ("Battle.net", "agent.exe", r"\battle.net\agent\"),
+    ("Epic Games", "epicgameslauncher.exe", ""),
+    ("Epic Games", "epicwebhelper.exe", ""),
+    ("Epic Games", "epiconlineservices.exe", ""),
+    ("Epic Games", "epiconlineserviceshost.exe", ""),
+    ("Epic Games", "epiconlineservicesuserhelper.exe", ""),
+    ("Epic Games", "eosoverlayrenderer-win64-shipping.exe", ""),
+    (
+        "Epic Games",
+        "crashreportclient.exe",
+        r"\epic games\launcher\",
+    ),
+    (
+        "Epic Games",
+        "unrealcefsubprocess.exe",
+        r"\epic games\launcher\",
+    ),
+];
+
+/// The launcher this program belongs to, if it is one of a launcher's. Such a
+/// program is not a game, even when the player made a game of it: it is never
+/// counted, shown as played, nor in the way of an update. Only the program says
+/// so, never the name of the game.
+///
+/// `spellings` are all the paths known for one program, as `path::keys_for`
+/// gives them: through a link or with short names, the folder of its launcher
+/// may only show in one of them.
+pub fn launcher_of<S: AsRef<str>>(spellings: &[S]) -> Option<&'static str> {
+    let mut spellings = spellings.iter();
+    spellings.find_map(|path| launcher_at(path.as_ref()))
+}
+
+fn launcher_at(path: &str) -> Option<&'static str> {
+    let path = normalize(path);
+    let (folder, file) = path.rsplit_once('\\')?;
+    let folder = format!("\\{folder}\\");
+    LAUNCHER_PROGRAMS
+        .iter()
+        .find(|(_, name, place)| *name == file && folder.contains(place))
+        .map(|(launcher, ..)| *launcher)
 }
 
 /// Stores, launchers, updaters, installers, crash reporters, anti-cheat and
@@ -497,6 +566,43 @@ mod tests {
             r"Redistribution Wars\Wars.exe",
         ] {
             assert!(!is_helper(file), "{file}");
+        }
+    }
+
+    #[test]
+    fn the_programs_of_the_launchers_are_known_by_name_and_place() {
+        for (path, launcher) in [
+            (r"D:\Boutiques\Steam.exe", "Steam"),
+            (r"c:\x\steam\bin\cef\steamwebhelper.exe", "Steam"),
+            (r"c:\x\gameoverlayui64.exe", "Steam"),
+            (r"c:\x\Battle.net\Battle.net.exe", "Battle.net"),
+            (r"c:\x\Battle.net Launcher.exe", "Battle.net"),
+            (
+                r"c:\data\Battle.net\Agent\Agent.1234\Agent.exe",
+                "Battle.net",
+            ),
+            (r"c:\x\EpicGamesLauncher.exe", "Epic Games"),
+            (r"c:\x\EOSOverlayRenderer-Win64-Shipping.exe", "Epic Games"),
+            (
+                r"c:\x\Epic Games\Launcher\Engine\Binaries\Win64\UnrealCEFSubProcess.exe",
+                "Epic Games",
+            ),
+        ] {
+            assert_eq!(launcher_of(&[path]), Some(launcher), "{path}");
+        }
+        for path in [
+            r"c:\lune\lune.exe",
+            r"c:\lune\Agent.exe",
+            r"c:\x\Battle.net\Agent.exe",
+            r"c:\x\Epic Games\Lune\CrashReportClient.exe",
+            r"c:\x\Steam\steamapps\common\Lune\UnrealCEFSubProcess.exe",
+            r"c:\lune\Steam Tycoon.exe",
+            r"c:\lune\steamboat.exe",
+            r"c:\lune\Battle.net Story.exe",
+            // A title is not a program.
+            r"c:\steam.exe\lune.exe",
+        ] {
+            assert_eq!(launcher_of(&[path]), None, "{path}");
         }
     }
 

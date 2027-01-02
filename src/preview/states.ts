@@ -599,6 +599,13 @@ export const STATES: Record<string, State> = {
     })),
   ),
   uninstalled: alone("Jeu désinstallé", usual, { state: "uninstalled" }),
+  launcher: alone("Launcher ajouté auparavant", usual, {
+    state: "launcher",
+    launcher: "Battle.net",
+    source: null,
+    sourceId: null,
+    path: "D:\\Battle.net\\Battle.net.exe",
+  }),
   ignored: alone("Jeu ignoré", usual, { ignored: true }),
   dataIdle: dataState("au repos", { press: [] }),
   dataSaving: dataState("sauvegarde en cours", { press: ["#save-data"], save: "slow" }),

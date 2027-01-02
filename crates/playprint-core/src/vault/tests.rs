@@ -21,7 +21,7 @@ use crate::observe::{Clock, Foreground, Moment, Observer, ProcessId};
 use crate::sources::place::tests::junction;
 use crate::stats::Period;
 use crate::store::{CardChoice, Installing, Step as LaunchStep, Store, Theme};
-use crate::tracker::Status;
+use crate::tracker::{GameState, Status};
 
 const NOW: i64 = 1_800_000_000_000;
 const OPENING: u64 = 1;
@@ -320,6 +320,40 @@ fn watch(bench: &mut Bench, failing: Option<Step>) -> Disks {
 }
 
 const SAVING_STEPS: [Step; 4] = [Step::Snapshot, Step::Write, Step::Pictures, Step::Place];
+
+#[test]
+fn a_restored_entry_of_a_launcher_keeps_its_hours_and_counts_no_more() {
+    let old = Bench::new();
+    old.with(|tracker| tracker.finish_first_launch(true, None, None).unwrap());
+    // Accepted by an earlier version.
+    let launcher = old.exe("Battle.net");
+    let file = GameFile {
+        keys: crate::path::keys_for(&launcher).unwrap(),
+        path: launcher,
+    };
+    old.with(|tracker| {
+        let game = tracker.add_game("Lune Rousse", &file).unwrap().game;
+        let changes = [
+            Change::Open { game },
+            Change::StartSegment { start_utc_ms: NOW },
+            Change::Extend {
+                end_utc_ms: NOW + 60_000,
+                duration_ms: 60_000,
+            },
+            Change::Close,
+        ];
+        tracker.apply_as_before(&changes);
+    });
+    let saved = old.save("mine.playprint");
+
+    let new = Bench::new();
+    new.restore(&saved).unwrap();
+    new.with(|tracker| tracker.activate().unwrap());
+    new.play(Some("Battle.net"), 120);
+    assert_eq!(new.total_seconds(), 60);
+    let state = new.with(|tracker| tracker.overview(&Utc).unwrap().games[0].state);
+    assert_eq!(state, GameState::Launcher);
+}
 
 #[test]
 fn a_backup_brings_everything_to_another_pc() {
