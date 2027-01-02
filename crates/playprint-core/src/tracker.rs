@@ -3422,6 +3422,80 @@ mod tests {
         assert_eq!(bench.computer.0.lock().unwrap().looks, looks);
     }
 
+    /// Every program of the three launchers that may stay open without a game.
+    const LAUNCHERS: [&str; 9] = [
+        "Steam/steam.exe",
+        "Steam/bin/cef/steamwebhelper.exe",
+        "Common Files/Steam/steamservice.exe",
+        "Battle.net/Battle.net.exe",
+        "Battle.net/Agent/Agent.1234/Agent.exe",
+        "Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe",
+        "Epic Games/Launcher/Engine/Binaries/Win64/EpicWebHelper.exe",
+        "Epic Games/Launcher/Engine/Binaries/Win64/CrashReportClient.exe",
+        "Epic Games/Epic Online Services/EpicOnlineServicesHost.exe",
+    ];
+
+    /// What `open_game` answers when these programs run.
+    fn open_among(bench: &mut Bench, paths: &[&Path]) -> Option<String> {
+        let paths = paths.iter().map(|path| path.to_string_lossy().into());
+        bench.computer.0.lock().unwrap().programs = Some(paths.collect());
+        bench.tracker.open_game().unwrap()
+    }
+
+    #[test]
+    fn a_launcher_added_by_hand_is_counted_but_never_a_game_running() {
+        let mut bench = Bench::new();
+        let launcher = bench.exe("Battle.net/Battle.net.exe");
+        bench.add("Lune Rousse", &launcher);
+        bench.show(Some(&launcher), 60);
+        // Left behind other windows, as a launcher stays all day.
+        bench.show(None, 10);
+        assert_eq!(bench.tracker.running_game(), None);
+        assert_eq!(open_among(&mut bench, &[&launcher]), None);
+        // Its time is what it was before.
+        assert_eq!(bench.total(), 60);
+    }
+
+    #[test]
+    fn no_launcher_program_is_a_game_running_whatever_its_entry_is_called() {
+        let mut bench = Bench::new();
+        let programs = LAUNCHERS.map(|relative| bench.exe(relative));
+        for (number, program) in programs.iter().enumerate() {
+            bench.add(&format!("Invented {number}"), program);
+        }
+        for program in &programs {
+            bench.show(Some(program), 10);
+            assert_eq!(bench.tracker.running_game(), None, "{program:?}");
+            assert_eq!(open_among(&mut bench, &[program]), None, "{program:?}");
+        }
+        let all: Vec<&Path> = programs.iter().map(PathBuf::as_path).collect();
+        assert_eq!(open_among(&mut bench, &all), None);
+    }
+
+    #[test]
+    fn a_game_still_runs_beside_launchers_and_inside_their_folders() {
+        for relative in [
+            "Steam/steamapps/common/Lune Rousse/lune.exe",
+            "Epic Games/Lune Rousse/Binaries/Win64/CrashReportClient.exe",
+            "Battle.net/lune.exe",
+            "Lune Rousse/Agent.exe",
+        ] {
+            let mut bench = Bench::new();
+            let launcher = bench.exe("Steam/steam.exe");
+            let game = bench.exe(relative);
+            bench.add("Boutique", &launcher);
+            bench.add("Lune Rousse", &game);
+            // The launcher is in front last, and the game is still named.
+            bench.show(Some(&game), 10);
+            bench.show(Some(&launcher), 10);
+            let running = bench.tracker.running_game();
+            assert_eq!(running.as_deref(), Some("Lune Rousse"), "{relative}");
+            bench.computer.0.lock().unwrap().closed = true;
+            let open = open_among(&mut bench, &[&launcher, &game]);
+            assert_eq!(open.as_deref(), Some("Lune Rousse"), "{relative}");
+        }
+    }
+
     #[test]
     fn nothing_is_asked_about_new_versions_before_the_tracking_or_a_click() {
         let may = |bench: &Bench| bench.tracker.may_check_updates().unwrap();
