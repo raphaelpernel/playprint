@@ -49,6 +49,10 @@ export function groupOf(game: Game): Group {
 
 export const isPlayed = (game: Game) => game.sessions > 0;
 
+/** Whether a game that is no longer ignored counts again: a launcher never does. */
+export const isFollowedAgain = (game: Game, overview: { active: boolean }) =>
+  overview.active && game.state !== "launcher";
+
 export type Origin = SourceRow["source"] | "manual";
 
 export const originOf = (game: Game): Origin => game.source ?? "manual";
@@ -70,6 +74,8 @@ export function gameLine(game: Game): string {
       return `${origin} · à confirmer, rien n’est compté`;
     case "uninstalled":
       return `${origin} · désinstallé`;
+    case "launcher":
+      return `${origin} · launcher, non compté`;
     case "ready":
       return isPlayed(game)
         ? origin

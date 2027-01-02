@@ -27,7 +27,9 @@ export interface Game {
   /** Store that has this game; null if it was only added by hand. */
   source: SourceRow["source"] | null;
   sourceId: string | null;
-  state: "ready" | "confirm" | "shared" | "uninstalled";
+  state: "ready" | "confirm" | "shared" | "uninstalled" | "launcher";
+  /** Whose program its file is, when `state` is "launcher". */
+  launcher?: string | null;
 }
 
 export interface SourceRow {

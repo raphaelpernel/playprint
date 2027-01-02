@@ -12,7 +12,7 @@ import { ActivateButton } from "../ActivateButton";
 import { Cover } from "../Cover";
 import { useArt } from "../covers";
 import { clock, count, hourText, shortDuration } from "../format";
-import { isPlayed, ORIGINS, originOf, question } from "../gameText";
+import { isFollowedAgain, isPlayed, ORIGINS, originOf, question } from "../gameText";
 import { ChooseFile } from "../games/ChooseFile";
 import { useTotal } from "../games/GameCard";
 import { Icon } from "../icons";
@@ -50,7 +50,7 @@ export function GamePage(props: {
     act(
       () => setIgnored(game.id, !game.ignored),
       game.ignored
-        ? `${game.name} ${overview.active ? "est de nouveau suivi" : "n’est plus ignoré"}.`
+        ? `${game.name} ${isFollowedAgain(game, overview) ? "est de nouveau suivi" : "n’est plus ignoré"}.`
         : `${game.name} est ignoré. Ses heures sont conservées.`,
     );
 
@@ -161,6 +161,22 @@ export function GamePage(props: {
           >
             <strong>Ce jeu est ignoré.</strong> Son temps n’est plus compté. Ses heures
             passées sont conservées.
+          </Notice>
+        )}
+        {game.state === "launcher" && (
+          <Notice
+            tone="check"
+            action={
+              !game.ignored && (
+                <button type="button" className="button" onClick={ignore}>
+                  Ignorer ce jeu
+                </button>
+              )
+            }
+          >
+            <strong>{game.launcher} est un launcher, pas un jeu.</strong> Son temps n’est
+            plus compté. Les heures déjà comptées restent. Pour compter un jeu ici, choisis
+            son programme avec « Modifier le fichier ».
           </Notice>
         )}
         {asked && (

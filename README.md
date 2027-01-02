@@ -21,6 +21,7 @@ Lot 4, parts A, B, C and D: finds the games, tracks them every day, tells the ye
 - find the games installed by Steam and Epic, World of Warcraft and Diablo IV, from their local files;
 - add any other game from its open window or its `.exe`, whatever launcher or shortcut starts it;
 - leave launchers, updaters and other helpers out, and ask which file is the game when it is not sure;
+- never take Steam, Battle.net or the Epic Games Launcher for a game: they cannot be added as one, and one that an earlier version accepted no longer counts (its hours stay);
 - count the time that game spends in the foreground, with Playprint's window closed;
 - keep sessions in a local database;
 - pause and resume, from the screen or the notification icon; a pause lasts until you resume, even after a restart;
@@ -38,7 +39,7 @@ A request leaves only for a game you confirmed: you kept it in the first launch,
 
 ### Updates
 
-Playprint asks GitHub whether a new version exists, shortly after it starts, then once a day. **This is on by default for a new installation**: the switch is in the last step of the first launch and in Réglages. If you already used Playprint, it tells you once and asks nothing by itself before you answer. Nor does it before you activated the tracking or used "Vérifier maintenant", which always works. When you ask for an update, Playprint looks once at the programs that are open, to be sure that none of your games is: it keeps nothing of them.
+Playprint asks GitHub whether a new version exists, shortly after it starts, then once a day. **This is on by default for a new installation**: the switch is in the last step of the first launch and in Réglages. If you already used Playprint, it tells you once and asks nothing by itself before you answer. Nor does it before you activated the tracking or used "Vérifier maintenant", which always works. When you ask for an update, Playprint looks once at the programs that are open, to be sure that none of your games is: it keeps nothing of them. A launcher left open never holds an update back.
 
 The request is the same for everyone and says nothing about you or your games, not even your version. A new version is only announced inside the window, never during a game. Nothing is downloaded or installed without a click. Playprint only takes a higher version, from this repository's releases, signed with our key. It ends the session, copies your data, closes, installs and opens again. Whatever fails, the version you have goes on.
 

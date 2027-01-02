@@ -314,6 +314,58 @@ test("from Jeux, the back button still says Jeux and returns there", async () =>
   expect(document.activeElement).toBe(find(`#${card}`));
 });
 
+/** The first game of the list, made an entry whose program is a launcher's. */
+const launcherEntry = async (part: Partial<Overview["games"][number]> = {}) => {
+  const [first, ...rest] = overview.games;
+  const entry = {
+    ...first!,
+    state: "launcher" as const,
+    launcher: "Battle.net",
+    source: null,
+    ...part,
+  };
+  await change({ games: [entry, ...rest], recent: [], running: null });
+  await click("#nav-games");
+  return entry;
+};
+
+const card = (name: string) =>
+  [...document.querySelectorAll<HTMLElement>(".card, .game-open")].find((one) =>
+    one.textContent?.includes(name),
+  )!;
+
+test("a launcher's entry says in the list and on its page why it counts no more", async () => {
+  const never = { sessions: 0, totalMs: 0, lastPlayedUtcMs: null };
+  const { name, id } = await launcherEntry(never);
+  expect(card(name).textContent).toContain("Manuel · launcher, non compté");
+  await click(`#${card(name).id}`);
+  const notice = [...document.querySelectorAll(".notice")].find((one) =>
+    one.textContent?.includes("launcher"),
+  )!;
+  expect(notice.textContent).toContain(
+    "Battle.net est un launcher, pas un jeu. Son temps n’est plus compté. Les heures déjà comptées restent.",
+  );
+  expect(notice.querySelector("button")?.textContent).toBe("Ignorer ce jeu");
+  expect(document.querySelector(".band")).toBeNull();
+
+  await click(`[aria-label="Actions pour ${name}"]`);
+  await click(`#change-${id}`);
+  expect(need("[role=dialog], dialog").textContent).toContain(
+    `Ce programme est un launcher : Playprint ne le compte pas. Choisis celui de ${name}`,
+  );
+});
+
+test("an ignored launcher's entry keeps the reason, and is not said followed again", async () => {
+  const { name } = await launcherEntry();
+  await click(`#${card(name).id}`);
+  const [first, ...rest] = overview.games;
+  await change({ games: [{ ...first!, ignored: true }, ...rest] });
+  const notices = [...document.querySelectorAll(".notice")].map((one) => one.textContent);
+  expect(notices.join()).toContain("Battle.net est un launcher");
+  await click(".notice button");
+  expect(find(".announce")?.textContent).toBe(`${name} n’est plus ignoré.`);
+});
+
 /** A click of the mouse: `detail` is its place in a double or triple click. */
 const press = async (target: Element, detail: number) => {
   let allowed = true;
