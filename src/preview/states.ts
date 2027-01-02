@@ -437,6 +437,15 @@ export const STATES: Record<string, State> = {
     ...overviewOf(usual, live, STORES),
     status: { kind: "inGame", game: B },
   }),
+  // The pictures of the README, in `docs/images`: no game has a cover.
+  readme: {
+    ...usualState("Captures du README", {
+      ...overviewOf(usual, live, STORES),
+      status: { kind: "inGame", game: B },
+      nickname: "Zoé",
+    }),
+    drawn: {},
+  },
   waiting: usualState(
     "En attente",
     withStatus({ kind: "waiting", suspended: null }, {
