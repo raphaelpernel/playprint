@@ -14,7 +14,7 @@ use crate::history::{History, Span, history};
 use crate::observe::{Clock, Foreground, Moment, Observer, SystemEvent};
 use crate::path::{keys_for, normalize};
 use crate::report::{SessionRecord, local_day, report};
-use crate::rules::{Decision, Rules, decide, launcher_of};
+use crate::rules::{Decision, Rules, decide};
 use crate::share::{OpenCard, Reading, Rewind, ShareFigures, share_figures};
 use crate::sources::{Files, Scan, SourceId, SourceState, Title};
 use crate::stats::{Period, PeriodStats, days_of, period_stats};
@@ -770,7 +770,7 @@ impl Tracker {
                 let total = report.by_game.get(&game.id).copied().unwrap_or_default();
                 let title = game.title.as_ref();
                 // The clients of a known game go on counting beside that file.
-                let launcher = launcher_of(&game.path)
+                let launcher = (self.rules.launchers.get(&game.id).copied())
                     .filter(|_| !self.rules.known.values().any(|known| *known == game.id));
                 let state = match title {
                     _ if launcher.is_some() => GameState::Launcher,
@@ -1309,6 +1309,8 @@ mod tests {
     use super::*;
     use crate::detection::Detection;
     use crate::observe::ProcessId;
+    use crate::rules::launcher_of;
+    use crate::sources::place::tests::junction;
     use crate::sources::{Places, scan_all};
 
     /// The simulated computer, shared by the clock, the observer and the test.
@@ -3533,6 +3535,86 @@ mod tests {
         assert_eq!(bench.games()[0].launcher, None);
         bench.show(Some(&real), 62);
         assert_eq!(bench.total(), 120);
+    }
+
+    /// Another spelling of the folder, through a link.
+    fn linked(bench: &Bench, folder: &Path) -> PathBuf {
+        let link = bench.folder.path().join("Raccourci");
+        // A junction wants the target with backslashes only.
+        let folder: PathBuf = folder.components().collect();
+        junction(&link, &format!(r"\??\{}", folder.display()));
+        link
+    }
+
+    /// Another spelling of the folder, with the 8.3 names of Windows. `None` when
+    /// it has none: a disk that makes none, or names that are short already.
+    fn shortened(folder: &Path) -> Option<PathBuf> {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        use windows::core::PCWSTR;
+
+        let long: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = [0; 1024];
+        // SAFETY: `long` ends with a zero and both outlive the call.
+        let length = unsafe { GetShortPathNameW(PCWSTR(long.as_ptr()), Some(&mut short)) };
+        assert!((1..short.len()).contains(&(length as usize)));
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&short[..length as usize]));
+        (short != folder).then_some(short)
+    }
+
+    /// Programs known by the folder of their launcher only, and that folder.
+    const BY_THEIR_FOLDER: [(&str, &str); 2] = [
+        (
+            "Epic Games/Launcher",
+            "Engine/Binaries/Win64/CrashReportClient.exe",
+        ),
+        ("Battle.net/Agent", "Agent.1234/Agent.exe"),
+    ];
+
+    /// An entry stored under another spelling that does not name the launcher's
+    /// folder: counted by nothing, and every screen must know why.
+    fn assert_a_launcher_under_any_spelling(respell: fn(&Bench, &Path) -> Option<PathBuf>) {
+        for (folder, program) in BY_THEIR_FOLDER {
+            let mut bench = Bench::new();
+            let real = bench.exe(&format!("{folder}/{program}"));
+            let other = respell(&bench, &bench.folder.path().join(folder));
+            // "Battle.net" is a short name already.
+            let Some(stored) = other.map(|other| other.join(program)) else {
+                continue;
+            };
+            if launcher_of(&[stored.to_string_lossy()]).is_some() {
+                continue;
+            }
+            added_before(&mut bench, "Invented", &stored);
+
+            let check = |bench: &mut Bench| {
+                for seen in [&real, &stored] {
+                    bench.show(Some(seen), 10);
+                    assert_eq!(bench.tracker.running_game(), None, "{seen:?}");
+                    assert_eq!(open_among(bench, &[seen]), None, "{seen:?}");
+                }
+                let game = &bench.games()[0];
+                assert_eq!(game.state, GameState::Launcher, "{stored:?}");
+                assert!(game.launcher.is_some());
+                assert_eq!(bench.sessions(), (vec![], false));
+            };
+            check(&mut bench);
+
+            // Uninstalled, or its disk is away: the same answers.
+            std::fs::remove_dir_all(bench.folder.path().join(folder)).unwrap();
+            bench.restart();
+            check(&mut bench);
+        }
+    }
+
+    #[test]
+    fn a_launcher_stored_through_a_link_says_so() {
+        assert_a_launcher_under_any_spelling(|bench, folder| Some(linked(bench, folder)));
+    }
+
+    #[test]
+    fn a_launcher_stored_under_a_short_path_says_so() {
+        assert_a_launcher_under_any_spelling(|_, folder| shortened(folder));
     }
 
     #[test]

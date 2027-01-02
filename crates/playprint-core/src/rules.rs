@@ -21,6 +21,10 @@ pub struct Rules {
     /// Detected games whose file also belongs to another detected game.
     /// Nothing counts for them until the player chooses.
     pub shared: HashSet<GameId>,
+    /// Games whose chosen file is a launcher's, and every spelling of that
+    /// file. Both were resolved when it was chosen: nothing asks the disk.
+    pub launchers: HashMap<GameId, &'static str>,
+    launcher_keys: HashSet<String>,
 }
 
 /// What a game says about files, before games are compared.
@@ -44,7 +48,8 @@ pub struct TitleClaim {
 
 impl Rules {
     pub fn find(&self, key: &str) -> Option<GameId> {
-        if self.ignored.contains(key) || launcher_of(key).is_some() {
+        let launcher = self.launcher_keys.contains(key) || launcher_of(&[key]).is_some();
+        if launcher || self.ignored.contains(key) {
             return None;
         }
         self.exact
@@ -57,6 +62,10 @@ impl Rules {
     pub fn build(claims: &[Claim]) -> Self {
         let mut rules = Self::default();
         for claim in claims {
+            if let Some(launcher) = launcher_of(&claim.chosen) {
+                rules.launchers.insert(claim.game, launcher);
+                rules.launcher_keys.extend(claim.chosen.iter().cloned());
+            }
             for key in &claim.chosen {
                 if claim.ignored {
                     rules.ignored.insert(key.clone());
@@ -246,7 +255,16 @@ const LAUNCHER_PROGRAMS: [(&str, &str, &str); 23] = [
 /// program is not a game, even when the player made a game of it: it is never
 /// counted, shown as played, nor in the way of an update. Only the program says
 /// so, never the name of the game.
-pub fn launcher_of(path: &str) -> Option<&'static str> {
+///
+/// `spellings` are all the paths known for one program, as `path::keys_for`
+/// gives them: through a link or with short names, the folder of its launcher
+/// may only show in one of them.
+pub fn launcher_of<S: AsRef<str>>(spellings: &[S]) -> Option<&'static str> {
+    let mut spellings = spellings.iter();
+    spellings.find_map(|path| launcher_at(path.as_ref()))
+}
+
+fn launcher_at(path: &str) -> Option<&'static str> {
     let path = normalize(path);
     let (folder, file) = path.rsplit_once('\\')?;
     let folder = format!("\\{folder}\\");
@@ -570,7 +588,7 @@ mod tests {
                 "Epic Games",
             ),
         ] {
-            assert_eq!(launcher_of(path), Some(launcher), "{path}");
+            assert_eq!(launcher_of(&[path]), Some(launcher), "{path}");
         }
         for path in [
             r"c:\lune\lune.exe",
@@ -584,7 +602,7 @@ mod tests {
             // A title is not a program.
             r"c:\steam.exe\lune.exe",
         ] {
-            assert_eq!(launcher_of(path), None, "{path}");
+            assert_eq!(launcher_of(&[path]), None, "{path}");
         }
     }
 

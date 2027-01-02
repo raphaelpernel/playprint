@@ -79,7 +79,7 @@ pub fn list() -> OpenWindows {
 /// Never offered: this app, Windows' own programs and those of the launchers.
 fn is_left_out(key: &str, system: Option<&str>) -> bool {
     is_playprint(key)
-        || launcher_of(key).is_some()
+        || launcher_of(&[key]).is_some()
         || system.is_some_and(|root| is_inside(key, root))
 }
 

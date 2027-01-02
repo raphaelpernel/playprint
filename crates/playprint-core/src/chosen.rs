@@ -39,7 +39,7 @@ impl GameFile {
         }
         let keys = keys_for(path).map_err(StoreError::from)?;
         // Also behind a link: the key is what Windows would report.
-        if let Some(launcher) = keys.iter().find_map(|key| launcher_of(key)) {
+        if let Some(launcher) = launcher_of(&keys) {
             return Err(GameError::Launcher(launcher));
         }
         Ok(Self {
