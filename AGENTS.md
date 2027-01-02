@@ -18,7 +18,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 
 ## Commands
 
-Install the tools listed in `README.md`, then `npm ci`.
+Install the tools listed in `docs/DEVELOPMENT.md`, then `npm ci`.
 
 - Look at the screens: `npm run screens`, then http://localhost:1430/preview.html
 - Run in development: `npm run app:dev` (own identifier and data folder)
@@ -139,6 +139,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 - Product reference: the Playprint MVP brief (`Playprint-MVP.md`, in French). It is not stored in this repository.
 - Specs go in `docs/specs`, plans in `docs/plans`.
+- `README.md` is the page of players: in French, with "tu", in plain words, no lot nor developer's term. Change it when something that they see changes; what it says of the network says the same as `src/settings/leaves.ts`. Technical detail goes to `docs/DEVELOPMENT.md`, which also says how to take the pictures of `docs/images` again.
 - Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`. Reasons not to observe (pause, lock, sleep) live in `tracker.rs`.
 - Which file stands for which game is decided in `rules.rs` only, ignored games first. The readers in `sources/` only say what is installed, each on its own.
 - A program of Steam, Battle.net or Epic Games stands for no game, whoever chose it: `LAUNCHER_PROGRAMS` in `rules.rs` is the only list, read by program and never by title. `Rules::find` answers nothing for it (no time, never in the way of an update), `GameFile::check` refuses it, the open windows leave it out. An earlier entry keeps its hours (`GameState::Launcher`). A generic file name also needs the launcher's own folder, so that a game is never taken for one.
