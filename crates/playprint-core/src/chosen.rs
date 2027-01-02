@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::path::keys_for;
+use crate::rules::launcher_of;
 use crate::store::StoreError;
 use crate::tracker::GameError;
 
@@ -36,9 +37,14 @@ impl GameFile {
         if !path.is_file() {
             return Err(GameError::Missing);
         }
+        let keys = keys_for(path).map_err(StoreError::from)?;
+        // Also behind a link: the key is what Windows would report.
+        if let Some(launcher) = keys.iter().find_map(|key| launcher_of(key)) {
+            return Err(GameError::Launcher(launcher));
+        }
         Ok(Self {
             path: path.to_path_buf(),
-            keys: keys_for(path).map_err(StoreError::from)?,
+            keys,
         })
     }
 }
