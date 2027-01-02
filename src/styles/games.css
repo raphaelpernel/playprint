@@ -1,0 +1,353 @@
+.games {
+  max-width: 1880px;
+}
+
+.games h1:focus {
+  outline: none;
+}
+
+/* The row centres the capitals of the title on the digits of its count, not
+   their line boxes. The count then goes down by one pixel: most letters of a
+   title are lowercase, and the eye reads them lower than the capital. */
+.games-top h1,
+.games-top .tally {
+  text-box: trim-both cap alphabetic;
+}
+
+.games-top .tally {
+  display: grid;
+  align-content: center;
+  height: 26px;
+  translate: 0 1px;
+}
+
+.games section {
+  margin-top: 36px;
+}
+
+.games section > h2 {
+  margin-bottom: 14px;
+  font-size: 20px;
+}
+
+.games-top {
+  position: relative;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  height: 44px;
+}
+
+.games-actions {
+  display: flex;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.tally {
+  padding: 0 11px;
+  border-radius: 13px;
+  color: var(--nav-active-text);
+  background: var(--nav-active);
+  font: 700 13.5px/26px var(--ui);
+  letter-spacing: 0;
+}
+
+.games > .notice {
+  margin-top: 16px;
+}
+
+.games > .announce {
+  margin-top: 12px;
+}
+
+.tools {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 516fr) minmax(184px, 216fr) minmax(212px, 212fr);
+  gap: 16px;
+  margin-top: 25px;
+}
+
+.games .tools ~ section:first-of-type:has(.sr-only) {
+  margin-top: 24px;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 20px;
+}
+
+/* A game */
+
+.card {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 229 / 276;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 15px;
+  color: var(--art-muted);
+  background: var(--art-panel);
+  text-align: left;
+}
+
+/* Over the picture, whose edge would show around a real border. */
+.card::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--art-border);
+  border-radius: inherit;
+  content: "";
+  pointer-events: none;
+  transition: border-color var(--quick);
+}
+
+.card:hover::after {
+  border-color: var(--art-border-hover);
+}
+
+.card[data-playing]::after {
+  border: 2px solid var(--action);
+}
+
+.card .cover {
+  position: absolute;
+  inset: 0 0 92px;
+  font-size: 56px;
+}
+
+.card .cover img {
+  transition:
+    opacity var(--quick),
+    scale var(--smooth);
+}
+
+.card:hover .cover img {
+  scale: 1.03;
+}
+
+/* The picture melts into the solid part that carries the words. */
+.card .cover::after {
+  position: absolute;
+  inset: auto 0 0;
+  height: 56px;
+  background: linear-gradient(transparent, var(--art-panel));
+  content: "";
+}
+
+.card-text {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  gap: 1px;
+  height: 92px;
+  padding: 0 15px 14px;
+  background: var(--art-panel);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.card-text > * {
+  min-width: 0;
+}
+
+.card-top,
+.card-bottom {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.card strong {
+  color: var(--art-text);
+  font: 700 18.5px/26px var(--headline);
+  letter-spacing: -0.03em;
+}
+
+.card b {
+  color: var(--art-text);
+  font-size: 14.5px;
+}
+
+.card-live {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+  color: var(--art-playing);
+  font-weight: 700;
+}
+
+.card-bottom {
+  margin-top: 4px;
+}
+
+.card-bottom svg {
+  color: var(--art-icon);
+}
+
+.card-last,
+.card-timer {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.card-timer {
+  color: var(--art-playing);
+  font-weight: 700;
+}
+
+/* A game on one line */
+
+.rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 6px 20px;
+  margin-left: -8px;
+}
+
+.quiet-text {
+  color: var(--text-muted);
+}
+
+.games .quiet-text {
+  margin: -8px 0 14px;
+}
+
+.game-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+
+.game-open {
+  display: flex;
+  flex: 1;
+  gap: 14px;
+  align-items: center;
+  min-width: 0;
+  min-height: 72px;
+  padding: 8px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+  transition: background-color var(--quick);
+}
+
+.game-open:hover {
+  background: var(--hover);
+}
+
+.game-open .cover {
+  flex: none;
+  width: 40px;
+  height: 56px;
+  border-radius: 6px;
+  font-size: 17px;
+}
+
+.game-open .cover::after {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--art-border);
+  border-radius: inherit;
+  content: "";
+}
+
+.game-words {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 19px;
+}
+
+.game-words strong {
+  font-size: 15.5px;
+  line-height: 22px;
+}
+
+/* Questions first: they stop a game from being counted. */
+
+.questions {
+  padding: 18px 20px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--panel);
+}
+
+.games section.questions {
+  margin-top: 24px;
+}
+
+.games .questions > h2 {
+  margin-bottom: 4px;
+}
+
+.questions .game-open {
+  padding-left: 0;
+}
+
+.questions .game-open:hover {
+  background: none;
+}
+
+.questions .game-open:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.questions li + li {
+  border-top: 1px solid var(--border);
+}
+
+.questions .quiet-text {
+  max-width: 90ch;
+  margin: 0 0 6px;
+}
+
+.questions .link {
+  min-height: 36px;
+}
+
+.fold {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+.fold > svg {
+  transition: rotate var(--quick);
+}
+
+.fold[aria-expanded="true"] > svg {
+  rotate: 90deg;
+}
+
+.nothing {
+  max-width: 460px;
+  padding: 56px 0 24px;
+}
+
+.nothing p {
+  margin-top: 10px;
+}
+
+.nothing .button {
+  margin-top: 20px;
+}

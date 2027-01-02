@@ -1,0 +1,106 @@
+/* Every colour, named by role: light, then dark. `color-scheme` picks the side,
+   so the right one is there before any script runs. The two backgrounds are
+   repeated in `src-tauri/src/window.rs`, for the time before the page. */
+:root {
+  color-scheme: light dark;
+
+  --canvas: light-dark(#f7f9fd, #090b11);
+  --sidebar: light-dark(#ffffff, #0f121b);
+  --panel: light-dark(#ffffff, #131822);
+  --tracking: light-dark(#f5f8ff, #131925);
+  --control: light-dark(#e4ecfb, #2a3244);
+  --control-hover: light-dark(#d5e1f8, #364057);
+  --hover: light-dark(#eff3fa, #191f2c);
+  --nav-active: light-dark(#e3ecff, #1e2f58);
+  --nav-active-text: light-dark(#123fbd, #f7fbff);
+  --picker: light-dark(#f0f5ff, #111725);
+  --picker-active: light-dark(#ffffff, #34425b);
+
+  --text: light-dark(#101932, #f6f8ff);
+  --text-body: light-dark(#303e58, #dfe4f0);
+  --text-muted: light-dark(#55617a, #a6b0c3);
+  --action: light-dark(#174fe2, #90caff);
+  --unit: light-dark(#225cf4, #91b7ff);
+  --primary: light-dark(#174fe2, #c2e2ff);
+  --primary-hover: light-dark(#113fbb, #dcefff);
+  --on-primary: light-dark(#ffffff, #0b1426);
+
+  --border: light-dark(#d9e1ef, #272d39);
+  --border-strong: light-dark(#7d8ba5, #66738b);
+  --grid: light-dark(#dbe2ee, #252b38);
+  --track: light-dark(#e0e6ef, #262d3b);
+  --focus: light-dark(#174fe2, #90caff);
+
+  --waiting: light-dark(#174fe2, #90caff);
+  --playing: light-dark(#007359, #56f6c1);
+  --paused: light-dark(#985b00, #ffd274);
+  --error: light-dark(#bb2241, #ff8993);
+  --danger: light-dark(#bb2241, #ff8993);
+  --danger-hover: light-dark(#9c1a35, #ffa5ad);
+  --on-danger: light-dark(#ffffff, #2a0910);
+
+  --series-1: light-dark(#225cf4, #538bff);
+  --series-2: light-dark(#8442e5, #b78aff);
+  --series-3: light-dark(#e4315f, #ff7c8d);
+  --series-others: light-dark(#7a869b, #78859c);
+
+  /* The shared card: porcelain, then cobalt. It is an image of its own, whose
+     theme can differ from the one of the app. */
+  --card: light-dark(#f2f4f7, #0a2ed0);
+  --card-text: light-dark(#101932, #ffffff);
+  --card-muted: light-dark(#4a566d, #d3deff);
+  --card-unit: light-dark(#0b3fd9, #bfe6ff);
+  --card-symbol: light-dark(#073bf1, #ffffff);
+  --card-tile: light-dark(#263fa8, #071f93);
+  --card-1: light-dark(#1453ee, #a9f4ff);
+  --card-2: light-dark(#c2410c, #ffbf1f);
+  --card-3: light-dark(#00765a, #35ff8a);
+  --card-others: light-dark(#686d79, #c3b9bd);
+  --card-quiet: light-dark(#7485ad, #b4c8ff);
+
+  /* On a game picture: the same in both themes. */
+  --art: #263fa8;
+  --art-panel: #0c1623;
+  --art-text: #f6f8ff;
+  --art-playing: #56f6c1;
+  --art-muted: #b9c4d8;
+  --art-icon: #8fb4ff;
+  --art-border: light-dark(#10193229, #ffffff24);
+  --art-border-hover: light-dark(#10193280, #ffffff80);
+  --art-control: #f6f8ff;
+  --art-on-control: #0d1321;
+  /* How much of the page colour lies between a picture and what is written on it.
+     `contrast.test.ts` computes both against a white and a black picture. */
+  --veil-text: 88%;
+  --veil-bar: 70%;
+  --behind-dialog: light-dark(#10193252, #00000099);
+  --close-hover: #c42b1c;
+  --on-close-hover: #ffffff;
+
+  --headline: "Space Grotesk", "Segoe UI", sans-serif;
+  --ui: "Inter", "Segoe UI", system-ui, sans-serif;
+  --quick: 160ms ease-out;
+  --smooth: 220ms ease-out;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --empreinte: url("../assets/empreinte-light.webp");
+  --waves: url("../assets/waves-light.svg");
+  --fade-down: linear-gradient(180deg, #f7f9fdc7 0%, #f7f9fd4a 18%, #f7f9fd00 36%, #f7f9fd00 68%, #f7f9fdeb 91%, #f7f9fd 100%);
+  --fade-side: linear-gradient(90deg, #f7f9fd 0%, #f7f9fdfc 25%, #f7f9fdeb 36%, #f7f9fdbd 41%, #f7f9fd1c 50%, #f7f9fd00 68%);
+  --logo-from: #00a5ff;
+  --logo-middle: #1259fa;
+  --logo-to: #3433ee;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --empreinte: url("../assets/empreinte-dark.webp");
+  --waves: url("../assets/waves-dark.svg");
+  --fade-down: linear-gradient(180deg, #090b11de 0%, #090b1161 18%, #090b1105 36%, #090b1100 67%, #090b11e6 90%, #090b11 100%);
+  --fade-side: linear-gradient(90deg, #090b11 0%, #090b11f7 25%, #090b11cc 37%, #090b113b 50%, #090b1100 68%);
+  --logo-from: #aeedff;
+  --logo-middle: #639dff;
+  --logo-to: #7974ff;
+}

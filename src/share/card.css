@@ -1,0 +1,30 @@
+.share-card {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: var(--card);
+}
+
+.share-card[data-card="light"] {
+  color-scheme: light;
+}
+
+.share-card[data-card="dark"] {
+  color-scheme: dark;
+}
+
+.share-card-empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--card-muted);
+  font: 400 16px/1.45 var(--ui);
+}
+
+.share-card-empty > :first-child {
+  color: var(--card-text);
+  font: 700 22px/1.25 var(--headline);
+  text-wrap: balance;
+}

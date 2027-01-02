@@ -1,0 +1,16 @@
+.preview-selector {
+  position: fixed;
+  z-index: 100;
+  bottom: 8px;
+  left: 50%;
+  display: flex;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 10px;
+  background: #000000b3;
+  transform: translateX(-50%);
+}
+
+.preview-selector select {
+  font: 13px system-ui;
+}

@@ -1,0 +1,73 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Playprint",
+  "identifier": "fr.playprint.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "Playprint",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "decorations": false,
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: http://cover.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "Playprint",
+    "copyright": "Playprint",
+    "shortDescription": "Tes jeux, tes heures, sur ce PC.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/images/side-100.bmp",
+        "headerImage": "installer/images/header-100.bmp",
+        "uninstallerHeaderImage": "installer/images/header-100.bmp",
+        "installerHooks": "installer/hooks.nsh",
+        "languages": [
+          "French"
+        ],
+        "customLanguageFiles": {
+          "French": "installer/French.nsh"
+        }
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ4RjM5MzJDMkU2OEExOUYKUldTZm9XZ3VMSlB6U0Y1S0V2Tmc0Uk5pNVI1dElvZmttbXlRaVNlRE03MWZnZnFYZXMwUkVrUmMK",
+      "endpoints": [
+        "https://github.com/raphaelpernel/playprint/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true
+    }
+  }
+}

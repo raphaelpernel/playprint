@@ -1,0 +1,625 @@
+/* `--u` is one pixel of the 1280 x 800 mockup, smaller in a smaller window.
+   The picture and the big figures follow it; small texts never do. */
+@property --u {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 1px;
+}
+
+.overview {
+  --u: min(1px, 0.125vh, calc(100cqi / 1056));
+}
+
+.empreinte {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: min(100%, 1056 * var(--u));
+  height: calc(448 * var(--u));
+  background:
+    var(--fade-down),
+    var(--fade-side),
+    var(--empreinte) right / auto 100%;
+}
+
+/* On a very wide window, the picture ends before the edge. */
+@container content (min-width: 1281px) {
+  .empreinte {
+    mask-image: linear-gradient(90deg, #000 82%, transparent);
+  }
+}
+
+/* The figures of the period that was left, until those of the new one. */
+.overview[data-stale] :is(.dates, .total, .counts, .columns, .empty-period) {
+  visibility: hidden;
+}
+
+.hero {
+  position: relative;
+  min-height: calc(378 * var(--u));
+}
+
+.hero-top {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.hero-tools {
+  display: flex;
+  gap: 12px;
+}
+
+.picker,
+.years {
+  display: flex;
+  height: 44px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  background: var(--picker);
+}
+
+.picker {
+  position: relative;
+}
+
+/* The background of the chosen period, which slides under the labels. */
+.picker-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 18px;
+  background: var(--picker-active);
+  transition:
+    translate var(--smooth),
+    width var(--smooth);
+}
+
+.picker label {
+  position: relative;
+  display: grid;
+  align-content: center;
+  place-items: center;
+  padding: 0 21px;
+  border-radius: 18px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background-color var(--quick);
+}
+
+.picker label:hover:not(:has(:checked)) {
+  background: var(--hover);
+}
+
+.picker label:has(:checked) {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.picker label:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Keeps the width of the bold label, so nothing moves with the choice. */
+.picker label::after {
+  height: 0;
+  overflow: hidden;
+  content: attr(data-label);
+  font-weight: 700;
+  visibility: hidden;
+}
+
+.years {
+  align-items: center;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.years button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  color: var(--text-body);
+  background: none;
+  transition: background-color var(--quick);
+}
+
+.years button:hover:not([aria-disabled="true"]) {
+  background: var(--hover);
+}
+
+.years button[aria-disabled="true"] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  margin-top: calc(55 * var(--u));
+}
+
+.dates svg,
+.counts svg {
+  color: var(--action);
+}
+
+.dates .since {
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+/* On its own line, away from the picture. The first line moves up instead of
+   pushing the rest down. */
+.dates:has(.since) {
+  margin-top: calc(55 * var(--u) - 23px);
+}
+
+.dates .since {
+  flex-basis: 100%;
+  padding-left: 32px;
+}
+
+/* Leaves the symbol alone, whatever the figures. */
+.total {
+  container-type: inline-size;
+  width: calc(100% - 625 * var(--u));
+  height: calc(120 * var(--u));
+  margin-top: calc(11 * var(--u));
+  margin-left: calc(-3 * var(--u));
+  color: var(--text);
+  font-family: var(--headline);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.total > span {
+  display: flex;
+  align-items: baseline;
+  height: 100%;
+  font-size: min(120 * var(--u), calc(100cqi / var(--ems)));
+  line-height: calc(126 * var(--u));
+  letter-spacing: -0.045em;
+}
+
+.total small {
+  margin: 0 0.24em 0 0.2em;
+  color: var(--unit);
+  font-size: 0.65em;
+}
+
+.total .last {
+  margin-right: 0;
+}
+
+.counts {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: calc(21 * var(--u));
+  font-size: 16px;
+}
+
+.counts > span {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+}
+
+.counts > span + span {
+  padding-left: 20px;
+  margin-left: 10px;
+  border-left: 1px solid var(--border);
+}
+
+.columns {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 494fr) minmax(0, 440fr);
+  gap: 42px;
+}
+
+.section-top {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.section-top > :last-child {
+  flex: none;
+  font-size: 13.5px;
+}
+
+.section-top p {
+  color: var(--text-muted);
+}
+
+.section-top .link {
+  font-weight: 700;
+}
+
+/* Chart */
+
+.chart.year {
+  grid-template-columns: 48px minmax(0, 1fr);
+}
+
+.chart {
+  position: relative;
+  display: grid;
+  grid-template-columns: 39px minmax(0, 1fr);
+  margin-top: 44px;
+}
+
+.plot,
+.scale {
+  position: relative;
+  height: max(130px, 184 * var(--u));
+}
+
+.scale span {
+  position: absolute;
+  right: 14px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  transform: translateY(50%);
+}
+
+.grid-line {
+  position: absolute;
+  right: 0;
+  left: 0;
+  border-top: 1px dashed var(--grid);
+}
+
+.grid-line:first-child {
+  border-top: 1px solid var(--border-strong);
+}
+
+.bars {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.bar {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  border-radius: 6px;
+  outline-offset: -1px;
+}
+
+.bar:hover,
+.bar.shown {
+  background: var(--hover);
+}
+
+.bar-value {
+  margin-bottom: 5px;
+  padding: 0 3px;
+  border-radius: 3px;
+  color: var(--text-body);
+  background: var(--canvas);
+  font-size: 12.5px;
+  line-height: 18px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+
+.bar:hover .bar-value,
+.bar.shown .bar-value {
+  background: none;
+}
+
+.stack {
+  display: flex;
+  flex: none;
+  flex-direction: column-reverse;
+  gap: 2px;
+  width: 61%;
+  max-width: 48px;
+  min-height: 3px;
+  transition: height var(--smooth);
+}
+
+.segment {
+  flex-basis: 0;
+  min-height: 1px;
+  border-radius: 5px;
+  background: var(--series);
+}
+
+.many .segment {
+  border-radius: 2px;
+}
+
+.many .stack {
+  width: 68%;
+}
+
+.bar-names {
+  grid-column: 2;
+  display: flex;
+  margin-top: 10px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.bar-names span {
+  display: flex;
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+@container content (max-width: 960px) {
+  .year .bar-names {
+    font-size: 11.5px;
+  }
+
+  .year .bar-value {
+    display: none;
+  }
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 28px;
+  margin-top: 22px;
+  font-size: 13.5px;
+}
+
+.legend li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  max-width: 140px;
+}
+
+.swatch {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--series);
+}
+
+.cut {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bubble {
+  position: absolute;
+  z-index: 5;
+  bottom: 40px;
+  width: 232px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px #0000002e;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.bubble > p {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.bubble li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.bubble li > :last-child {
+  flex: none;
+  margin-left: auto;
+  color: var(--text);
+}
+
+/* Top 3 */
+
+.ranking {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.rank {
+  display: grid;
+  grid-template-columns: minmax(84px, 126fr) minmax(0, 276fr);
+  gap: 19px;
+  width: 100%;
+  height: 87px;
+  padding: 0 18px 0 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  text-align: left;
+  user-select: none;
+  transition: border-color var(--quick);
+}
+
+/* The same answers as the cards of Jeux. */
+.rank:hover {
+  border-color: var(--art-border-hover);
+}
+
+.rank .cover img {
+  transition:
+    opacity var(--quick),
+    scale var(--smooth);
+}
+
+.rank:hover .cover img {
+  scale: 1.03;
+}
+
+.rank .cover {
+  position: relative;
+  font-size: 34px;
+}
+
+.rank-number {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  color: var(--art-text);
+  background: var(--art-panel);
+  font: 700 11.5px/17px var(--ui);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.rank-text {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-content: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.rank-text strong {
+  font-size: 16.2px;
+  letter-spacing: -0.03em;
+}
+
+.rank-text strong:nth-child(even),
+.rank-text span:nth-child(even) {
+  text-align: right;
+}
+
+.rank-text span:nth-child(even) {
+  color: var(--text-body);
+  font-weight: 700;
+}
+
+.progress {
+  display: block;
+  grid-column: 1 / -1;
+  height: 4px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+.progress span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--series);
+  transform-origin: left;
+  transition: width var(--smooth);
+}
+
+/* A narrow cover: the letters go over the number. */
+@container content (max-width: 960px) {
+  .rank .cover[data-art="none"] {
+    padding-bottom: 20px;
+    font-size: 30px;
+  }
+
+  .legend {
+    column-gap: 16px;
+  }
+}
+
+/* Nothing to show, or not readable */
+
+.message {
+  max-width: 380px;
+  margin-top: calc(75 * var(--u));
+}
+
+.message h2 {
+  font-size: 33px;
+  line-height: 1.15;
+}
+
+.message p {
+  margin-top: 14px;
+}
+
+.message .button {
+  margin-top: 24px;
+}
+
+.message .link {
+  margin-top: 16px;
+}
+
+.empty-period {
+  position: relative;
+}
+
+.quiet {
+  margin-top: 18px;
+  color: var(--text-muted);
+}
+
+.warning {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 12px 16px;
+  margin-bottom: 20px;
+  border: 1px solid var(--error);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.warning svg {
+  margin-top: 1px;
+  color: var(--error);
+}
+
+[data-series="0"] {
+  --series: var(--series-1);
+}
+
+[data-series="1"] {
+  --series: var(--series-2);
+}
+
+[data-series="2"] {
+  --series: var(--series-3);
+}
+
+[data-series="3"] {
+  --series: var(--series-others);
+}

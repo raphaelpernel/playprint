@@ -1,0 +1,55 @@
+{
+  "name": "playprint",
+  "private": true,
+  "version": "0.4.1",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "app:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
+    "app:build": "tauri build",
+    "app:build:test": "tauri build --no-bundle --config src-tauri/tauri.test.conf.json",
+    "app:setup:test": "tauri build --config src-tauri/tauri.test.conf.json",
+    "app:release": "node release/build.mjs",
+    "setup:check": "node release/look.mjs",
+    "update:build": "node release/try.mjs build",
+    "update:serve": "node release/try.mjs serve",
+    "update:try": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass.ps1 -Try",
+    "setup:pages": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass.ps1 -Pages",
+    "pages:probe": "powershell -NoProfile -MTA -ExecutionPolicy Bypass -File scripts/pass/test-real.ps1",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings",
+    "test": "vitest run && cargo test --workspace && npm run test:pass",
+    "test:pass": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass/test.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass/test-places.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass/test-try.ps1 && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass/test-pages.ps1",
+    "check": "npm run typecheck && npm run build && npm run lint && npm test",
+    "screens": "vite --port 1430",
+    "pass": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass.ps1",
+    "pass:tools": "cargo build --release -p playprint-core --example invented --example playing && cargo build --release -p playprint-test-window",
+    "pass:rehearse": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/pass/rehearse.ps1"
+  },
+  "dependencies": {
+    "@appica/icons-react": "^1.1.1",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "jsdom": "^29.1.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.79.0",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,90 @@
+/* The wizard is a classic Windows dialog: system font, system colours, system
+   controls. These values imitate Windows 11 in its light theme; --s is the DPI
+   scale. Nothing here is something NSIS has to be told to draw. */
+@font-face { font-family: "Space Grotesk"; font-weight: 700; src: url("../../../../src/fonts/SpaceGrotesk-Bold.woff2"); }
+body { margin: 0; background: #c9ced8; font-family: "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+
+.window { position: relative; border: 1px solid #8a8f98; background: #f0f0f0; color: #000; line-height: 1.25; }
+.window * { box-sizing: border-box; }
+.client { position: relative; overflow: hidden; }
+.client div:not(.toggle *):not(.bar *):not(.brand *) { position: absolute; }
+
+.caption { display: flex; align-items: center; background: #f3f3f3; }
+.caption .icon { flex: none; background-size: 100% 100%; }
+.caption .text { flex: 1; white-space: nowrap; }
+.caption .sys { position: relative; align-self: stretch; flex: none; }
+.sys::before { content: ""; position: absolute; left: 50%; top: 50%; width: calc(10px * var(--s)); height: calc(10px * var(--s)); transform: translate(-50%, -50%); }
+.sys.minimize::before { height: 1px; background: #000; }
+.sys.maximize::before { border: 1px solid #b4b4b4; }
+.sys.close::before { background:
+  linear-gradient(45deg, transparent calc(50% - .7px), #000 50%, transparent calc(50% + .7px)),
+  linear-gradient(-45deg, transparent calc(50% - .7px), #000 50%, transparent calc(50% + .7px)); }
+
+.header, .full { background: #fff; }
+.full .text, .full .title, .full .toggle { background: #fff; }
+.bitmap { background-size: 100% 100%; }
+.htitle { font-weight: 700; white-space: nowrap; }
+.hsub { white-space: nowrap; }
+.rule { border-top: 1px solid #c8c8c8; }
+.brand { color: #8a8a8a; }
+.brand div { display: inline-block; background: #f0f0f0; padding-right: calc(3px * var(--s)); }
+.title { font-size: calc(16px * var(--s)); font-weight: 700; overflow: hidden; }
+.text { white-space: pre-wrap; overflow: hidden; }
+.text.one { white-space: nowrap; }
+
+.button { display: flex; align-items: center; justify-content: center; white-space: nowrap;
+  background: #fdfdfd; border: 1px solid #d0d0d0; border-bottom-color: #bcbcbc; border-radius: calc(4px * var(--s)); }
+.button.primary { border: calc(2px * var(--s)) solid #0067c0; }
+.button.off { color: #a0a0a0; background: #f5f5f5; border-color: #dcdcdc; }
+.button.static { position: static; }
+
+.toggle { display: flex; align-items: center; gap: calc(5px * var(--s)); white-space: nowrap; }
+.toggle .mark { flex: none; width: calc(13px * var(--s)); height: calc(13px * var(--s)); border: 1px solid #8a8a8a; background: #fff; position: relative; }
+.toggle.check .mark { border-radius: calc(3px * var(--s)); }
+.toggle.radio .mark { border-radius: 50%; }
+.toggle.check.on .mark { background: #0067c0; border-color: #0067c0; }
+.toggle.check.on .mark::after { content: ""; position: absolute; left: 32%; top: 10%; width: 28%; height: 58%; border: solid #fff; border-width: 0 calc(1.5px * var(--s)) calc(1.5px * var(--s)) 0; transform: rotate(45deg); }
+.toggle.radio.on .mark { border: calc(4px * var(--s)) solid #0067c0; }
+.toggle.focus .label { outline: 1px dotted #000; outline-offset: 1px; }
+
+.group { border: 1px solid #dcdcdc; }
+.group::before { content: attr(data-label); position: absolute; left: calc(7px * var(--s)); top: -0.7em; background: #f0f0f0; padding: 0 calc(3px * var(--s)); }
+.field { background: #fff; border: 1px solid #e0e0e0; border-bottom-color: #8a8a8a; white-space: nowrap; overflow: hidden; padding-left: calc(4px * var(--s)); display: flex; align-items: center; }
+.field.off { background: #f0f0f0; border-color: #d0d0d0; }
+.bar { background: #e6e6e6; border: 1px solid #bcbcbc; }
+.bar .fill { height: 100%; background: #06b025; }
+
+.msg { position: absolute; left: 50%; top: 52%; transform: translate(-50%, -50%); background: #fff; border: 1px solid #8a8f98; box-shadow: 0 8px 28px #0000004d; }
+.msg .caption { background: #fff; }
+.mbody { display: flex; align-items: flex-start; }
+.msgicon { flex: none; border-radius: 50%; color: #fff; text-align: center; }
+.msgicon.none { display: none; }
+.msgicon.warn { background: #f2a900; }
+.msgicon.stop { background: #c42b1c; }
+.mtext { white-space: pre-wrap; }
+.mfoot { display: flex; justify-content: flex-end; background: #f0f0f0; }
+
+/* What a dark wizard would be, with a template of our own (not proposed): the
+   title bar, the backgrounds and the texts follow; push buttons and the progress
+   bar stay the light ones of Windows, check boxes go back to the classic look. */
+.dark, .dark .caption, .dark .header, .dark .full, .dark .full .text, .dark .full .title, .dark .full .toggle, .dark .brand div { background-color: #131822; color: #f6f8ff; }
+.dark .sys.minimize::before { background: #fff; }
+.dark .sys.close::before { filter: invert(1); }
+.dark .rule { border-color: #3a4152; }
+.dark .button { color: #000; }
+.dark .button.off { color: #8a8a8a; }
+.dark .toggle.check .mark { border-radius: 0; border: 2px inset #ddd; background: #fff; }
+.dark .toggle.check.on .mark::after { border-color: #000; }
+
+/* Comparison sheets */
+.sheet { width: 1900px; padding: 36px 40px 44px; background: #eef1f6; color: #101932; font-size: 16px; line-height: 1.45; }
+.sheet h1 { font: 700 30px "Space Grotesk", "Segoe UI"; margin: 0 0 4px; }
+.sheet h2 { font: 700 19px "Space Grotesk", "Segoe UI"; margin: 0 0 8px; }
+.sheet > p { margin: 0 0 24px; color: #55617a; }
+.grid { display: grid; grid-template-columns: repeat(3, 581px); gap: 26px 38px; }
+.grid figure { margin: 0; }
+.grid figcaption { margin-bottom: 7px; font-weight: 600; }
+.notes { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 30px; margin-top: 34px; }
+.notes section { background: #fff; border-radius: 10px; padding: 18px 20px; }
+.notes ul { margin: 0; padding-left: 18px; }
+.notes li { margin-bottom: 6px; }

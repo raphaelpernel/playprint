@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Playprint · installateur (maquette, données fictives)</title>
+<link rel="stylesheet" href="wizard.css">
+</head>
+<body>
+<script src="wizard.js"></script>
+<script src="pages.js"></script>
+<script src="sheet.js"></script>
+<script>
+// ?dir=a|b&page=<id>&dpi=96|144 draws one window alone; ?dir=a|b&sheet=1 the
+// comparison sheet; no query, the two sheets one after the other.
+const q = new URLSearchParams(location.search);
+const page = q.get("page");
+if (page) {
+  const spec = DIRECTIONS[q.get("dir")].find(([id]) => id === page)[2];
+  Wizard(+q.get("dpi") || 96)(document.body, spec);
+} else {
+  for (const dir of q.get("dir") ? [q.get("dir")] : ["a", "b"]) sheet(document.body, dir);
+}
+</script>
+</body>
+</html>
