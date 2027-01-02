@@ -314,11 +314,18 @@ test("from Jeux, the back button still says Jeux and returns there", async () =>
   expect(document.activeElement).toBe(find(`#${card}`));
 });
 
+/** The first game of the list and the others. */
+const firstGame = () => {
+  const [first, ...rest] = overview.games;
+  if (!first) throw new Error("No game");
+  return { first, rest };
+};
+
 /** The first game of the list, made an entry whose program is a launcher's. */
 const launcherEntry = async (part: Partial<Overview["games"][number]> = {}) => {
-  const [first, ...rest] = overview.games;
+  const { first, rest } = firstGame();
   const entry = {
-    ...first!,
+    ...first,
     state: "launcher" as const,
     launcher: "Battle.net",
     source: null,
@@ -329,19 +336,20 @@ const launcherEntry = async (part: Partial<Overview["games"][number]> = {}) => {
   return entry;
 };
 
-const card = (name: string) =>
-  [...document.querySelectorAll<HTMLElement>(".card, .game-open")].find((one) =>
+const card = (name: string) => {
+  const found = [...document.querySelectorAll<HTMLElement>(".card, .game-open")].find((one) =>
     one.textContent?.includes(name),
-  )!;
+  );
+  if (!found) throw new Error(`No card for ${name}`);
+  return found;
+};
 
 test("a launcher's entry says in the list and on its page why it counts no more", async () => {
   const never = { sessions: 0, totalMs: 0, lastPlayedUtcMs: null };
   const { name, id } = await launcherEntry(never);
   expect(card(name).textContent).toContain("Manuel · launcher, non compté");
   await click(`#${card(name).id}`);
-  const notice = [...document.querySelectorAll(".notice")].find((one) =>
-    one.textContent?.includes("launcher"),
-  )!;
+  const notice = need(".notice[data-tone=check]");
   expect(notice.textContent).toContain(
     "Battle.net est un launcher, pas un jeu. Son temps n’est plus compté. Les heures déjà comptées restent.",
   );
@@ -358,8 +366,8 @@ test("a launcher's entry says in the list and on its page why it counts no more"
 test("an ignored launcher's entry keeps the reason, and is not said followed again", async () => {
   const { name } = await launcherEntry();
   await click(`#${card(name).id}`);
-  const [first, ...rest] = overview.games;
-  await change({ games: [{ ...first!, ignored: true }, ...rest] });
+  const { first, rest } = firstGame();
+  await change({ games: [{ ...first, ignored: true }, ...rest] });
   const notices = [...document.querySelectorAll(".notice")].map((one) => one.textContent);
   expect(notices.join()).toContain("Battle.net est un launcher");
   await click(".notice button");
