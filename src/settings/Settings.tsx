@@ -15,7 +15,7 @@ import {
 } from "../api";
 import { ActivateButton } from "../ActivateButton";
 import { shortDuration } from "../format";
-import { gameLine, isPlayed } from "../gameText";
+import { gameLine, isFollowedAgain, isPlayed } from "../gameText";
 import { Icon } from "../icons";
 import { cardText } from "../shell/trackingText";
 import { statusDetail } from "../status";
@@ -346,7 +346,10 @@ function Ignored({ games, active }: { games: Game[]; active: boolean }) {
     setDone("");
     moving.current = true;
     setIgnored(game.id, false).then(
-      () => setDone(`${game.name} ${active ? "est de nouveau suivi" : "n’est plus ignoré"}.`),
+      () => {
+        const again = isFollowedAgain(game, { active });
+        setDone(`${game.name} ${again ? "est de nouveau suivi" : "n’est plus ignoré"}.`);
+      },
       (reason: unknown) => {
         moving.current = false;
         setFailure({ game: game.id, reason: String(reason) });

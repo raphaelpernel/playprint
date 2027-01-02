@@ -2,7 +2,7 @@ import { useDeferredValue, useEffect, useRef, useState, type ReactNode } from "r
 import { setIgnored, type Game, type Overview } from "../api";
 import { ActivateButton } from "../ActivateButton";
 import { count, hourText } from "../format";
-import { question, sourceLine, type Origin } from "../gameText";
+import { isFollowedAgain, question, sourceLine, type Origin } from "../gameText";
 import { Icon } from "../icons";
 import { statusDetail } from "../status";
 import { openSession } from "../timer";
@@ -169,7 +169,7 @@ function Content(props: {
       await setIgnored(game.id, !game.ignored);
       onDone(
         game.ignored
-          ? `${game.name} ${overview.active ? "est de nouveau suivi" : "n’est plus ignoré"}.`
+          ? `${game.name} ${isFollowedAgain(game, overview) ? "est de nouveau suivi" : "n’est plus ignoré"}.`
           : `${game.name} est ignoré. Ses heures sont conservées.`,
       );
     } catch (reason) {

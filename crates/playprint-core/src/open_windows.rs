@@ -17,7 +17,7 @@ use windows::core::BOOL;
 
 use crate::observe::Foreground;
 use crate::path::{is_inside, normalize};
-use crate::rules::is_helper;
+use crate::rules::{is_helper, launcher_of};
 use crate::windows::identify;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,10 +63,7 @@ pub fn list() -> OpenWindows {
             Foreground::None => continue,
         };
         let key = normalize(&path);
-        if seen.contains(&key)
-            || is_playprint(&key)
-            || system.as_ref().is_some_and(|root| is_inside(&key, root))
-        {
+        if seen.contains(&key) || is_left_out(&key, system.as_deref()) {
             continue;
         }
         list.windows.push(OpenWindow {
@@ -77,6 +74,13 @@ pub fn list() -> OpenWindows {
         seen.push(key);
     }
     list
+}
+
+/// Never offered: this app, Windows' own programs and those of the launchers.
+fn is_left_out(key: &str, system: Option<&str>) -> bool {
+    is_playprint(key)
+        || launcher_of(&[key]).is_some()
+        || system.is_some_and(|root| is_inside(key, root))
 }
 
 /// This app under any of its identities, and the program that draws its page.
@@ -136,6 +140,17 @@ mod tests {
         assert!(is_playprint(&normalize(&own.to_string_lossy())));
         assert!(is_playprint(r"c:\apps\playprint\playprint.exe"));
         assert!(!is_playprint(r"c:\jeux\playprint-test-window.exe"));
+    }
+
+    #[test]
+    fn a_launcher_is_not_offered_but_a_game_in_its_folder_is() {
+        let offered = |key: &str| !is_left_out(key, Some(r"c:\windows"));
+        assert!(!offered(r"c:\x\battle.net\battle.net.exe"));
+        assert!(!offered(r"c:\x\steam\bin\cef\steamwebhelper.exe"));
+        assert!(!offered(r"c:\windows\notepad.exe"));
+        assert!(offered(r"c:\x\steam\steamapps\common\lune\lune.exe"));
+        // Marked as probably not the game, but still offered.
+        assert!(offered(r"c:\lune\launcher.exe"));
     }
 
     #[test]

@@ -79,6 +79,8 @@ pub struct GameRow {
     /// The store's own identifier: the AppID for Steam.
     pub source_id: Option<String>,
     pub state: GameState,
+    /// Whose program the file of the game is, when `state` is `Launcher`.
+    pub launcher: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -92,6 +94,8 @@ pub enum GameState {
     Shared,
     /// Its store no longer has it on this PC. Its hours stay.
     Uninstalled,
+    /// Its file is a launcher's: nothing counts any more. Its hours stay.
+    Launcher,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,6 +179,8 @@ pub enum GameError {
     LongNickname,
     #[error("Choisis un fichier .exe.")]
     NotAnExe,
+    #[error("{0} est un launcher, pas un jeu : Playprint compte les jeux que tu lances avec.")]
+    Launcher(&'static str),
     #[error("Ce fichier est introuvable.")]
     Missing,
     #[error(
@@ -763,7 +769,11 @@ impl Tracker {
             .map(|game| {
                 let total = report.by_game.get(&game.id).copied().unwrap_or_default();
                 let title = game.title.as_ref();
+                // The clients of a known game go on counting beside that file.
+                let launcher = (self.rules.launchers.get(&game.id).copied())
+                    .filter(|_| !self.rules.known.values().any(|known| *known == game.id));
                 let state = match title {
+                    _ if launcher.is_some() => GameState::Launcher,
                     Some(title) if !title.installed => GameState::Uninstalled,
                     Some(_) if self.rules.shared.contains(&game.id) => GameState::Shared,
                     Some(title) if title.file.is_none() && game.path.is_empty() => {
@@ -788,6 +798,7 @@ impl Tracker {
                     source: title.map(|title| title.source.key()),
                     source_id: title.map(|title| title.id.clone()),
                     state,
+                    launcher,
                 }
             })
             .collect();
@@ -1279,6 +1290,14 @@ pub(crate) fn checked_nickname(name: &str) -> Result<Option<String>, GameError> 
     Ok(Some(shown.to_owned()))
 }
 
+/// What an earlier version wrote and this one no longer can.
+#[cfg(test)]
+impl Tracker {
+    pub(crate) fn apply_as_before(&mut self, changes: &[Change]) {
+        self.store.apply(changes).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -1290,6 +1309,8 @@ mod tests {
     use super::*;
     use crate::detection::Detection;
     use crate::observe::ProcessId;
+    use crate::rules::launcher_of;
+    use crate::sources::place::tests::junction;
     use crate::sources::{Places, scan_all};
 
     /// The simulated computer, shared by the clock, the observer and the test.
@@ -3420,6 +3441,220 @@ mod tests {
         let looks = bench.computer.0.lock().unwrap().looks;
         assert_eq!(open(&mut bench, &[&exe]), None);
         assert_eq!(bench.computer.0.lock().unwrap().looks, looks);
+    }
+
+    /// Every program of the three launchers that may stay open without a game.
+    const LAUNCHERS: [&str; 9] = [
+        "Steam/steam.exe",
+        "Steam/bin/cef/steamwebhelper.exe",
+        "Common Files/Steam/steamservice.exe",
+        "Battle.net/Battle.net.exe",
+        "Battle.net/Agent/Agent.1234/Agent.exe",
+        "Epic Games/Launcher/Portal/Binaries/Win64/EpicGamesLauncher.exe",
+        "Epic Games/Launcher/Engine/Binaries/Win64/EpicWebHelper.exe",
+        "Epic Games/Launcher/Engine/Binaries/Win64/CrashReportClient.exe",
+        "Epic Games/Epic Online Services/EpicOnlineServicesHost.exe",
+    ];
+
+    /// Games with a file or a folder that looks like a launcher's.
+    const NOT_LAUNCHERS: [&str; 5] = [
+        "Steam/steamapps/common/Lune Rousse/lune.exe",
+        "Epic Games/Lune Rousse/Binaries/Win64/CrashReportClient.exe",
+        "Battle.net/lune.exe",
+        "Lune Rousse/Agent.exe",
+        "Lune Rousse/Steam Tycoon.exe",
+    ];
+
+    /// What `open_game` answers when these programs run.
+    fn open_among(bench: &mut Bench, paths: &[&Path]) -> Option<String> {
+        let paths = paths.iter().map(|path| path.to_string_lossy().into());
+        bench.computer.0.lock().unwrap().programs = Some(paths.collect());
+        bench.tracker.open_game().unwrap()
+    }
+
+    /// An entry that an earlier version accepted: written as it wrote it.
+    fn added_before(bench: &mut Bench, name: &str, path: &Path) -> GameId {
+        let file = GameFile {
+            path: path.to_path_buf(),
+            keys: crate::path::keys_for(path).unwrap(),
+        };
+        bench.tracker.add_game(name, &file).unwrap().game
+    }
+
+    #[test]
+    fn a_launcher_added_before_is_never_a_game_again() {
+        let mut bench = Bench::new();
+        let programs = LAUNCHERS.map(|relative| bench.exe(relative));
+        for (number, program) in programs.iter().enumerate() {
+            added_before(&mut bench, &format!("Invented {number}"), program);
+        }
+        for program in &programs {
+            bench.show(Some(program), 10);
+            let overview = bench.tracker.overview(&Utc).unwrap();
+            assert_eq!((overview.running, overview.recent.len()), (None, 0));
+            assert_eq!(bench.tracker.running_game(), None, "{program:?}");
+            assert_eq!(open_among(&mut bench, &[program]), None, "{program:?}");
+        }
+        let all: Vec<&Path> = programs.iter().map(PathBuf::as_path).collect();
+        assert_eq!(open_among(&mut bench, &all), None);
+        let games = bench.games();
+        assert!(games.iter().all(|game| game.state == GameState::Launcher));
+        let names: Vec<_> = games.iter().filter_map(|game| game.launcher).collect();
+        assert_eq!(names.len(), LAUNCHERS.len());
+        assert!(names.contains(&"Steam") && names.contains(&"Battle.net"));
+        assert!(names.contains(&"Epic Games"));
+    }
+
+    #[test]
+    fn the_hours_of_a_launcher_stay_and_its_open_session_ends_as_recorded() {
+        let mut bench = Bench::new();
+        let launcher = bench.exe("Battle.net/Battle.net.exe");
+        let game = added_before(&mut bench, "Lune Rousse", &launcher);
+        // What the earlier version left when it was replaced, mid session.
+        let now = bench.computer.0.lock().unwrap().now.utc_ms;
+        bench.tracker.apply_as_before(&[
+            Change::Open { game },
+            Change::StartSegment {
+                start_utc_ms: now - 90_000,
+            },
+            Change::Extend {
+                end_utc_ms: now - 30_000,
+                duration_ms: 60_000,
+            },
+        ]);
+        bench.restart();
+        assert_eq!(bench.sessions(), (vec![60], false));
+        bench.show(Some(&launcher), 300);
+        assert_eq!(bench.sessions(), (vec![60], false));
+        assert_eq!((bench.total(), bench.games()[0].total_ms), (60, 60_000));
+
+        // With the program of a real game, it counts again.
+        let real = bench.exe("lune.exe");
+        bench.tracker.change_path(game, &real).unwrap();
+        assert_eq!(bench.games()[0].state, GameState::Ready);
+        assert_eq!(bench.games()[0].launcher, None);
+        bench.show(Some(&real), 62);
+        assert_eq!(bench.total(), 120);
+    }
+
+    /// Another spelling of the folder, through a link.
+    fn linked(bench: &Bench, folder: &Path) -> PathBuf {
+        let link = bench.folder.path().join("Raccourci");
+        // A junction wants the target with backslashes only.
+        let folder: PathBuf = folder.components().collect();
+        junction(&link, &format!(r"\??\{}", folder.display()));
+        link
+    }
+
+    /// Another spelling of the folder, with the 8.3 names of Windows. `None` when
+    /// it has none: a disk that makes none, or names that are short already.
+    fn shortened(folder: &Path) -> Option<PathBuf> {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        use windows::core::PCWSTR;
+
+        let long: Vec<u16> = folder.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = [0; 1024];
+        // SAFETY: `long` ends with a zero and both outlive the call.
+        let length = unsafe { GetShortPathNameW(PCWSTR(long.as_ptr()), Some(&mut short)) };
+        assert!((1..short.len()).contains(&(length as usize)));
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&short[..length as usize]));
+        (short != folder).then_some(short)
+    }
+
+    /// Programs known by the folder of their launcher only, and that folder.
+    const BY_THEIR_FOLDER: [(&str, &str); 2] = [
+        (
+            "Epic Games/Launcher",
+            "Engine/Binaries/Win64/CrashReportClient.exe",
+        ),
+        ("Battle.net/Agent", "Agent.1234/Agent.exe"),
+    ];
+
+    /// An entry stored under another spelling that does not name the launcher's
+    /// folder: counted by nothing, and every screen must know why.
+    fn assert_a_launcher_under_any_spelling(respell: fn(&Bench, &Path) -> Option<PathBuf>) {
+        for (folder, program) in BY_THEIR_FOLDER {
+            let mut bench = Bench::new();
+            let real = bench.exe(&format!("{folder}/{program}"));
+            let other = respell(&bench, &bench.folder.path().join(folder));
+            // "Battle.net" is a short name already.
+            let Some(stored) = other.map(|other| other.join(program)) else {
+                continue;
+            };
+            if launcher_of(&[stored.to_string_lossy()]).is_some() {
+                continue;
+            }
+            added_before(&mut bench, "Invented", &stored);
+
+            let check = |bench: &mut Bench| {
+                for seen in [&real, &stored] {
+                    bench.show(Some(seen), 10);
+                    assert_eq!(bench.tracker.running_game(), None, "{seen:?}");
+                    assert_eq!(open_among(bench, &[seen]), None, "{seen:?}");
+                }
+                let game = &bench.games()[0];
+                assert_eq!(game.state, GameState::Launcher, "{stored:?}");
+                assert!(game.launcher.is_some());
+                assert_eq!(bench.sessions(), (vec![], false));
+            };
+            check(&mut bench);
+
+            // Uninstalled, or its disk is away: the same answers.
+            std::fs::remove_dir_all(bench.folder.path().join(folder)).unwrap();
+            bench.restart();
+            check(&mut bench);
+        }
+    }
+
+    #[test]
+    fn a_launcher_stored_through_a_link_says_so() {
+        assert_a_launcher_under_any_spelling(|bench, folder| Some(linked(bench, folder)));
+    }
+
+    #[test]
+    fn a_launcher_stored_under_a_short_path_says_so() {
+        assert_a_launcher_under_any_spelling(|_, folder| shortened(folder));
+    }
+
+    #[test]
+    fn a_launcher_is_refused_as_a_file_of_a_game() {
+        let mut bench = Bench::new();
+        for relative in LAUNCHERS {
+            let program = bench.exe(relative);
+            let refused = bench.tracker.add_path("Lune Rousse", &program);
+            assert!(matches!(refused, Err(GameError::Launcher(_))), "{relative}");
+        }
+        assert!(bench.games().is_empty());
+        let real = bench.exe("lune.exe");
+        let game = bench.add("Lune Rousse", &real);
+        let launcher = bench.exe("Battle.net/Battle.net.exe");
+        let refused = bench.tracker.change_path(game, &launcher).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "Battle.net est un launcher, pas un jeu : Playprint compte les jeux que tu lances avec."
+        );
+        bench.show(Some(&real), 62);
+        assert_eq!(bench.total(), 60);
+    }
+
+    #[test]
+    fn a_game_that_looks_like_a_launcher_is_accepted_and_counted() {
+        for relative in NOT_LAUNCHERS {
+            let mut bench = Bench::new();
+            let launcher = bench.exe("Steam/steam.exe");
+            let game = bench.exe(relative);
+            added_before(&mut bench, "Boutique", &launcher);
+            bench.add("Lune Rousse", &game);
+            bench.show(Some(&game), 10);
+            bench.show(Some(&launcher), 10);
+            let running = bench.tracker.running_game();
+            assert_eq!(running.as_deref(), Some("Lune Rousse"), "{relative}");
+            bench.computer.0.lock().unwrap().closed = true;
+            let open = open_among(&mut bench, &[&launcher, &game]);
+            assert_eq!(open.as_deref(), Some("Lune Rousse"), "{relative}");
+            assert_eq!(bench.total(), 10, "{relative}");
+        }
     }
 
     #[test]
