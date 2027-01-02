@@ -3511,15 +3511,15 @@ mod tests {
         // What the earlier version left when it was replaced, mid session.
         let now = bench.computer.0.lock().unwrap().now.utc_ms;
         bench.tracker.apply_as_before(&[
-                Change::Open { game },
-                Change::StartSegment {
-                    start_utc_ms: now - 90_000,
-                },
-                Change::Extend {
-                    end_utc_ms: now - 30_000,
-                    duration_ms: 60_000,
-                },
-            ]);
+            Change::Open { game },
+            Change::StartSegment {
+                start_utc_ms: now - 90_000,
+            },
+            Change::Extend {
+                end_utc_ms: now - 30_000,
+                duration_ms: 60_000,
+            },
+        ]);
         bench.restart();
         assert_eq!(bench.sessions(), (vec![60], false));
         bench.show(Some(&launcher), 300);

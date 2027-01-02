@@ -230,8 +230,16 @@ const LAUNCHER_PROGRAMS: [(&str, &str, &str); 23] = [
     ("Epic Games", "epiconlineserviceshost.exe", ""),
     ("Epic Games", "epiconlineservicesuserhelper.exe", ""),
     ("Epic Games", "eosoverlayrenderer-win64-shipping.exe", ""),
-    ("Epic Games", "crashreportclient.exe", r"\epic games\launcher\"),
-    ("Epic Games", "unrealcefsubprocess.exe", r"\epic games\launcher\"),
+    (
+        "Epic Games",
+        "crashreportclient.exe",
+        r"\epic games\launcher\",
+    ),
+    (
+        "Epic Games",
+        "unrealcefsubprocess.exe",
+        r"\epic games\launcher\",
+    ),
 ];
 
 /// The launcher this program belongs to, if it is one of a launcher's. Such a
@@ -551,7 +559,10 @@ mod tests {
             (r"c:\x\gameoverlayui64.exe", "Steam"),
             (r"c:\x\Battle.net\Battle.net.exe", "Battle.net"),
             (r"c:\x\Battle.net Launcher.exe", "Battle.net"),
-            (r"c:\data\Battle.net\Agent\Agent.1234\Agent.exe", "Battle.net"),
+            (
+                r"c:\data\Battle.net\Agent\Agent.1234\Agent.exe",
+                "Battle.net",
+            ),
             (r"c:\x\EpicGamesLauncher.exe", "Epic Games"),
             (r"c:\x\EOSOverlayRenderer-Win64-Shipping.exe", "Epic Games"),
             (
