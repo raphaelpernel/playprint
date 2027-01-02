@@ -18,7 +18,7 @@ A Windows desktop app that tracks a player's game time, including outside Steam,
 
 ## Commands
 
-Install the tools listed in `README.md`, then `npm ci`.
+Install the tools listed in `docs/DEVELOPMENT.md`, then `npm ci`.
 
 - Look at the screens: `npm run screens`, then http://localhost:1430/preview.html
 - Run in development: `npm run app:dev` (own identifier and data folder)
@@ -139,6 +139,7 @@ Install the tools listed in `README.md`, then `npm ci`.
 
 - Product reference: the Playprint MVP brief (`Playprint-MVP.md`, in French). It is not stored in this repository.
 - Specs go in `docs/specs`, plans in `docs/plans`.
+- `README.md` is the page of players: in French, with "tu", in plain words, no lot nor developer's term. Change it when something that they see changes; what it says of the network says the same as `src/settings/leaves.ts`. Technical detail goes to `docs/DEVELOPMENT.md`, which also says how to take the pictures of `docs/images` again.
 - Counting rules live in `crates/playprint-core/src/engine.rs`, the 30 s rule in `report.rs`. Reasons not to observe (pause, lock, sleep) live in `tracker.rs`.
 - Which file stands for which game is decided in `rules.rs` only, ignored games first. The readers in `sources/` only say what is installed, each on its own.
 - `src-tauri/src/covers.rs` owns the covers engine on a thread of its own, never the tracking one: `Covers::fetch` may wait for the network. The page gets pictures from `cover:` addresses (`<game>-<cover or wide>-<version>`), never a path. The rules are at the top of `covers/mod.rs`.
